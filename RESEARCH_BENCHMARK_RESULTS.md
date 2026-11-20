@@ -148,49 +148,6 @@ Medium throughput (200-500 MiB/s): parse on large data
 Low throughput (<200 MiB/s): tokenize on all, parse on small/deep
 ```
 
-## Рекомендации по оптимизации
-
-### Immediate Wins (высокий приоритет)
-1. **Оптимизация AST node allocation** — снижает tokenize overhead
-2. **Lazy property evaluation** — avoids work for unused fields
-3. **SIMD string search** — еще ускорить lex stage
-4. **Stream parser improvements** — reduce recursive call stack
-
-### Medium Priority
-5. **Arena allocators for tokens** — bulk memory management
-6. **Parallel parsing for arrays** — use rayon for independent elements
-7. **Cache-aware data structures** — improve locality
-8. **String interning** — deduplicate repeated keys
-
-### Long-term Investments
-9. **Full SIMD vectorization** — AVX512/SSE2 optimization
-10. **Parser rewriting to shift-reduce** — better complexity
-11. **LR(1) parser** — O(n) guaranteed parsing time
-12. **Incremental parsing** — change-based re-tokenization
-
-## Следующие шаги
-
-1. 📊 Apply compiler optimizations (.cargo/config.toml)
-2. 🔬 Run benchmarks after each change
-3. 📈 Track progress in git commits with benchmark diffs
-4. 🧪 Profile hot paths with flamegraphs
-5. 💾 Document ROI of each optimization
-
-## Метрики успеха
-
-**Baseline target (чтобы превзойти после оптимизаций):**
-- ✅ Lexer: > 600 MiB/s (currently 618.9)
-- ⚠️ Parser: > 300 MiB/s (currently 255.6 worst case)
-- ❌ Tokenize: > 250 MiB/s (currently 212.0 worst case)
-- 🎯 Overall: maintain or beat serde_json competitiveness
-
-**Success criteria:**
-- Reduce tokenize latency by 30% → achieve >275 MiB/s
-- Improve parse throughput on deep nesting by 20%
-- Maintain lexer leadership at > 600 MiB/s
-- Match serde_json performance for large JSON files
-
 ---
 
-*Данные сохранены для отслеживания прогресса оптимизаций*
-*Document ID: bdc2020a-7826-4bc4-9745-a83ad61f3eb7 (linked to ALL_OPTIMIZATIONS.md)*
+Дальнейшие задачи оптимизации перенесены в единый план [`PLAN.md`](PLAN.md).

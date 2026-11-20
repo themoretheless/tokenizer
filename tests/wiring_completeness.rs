@@ -1,10 +1,11 @@
 //! Executable wiring and format-vocabulary contract.
 //!
-//! Implements the completeness checks proposed in `docs/structure-review.md`
-//! §9.3. Each one is set equality over the filesystem, the feature table, the
-//! registry or the playground, so a half-wired engine fails the merge gate
-//! instead of silently missing from a feature group or the language picker.
-//! Adding a format is meant to cost one wired unit and no drift.
+//! Enforces workspace completeness checks across engines, Cargo features,
+//! registry entries, and playground catalogs. Each check enforces set equality
+//! over the filesystem, feature table, registry or playground, so a half-wired
+//! engine fails the merge gate instead of silently missing from a feature group
+//! or the language picker. Adding a format is meant to cost one wired unit and
+//! no drift.
 
 use std::collections::BTreeSet;
 use std::fs;

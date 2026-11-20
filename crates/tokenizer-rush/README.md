@@ -116,7 +116,7 @@ legacy spellings. `Geometry`, `Row`, `T`, `print`, `where`, `select`, `count`,
   by `CoroutineScheduler::emit_with_payload`; `emit` supplies `null`. `await`
   outside an async body is a parse error (`await-outside-async`). Bytecode
   compilation rejects `async fn`, async closures and `await`: the VM has no
-  resumable coroutine frames (see `docs/rush-async-design.md`).
+  resumable coroutine frames (see `docs/rush-language-spec.md` and `../../PLAN.md`).
 
 ## Pipelines and match
 

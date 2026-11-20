@@ -929,71 +929,24 @@ TIOBE ranks shift; this catalog is product priority, not a live index.
 
 ---
 
-## 10. Deferred items
+## 10. Non-goals and deferred roadmap
 
-| Item | Notes |
-|------|-------|
-| Streaming / chunked lex | Optional traits later; full-buffer oracle remains |
-| Incremental relex / reparse | `PreferIncremental` may exist as request; v1 guarantees only Full |
-| Multi-file / imports / VFS | Host-only; optional pure `ImportSurface` extract later |
-| Green/red tree reuse | CST is AST-backed snapshot; IDs die on reparse |
-| Comment attachment map for formatters | Pure post-pass over CST; not required for wave 0 |
-| `no_std` without alloc | Engines need `alloc`; pure `no_std`+alloc is optional later CI goal |
-| Grapheme-cluster columns | Out of scope; scalars / UTF-16 / UTF-8 only |
-| Percent-decode / IDNA in URL AST | Raw slices first; host-side decode |
-| Semantic token modifiers (LSP) | Kind-only until a language needs bits |
-| Shared markup / c-family crates | After rule-of-three consumers |
-| Schema / type-checking / eval | Explicit non-goals of language engines |
-| Empty stub crates for all catalog ids | Forbidden until each language PR |
+Explicit architectural non-goals (out of contract by design):
+
+| Non-goal | Boundary |
+|----------|----------|
+| Grapheme-cluster columns | Scalars / UTF-16 / UTF-8 only |
+| Percent-decode / IDNA in URL AST | Raw slices only; host-side decode |
+| Multi-file / imports / VFS | Host-only aggregation over `DocumentId` |
+| Schema / type-checking / eval | Explicit non-goals of format/syntax engines |
+| `no_std` without `alloc` | Engines require heap `alloc` |
+| Empty stub crates for catalog ids | Ship engines only when real implementation lands |
+
+Planned future API extensions (streaming lexing, incremental reparse, CST comment attachment map, `no_std + alloc` CI, LSP semantic token modifiers, shared family helpers after rule-of-three consumers) are tracked in [`../PLAN.md`](../PLAN.md).
 
 ---
 
-## 11. Migration PR order (milestone 0)
-
-### PR1 — `tokenizer-core`
-
-- Extract `Span`, `LineIndex` / positions, host-facing `Diagnostic`, `LanguageId` / `DialectId` / `LanguageDescriptor`
-- `Capabilities`, `InputLimits`, lossless helpers, `TextEdit` / `apply_edits`
-- `HostLanguage` skeleton, `RegistryBuilder` / `LanguageRegistry`
-- Zero language deps; tests for span/lossless/registry only
-
-### PR2 — move JSON
-
-- `crates/tokenizer-json` with today’s full engine
-- Facade re-exports `json::*` and root legacy (`tokenize_json`, `JsonTokenizer`, `TokenKind`, …)
-- `JsonEngine` + `JsonHostLanguage` + `DESCRIPTOR` with `JSON_FULL` capabilities
-- Tests / benches / fixtures green; public paths type-identical
-
-### PR3 — move URL
-
-- `crates/tokenizer-url`; feature `url`
-- Preserve `tokenize` / `validate` / root re-exports
-- Start structured `url::Parse` / `Url` AST elevation (scheme, authority, path, query)
-- Advertise honest capabilities (highlight + validate; grow as layers land)
-
-### PR4 — multi-language host bridge
-
-- Bridge request with `language` + `mode` + `layer`; legacy `tokenize_json` wrapper
-- WASM `analyze` / `list_engines`; playground language picker for `json` + `url`
-- `register_builtins` cfg-gated on features
-- Docs: this design file is the contract
-
-### PR5+ — catalog waves
-
-- One language per PR from wave 1 onward
-- No empty stubs; each PR ships real lex (at least) + dialect scope statement + fixtures + host adapter
-
-### Wave 0 success criteria
-
-- Workspace builds: core, json, url, facade, wasm
-- Existing JSON public API works via facade
-- Playground can select `json` and `url`
-- `docs/plugin-api-design.md` is the API source of truth
-- No wave 1+ crates until their PRs
-
----
-
-## 12. Testing contract (summary)
+## 11. Testing contract (summary)
 
 ```text
 tests/fixtures/<language_id>/{valid,invalid,recover}/…
@@ -1010,7 +963,7 @@ Language crates supply adapter + fixtures; core harness does not depend on langu
 
 ---
 
-## 13. Documentation contract per language crate
+## 12. Documentation contract per language crate
 
 Every language crate exports:
 
@@ -1023,7 +976,7 @@ Human docs mirror: base standard, profiles, in scope, out of scope, non-goals, c
 
 ---
 
-## 14. Performance budget (API-level)
+## 13. Performance budget (API-level)
 
 - Tokens are span + kind (+ flags); **no lexeme `String`**
 - `WorkHints` may skip optional work (string decode, AST, CST) without breaking lossless cover
@@ -1033,7 +986,7 @@ Human docs mirror: base standard, profiles, in scope, out of scope, non-goals, c
 
 ---
 
-## 15. Anti-patterns (deny list)
+## 14. Anti-patterns (deny list)
 
 | Forbidden | Prefer |
 |-----------|--------|
@@ -1049,18 +1002,7 @@ Human docs mirror: base standard, profiles, in scope, out of scope, non-goals, c
 
 ---
 
-## 16. Open points (resolve during PR1–PR4)
-
-1. Publish core + each language on crates.io vs facade-only initially.
-2. Umbrella default features: `["json"]` only vs `["json","url"]` (today both are public; lean default is `json`, url opt-in).
-3. URL capability bits while elevating (LEX vs SEMANTIC naming).
-4. Error code wire form: `json/expected-value` vs legacy unprefixed aliases duration.
-5. Whether `DocumentId` lives in core now or stays host-private until multi-buffer needs arise.
-6. Owned vs borrowed dyn parse views for long-lived playground snapshots.
-
----
-
-## 17. Synthesis notes
+## 15. Synthesis notes
 
 This contract consolidates recommendations from completed API slices (spans, diagnostics, language id, capabilities, lex, parse, AST, semantic, CST, navigation, visitor, edits, limits, lossless, host facade, registry, WASM bridge, kind naming, error codes, legacy surface, shared scan utils, markup/C-family/shell/SQL-mongo boundaries, URL elevation, thread-safety, no_std policy, streaming deferral, multi-file out-of-scope, testing, re-exports, features, dialect docs, performance, recovery flags, BOM policy, comment attachment, anti-patterns) against the locked product decisions in the session plan.
 
