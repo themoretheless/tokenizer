@@ -20,6 +20,7 @@ pub(crate) fn exact_remainder(a: f64, b: f64) -> f64 {
 }
 
 /// Truthiness semantics for conditionals and short-circuit boolean expressions.
+#[cfg(feature = "vm")]
 #[inline]
 pub(crate) fn is_truthy(value: &Value<'_>) -> bool {
     match value {
@@ -36,16 +37,14 @@ pub(crate) fn is_truthy(value: &Value<'_>) -> bool {
 /// Returns true if a value is a function or lazy sequence that cannot be compared for equality.
 #[inline]
 pub(crate) fn is_non_comparable(value: &Value<'_>) -> bool {
-    matches!(
-        value,
-        Value::BytecodeSequence(_)
-            | Value::BytecodeIterator(_)
-            | Value::Sequence(_)
-            | Value::Function(_)
-            | Value::BytecodeFunction(_)
-            | Value::Builtin(_)
-            | Value::Host(_)
-    )
+    match value {
+        Value::Sequence(_) | Value::Function(_) | Value::Builtin(_) | Value::Host(_) => true,
+        #[cfg(feature = "vm")]
+        Value::BytecodeSequence(_) | Value::BytecodeIterator(_) | Value::BytecodeFunction(_) => {
+            true
+        }
+        _ => false,
+    }
 }
 
 #[inline]
@@ -60,6 +59,7 @@ pub(crate) fn check_vector_finite(
 }
 
 /// Shared unary operator evaluation.
+#[cfg(feature = "vm")]
 #[inline]
 pub(crate) fn eval_unary_value<'s>(
     operator: &str,
@@ -609,6 +609,7 @@ pub(crate) fn format_value_for_display(value: &Value<'_>, out: &mut String, dept
                 out.push_str("<function>");
             }
         }
+        #[cfg(feature = "vm")]
         Value::BytecodeFunction(f) => {
             if let Some(name) = f.function.name.as_deref() {
                 let _ = write!(out, "<function {}>", name);
@@ -616,9 +617,14 @@ pub(crate) fn format_value_for_display(value: &Value<'_>, out: &mut String, dept
                 out.push_str("<function>");
             }
         }
-        Value::BytecodeSequence(_) | Value::Sequence(_) => {
+        Value::Sequence(_) => {
             out.push_str("<sequence>");
         }
+        #[cfg(feature = "vm")]
+        Value::BytecodeSequence(_) => {
+            out.push_str("<sequence>");
+        }
+        #[cfg(feature = "vm")]
         Value::BytecodeIterator(_) => {
             out.push_str("<iterator>");
         }

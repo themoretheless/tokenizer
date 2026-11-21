@@ -37,9 +37,11 @@ pub(super) struct VmRegionFrame {
 pub(super) struct VmRegions {
     pub(super) active: Vec<VmRegionFrame>,
     pub(super) persistent: Vec<(String, VmRegionFrame)>,
+    pub(super) frame_pool: Vec<VmRegionFrame>,
     pub(super) stats: Vec<RegionStats>,
     pub(super) next_id: u32,
     pub(super) reusable_slots: usize,
+    pub(super) tracked_stack_cells: usize,
 }
 
 impl VmRegions {
@@ -82,17 +84,31 @@ impl VmRegions {
         self.next_id = self.next_id.checked_add(1).expect("region id overflow");
         let stats = self.stats_index(name);
         self.stats[stats].entries += 1;
-        VmRegionFrame {
-            id: self.next_id,
-            budget,
-            live: 0,
-            stats,
-            persistent: false,
-            strict,
-            is_arena,
-            origin_frame_depth,
-            blessed: HashSet::new(),
-            cells: Vec::new(),
+        if let Some(mut frame) = self.frame_pool.pop() {
+            frame.id = self.next_id;
+            frame.budget = budget;
+            frame.live = 0;
+            frame.stats = stats;
+            frame.persistent = false;
+            frame.strict = strict;
+            frame.is_arena = is_arena;
+            frame.origin_frame_depth = origin_frame_depth;
+            frame.blessed.clear();
+            frame.cells.clear();
+            frame
+        } else {
+            VmRegionFrame {
+                id: self.next_id,
+                budget,
+                live: 0,
+                stats,
+                persistent: false,
+                strict,
+                is_arena,
+                origin_frame_depth,
+                blessed: HashSet::new(),
+                cells: Vec::new(),
+            }
         }
     }
 
@@ -129,6 +145,7 @@ impl VmRegions {
             frame_depth,
             abs_slot,
         });
+        self.tracked_stack_cells += 1;
         frame.live += 1;
         let stats = &mut self.stats[frame.stats];
         stats.allocated += 1;
@@ -142,6 +159,9 @@ impl VmRegions {
 
     /// When a stack slot is closed into an `Upvalue`, rewrite its tracked region entry.
     pub(super) fn convert_stack_to_upval(&mut self, abs_slot: usize, upval: &Rc<RefCell<Upvalue>>) {
+        if self.tracked_stack_cells == 0 {
+            return;
+        }
         for frame in self.active.iter_mut().rev() {
             for entry in frame.cells.iter_mut() {
                 if let VmCellSlot::Stack {
@@ -150,6 +170,7 @@ impl VmRegions {
                     && *tracked == abs_slot
                 {
                     *entry = VmCellSlot::Upval(Rc::downgrade(upval));
+                    self.tracked_stack_cells -= 1;
                 }
             }
         }
@@ -158,13 +179,24 @@ impl VmRegions {
     /// Reclaim dead stack slots (in `start..end` of `frame_depth`) and dropped upvalues.
     pub(super) fn sweep_scope(&mut self, frame_depth: usize, start: usize, end: usize) {
         let mut reclaimed = 0usize;
+        let mut stack_removed = 0usize;
         for frame in self.active.iter_mut() {
+            if frame.cells.is_empty() {
+                continue;
+            }
             let before = frame.cells.len();
             frame.cells.retain(|entry| match entry {
                 VmCellSlot::Stack {
                     frame_depth: fd,
                     abs_slot,
-                } => !(*fd == frame_depth && *abs_slot >= start && *abs_slot < end),
+                } => {
+                    if *fd == frame_depth && *abs_slot >= start && *abs_slot < end {
+                        stack_removed += 1;
+                        false
+                    } else {
+                        true
+                    }
+                }
                 VmCellSlot::Upval(w) => w.strong_count() > 0,
             });
             let freed = before - frame.cells.len();
@@ -172,25 +204,49 @@ impl VmRegions {
             reclaimed += freed;
         }
         for (_, frame) in self.persistent.iter_mut() {
+            if frame.cells.is_empty() {
+                continue;
+            }
             let before = frame.cells.len();
             frame.cells.retain(|entry| match entry {
-                VmCellSlot::Stack { .. } => false,
+                VmCellSlot::Stack { .. } => {
+                    stack_removed += 1;
+                    false
+                }
                 VmCellSlot::Upval(w) => w.strong_count() > 0,
             });
             let freed = before - frame.cells.len();
             frame.live = frame.cells.len();
             reclaimed += freed;
         }
+        self.tracked_stack_cells -= stack_removed;
         self.reusable_slots += reclaimed;
     }
 
     /// Reclaim any uncaptured stack slots belonging to an exiting call frame.
     pub(super) fn sweep_exiting_frame(&mut self, exiting_depth: usize) {
+        if self.tracked_stack_cells == 0
+            && self.persistent.is_empty()
+            && self.active.iter().all(|f| f.cells.is_empty())
+        {
+            return;
+        }
         let mut reclaimed = 0usize;
+        let mut stack_removed = 0usize;
         for frame in self.active.iter_mut() {
+            if frame.cells.is_empty() {
+                continue;
+            }
             let before = frame.cells.len();
             frame.cells.retain(|entry| match entry {
-                VmCellSlot::Stack { frame_depth, .. } => *frame_depth != exiting_depth,
+                VmCellSlot::Stack { frame_depth, .. } => {
+                    if *frame_depth == exiting_depth {
+                        stack_removed += 1;
+                        false
+                    } else {
+                        true
+                    }
+                }
                 VmCellSlot::Upval(w) => w.strong_count() > 0,
             });
             let freed = before - frame.cells.len();
@@ -198,15 +254,22 @@ impl VmRegions {
             reclaimed += freed;
         }
         for (_, frame) in self.persistent.iter_mut() {
+            if frame.cells.is_empty() {
+                continue;
+            }
             let before = frame.cells.len();
             frame.cells.retain(|entry| match entry {
-                VmCellSlot::Stack { .. } => false,
+                VmCellSlot::Stack { .. } => {
+                    stack_removed += 1;
+                    false
+                }
                 VmCellSlot::Upval(w) => w.strong_count() > 0,
             });
             let freed = before - frame.cells.len();
             frame.live = frame.cells.len();
             reclaimed += freed;
         }
+        self.tracked_stack_cells -= stack_removed;
         self.reusable_slots += reclaimed;
     }
 
@@ -314,18 +377,20 @@ impl VmRegions {
     }
 
     pub(super) fn exit_region(&mut self, expected_id: Option<u32>) -> Result<usize, &'static str> {
-        let frame = self.active.pop().expect("active VM region frame");
+        let mut frame = self.active.pop().expect("active VM region frame");
         if let Some(expected) = expected_id {
             debug_assert_eq!(frame.id, expected);
         }
         let mut promoted = 0usize;
         let mut unblessed_promoted = 0usize;
         let mut reclaimed = 0usize;
-        let mut survivors = Vec::new();
-        for entry in frame.cells {
+        let mut stack_removed = 0usize;
+        let mut survivors: Option<Vec<VmCellSlot>> = None;
+        for entry in frame.cells.drain(..) {
             match entry {
                 VmCellSlot::Stack { .. } => {
                     reclaimed += 1;
+                    stack_removed += 1;
                 }
                 VmCellSlot::Upval(w) => {
                     if w.strong_count() > 0 {
@@ -334,16 +399,19 @@ impl VmRegions {
                         if !frame.blessed.contains(&ptr) {
                             unblessed_promoted += 1;
                         }
-                        survivors.push(VmCellSlot::Upval(w));
+                        survivors
+                            .get_or_insert_with(Vec::new)
+                            .push(VmCellSlot::Upval(w));
                     } else {
                         reclaimed += 1;
                     }
                 }
             }
         }
+        self.tracked_stack_cells -= stack_removed;
         self.reusable_slots += reclaimed;
         self.stats[frame.stats].promoted += promoted as u64;
-        let parent_overflow = if promoted > 0
+        let parent_overflow = if let Some(survivors) = survivors
             && let Some(parent) = self.active.last_mut()
         {
             parent.cells.extend(survivors);
@@ -352,8 +420,16 @@ impl VmRegions {
         } else {
             false
         };
-        if frame.strict && unblessed_promoted > 0 {
-            return Err(if frame.is_arena {
+        let strict = frame.strict;
+        let is_arena = frame.is_arena;
+        if !frame.persistent && self.frame_pool.len() < 32 {
+            frame.blessed.clear();
+            frame.live = 0;
+            frame.budget = None;
+            self.frame_pool.push(frame);
+        }
+        if strict && unblessed_promoted > 0 {
+            return Err(if is_arena {
                 "Strict arena cells escaped the run; drop or move() them explicitly"
             } else {
                 "Value allocated in a strict region escapes; wrap it in promote(...) to allow the escape"
@@ -458,10 +534,15 @@ impl VmRegions {
         let mut frame = self.active.pop().expect("active persistent VM arena frame");
         debug_assert_eq!(frame.id, expected_id);
         let before = frame.cells.len();
+        let mut stack_removed = 0usize;
         frame.cells.retain(|entry| match entry {
-            VmCellSlot::Stack { .. } => false,
+            VmCellSlot::Stack { .. } => {
+                stack_removed += 1;
+                false
+            }
             VmCellSlot::Upval(w) => w.strong_count() > 0,
         });
+        self.tracked_stack_cells -= stack_removed;
         let freed = before - frame.cells.len();
         self.reusable_slots += freed;
         frame.live = frame.cells.len();

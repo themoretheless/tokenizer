@@ -362,6 +362,7 @@ impl Usage {
                     }
                 }
             }
+            #[cfg(feature = "vm")]
             Value::BytecodeFunction(f) if self.seen.insert((20, Rc::as_ptr(f) as usize)) => {
                 self.add(std::mem::size_of::<crate::bytecode::BytecodeClosure>());
             }
@@ -563,8 +564,11 @@ pub(super) fn owned_value(value: Value<'_>) -> std::result::Result<Value<'static
         Value::Host(v) => Value::Host(v),
         Value::Builtin(v) => Value::Builtin(v),
         Value::Task(id) => Value::Task(id),
+        #[cfg(feature = "vm")]
         Value::BytecodeFunction(v) => Value::BytecodeFunction(v),
+        #[cfg(feature = "vm")]
         Value::BytecodeSequence(v) => Value::BytecodeSequence(v),
+        #[cfg(feature = "vm")]
         Value::BytecodeIterator(v) => Value::BytecodeIterator(v),
         Value::Function(_) | Value::Sequence(_) => {
             return Err("Borrowed callable or lazy sequence result requires with_instance".into());

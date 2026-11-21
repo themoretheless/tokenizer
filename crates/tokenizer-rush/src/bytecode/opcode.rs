@@ -135,6 +135,8 @@ pub enum Opcode {
     Shr,
     /// Coerce top-of-stack to `Value::Int` if it is an exact integer `Value::Number`.
     CoerceInt,
+    /// Coerce parameter/local at `slot` in-place to `Value::Int` if it is an exact integer `Value::Number`.
+    CoerceIntLocal(u32),
     /// Equality comparison.
     Equal,
     /// Inequality comparison.
@@ -237,8 +239,32 @@ pub enum Opcode {
     Jump(usize),
     /// Jump if top of stack is false / falsy.
     JumpIfFalse(usize),
+    /// Fused `LocalLessImm` + `JumpIfFalse`: jump if `local[slot] < imm` is false.
+    JumpIfFalseLocalLessImm { slot: u32, imm: f64, target: usize },
+    /// Fused `LocalLessEqualImm` + `JumpIfFalse`: jump if `local[slot] <= imm` is false.
+    JumpIfFalseLocalLessEqualImm { slot: u32, imm: f64, target: usize },
+    /// Fused `LocalEqualImm` + `JumpIfFalse`: jump if `local[slot] == imm` is false.
+    JumpIfFalseLocalEqualImm { slot: u32, imm: f64, target: usize },
+    /// Fused `EqualImm` + `JumpIfFalse`: pop top of stack and jump if `val == imm` is false.
+    JumpIfFalseEqualImm { imm: f64, target: usize },
+    /// Fused `LocalLessIntImm` + `JumpIfFalse`: jump if `local[slot] < imm` is false.
+    JumpIfFalseLocalLessIntImm { slot: u32, imm: i64, target: usize },
+    /// Fused `LocalLessEqualIntImm` + `JumpIfFalse`: jump if `local[slot] <= imm` is false.
+    JumpIfFalseLocalLessEqualIntImm { slot: u32, imm: i64, target: usize },
+    /// Fused `LocalEqualIntImm` + `JumpIfFalse`: jump if `local[slot] == imm` is false.
+    JumpIfFalseLocalEqualIntImm { slot: u32, imm: i64, target: usize },
+    /// Fused `EqualIntImm` + `JumpIfFalse`: pop top of stack and jump if `val == imm` is false.
+    JumpIfFalseEqualIntImm { imm: i64, target: usize },
     /// Jump if top of stack is true / truthy.
     JumpIfTrue(usize),
+    /// Construct unboxed `vec2` from 2 numeric stack values.
+    MakeVec2,
+    /// Construct unboxed `vec3` from 3 numeric stack values.
+    MakeVec3,
+    /// Construct unboxed `vec4` from 4 numeric stack values.
+    MakeVec4,
+    /// Fast vector dot product of 2 stack vectors (falls back to builtin evaluation on errors).
+    DotVec,
     /// Pop N items and push `Value::List`.
     BuildList(usize),
     /// Pop N items and push `Value::Tuple`.
@@ -271,8 +297,14 @@ pub enum Opcode {
     Interpolate(usize),
     /// Call callee with N arguments.
     Call(usize),
+    /// Call immutable closure/builtin stored at `local[slot]` with `argc` arguments directly on stack.
+    CallLocal { slot: u32, argc: u16 },
+    /// Direct recursive self-call using `current_closure` without pushing callee onto stack.
+    CallSelf(u16),
     /// Tail-call callee with N arguments, reusing the current call frame in-place.
     TailCall(usize),
+    /// Direct tail-recursive self-call reusing the current call frame and closure without lookup.
+    TailCallSelf(u16),
     /// Check if top of stack is a tuple with exact arity (pops tuple, pushes bool).
     CheckTuple(usize),
     /// Assert top of stack is a tuple with exact arity (pops tuple, errors if invalid).
@@ -298,6 +330,19 @@ pub enum Opcode {
         type_name_idx: u32,
         variant_idx: Option<u32>,
         arity: usize,
+    },
+    /// Construct nominal struct directly from stacked field values without intermediate `RecordMap` or ctor call.
+    ConstructStruct { desc_idx: u32, shape_idx: u32 },
+    /// Initialize inline numeric range-loop state `(start, end, step, index=0)` in 4 contiguous local slots.
+    ForRangeInit {
+        state_slot: u32,
+        explicit_step: bool,
+    },
+    /// Step inline numeric range loop, writing current `f64` to `binding_slot` or jumping to `exit_jump`.
+    ForRangeStep {
+        state_slot: u32,
+        binding_slot: u32,
+        exit_jump: usize,
     },
     /// Initialize iterator for iterable on top of stack and store at local slot.
     IterInit(u32),
@@ -361,6 +406,8 @@ pub struct Chunk {
     pub spans: Vec<Span>,
     /// Per-instruction inline-cache slot hints for $O(1)$ record/struct field lookup.
     pub ic_slots: Vec<Cell<u32>>,
+    /// Highest instruction offset targeted by a jump patched via `patch_jump` (guards peephole fusion).
+    pub(crate) last_branch_target: usize,
     pub local_count: usize,
 }
 
@@ -382,7 +429,8 @@ impl Chunk {
     }
 
     pub fn emit(&mut self, op: Opcode, span: Span) -> usize {
-        if op == Opcode::Pop {
+        let can_fuse_before_end = self.code.len() > self.last_branch_target;
+        if op == Opcode::Pop && can_fuse_before_end {
             match self.code.last_mut() {
                 Some(Opcode::SetLocal(slot)) => {
                     let s = *slot;
@@ -417,6 +465,53 @@ impl Chunk {
                 Some(Opcode::MemberSet(slot, field_idx)) => {
                     let (s, f) = (*slot, *field_idx);
                     *self.code.last_mut().expect("present") = Opcode::StoreMemberSet(s, f);
+                    return self.code.len() - 1;
+                }
+                _ => {}
+            }
+        }
+        if let Opcode::JumpIfFalse(target) = op
+            && can_fuse_before_end
+        {
+            match self.code.last().copied() {
+                Some(Opcode::LocalLessImm(slot, imm)) => {
+                    *self.code.last_mut().expect("present") =
+                        Opcode::JumpIfFalseLocalLessImm { slot, imm, target };
+                    return self.code.len() - 1;
+                }
+                Some(Opcode::LocalLessEqualImm(slot, imm)) => {
+                    *self.code.last_mut().expect("present") =
+                        Opcode::JumpIfFalseLocalLessEqualImm { slot, imm, target };
+                    return self.code.len() - 1;
+                }
+                Some(Opcode::LocalEqualImm(slot, imm)) => {
+                    *self.code.last_mut().expect("present") =
+                        Opcode::JumpIfFalseLocalEqualImm { slot, imm, target };
+                    return self.code.len() - 1;
+                }
+                Some(Opcode::EqualImm(imm)) => {
+                    *self.code.last_mut().expect("present") =
+                        Opcode::JumpIfFalseEqualImm { imm, target };
+                    return self.code.len() - 1;
+                }
+                Some(Opcode::LocalLessIntImm(slot, imm)) => {
+                    *self.code.last_mut().expect("present") =
+                        Opcode::JumpIfFalseLocalLessIntImm { slot, imm, target };
+                    return self.code.len() - 1;
+                }
+                Some(Opcode::LocalLessEqualIntImm(slot, imm)) => {
+                    *self.code.last_mut().expect("present") =
+                        Opcode::JumpIfFalseLocalLessEqualIntImm { slot, imm, target };
+                    return self.code.len() - 1;
+                }
+                Some(Opcode::LocalEqualIntImm(slot, imm)) => {
+                    *self.code.last_mut().expect("present") =
+                        Opcode::JumpIfFalseLocalEqualIntImm { slot, imm, target };
+                    return self.code.len() - 1;
+                }
+                Some(Opcode::EqualIntImm(imm)) => {
+                    *self.code.last_mut().expect("present") =
+                        Opcode::JumpIfFalseEqualIntImm { imm, target };
                     return self.code.len() - 1;
                 }
                 _ => {}
@@ -476,13 +571,26 @@ impl Chunk {
             }
         }
         match &mut self.code[instruction_idx] {
-            Opcode::Jump(t) | Opcode::JumpIfFalse(t) | Opcode::JumpIfTrue(t) => {
+            Opcode::Jump(t)
+            | Opcode::JumpIfFalse(t)
+            | Opcode::JumpIfFalseLocalLessImm { target: t, .. }
+            | Opcode::JumpIfFalseLocalLessEqualImm { target: t, .. }
+            | Opcode::JumpIfFalseLocalEqualImm { target: t, .. }
+            | Opcode::JumpIfFalseEqualImm { target: t, .. }
+            | Opcode::JumpIfFalseLocalLessIntImm { target: t, .. }
+            | Opcode::JumpIfFalseLocalLessEqualIntImm { target: t, .. }
+            | Opcode::JumpIfFalseLocalEqualIntImm { target: t, .. }
+            | Opcode::JumpIfFalseEqualIntImm { target: t, .. }
+            | Opcode::JumpIfTrue(t) => {
                 *t = target;
             }
-            Opcode::IterNext { exit_jump, .. } => {
+            Opcode::IterNext { exit_jump, .. } | Opcode::ForRangeStep { exit_jump, .. } => {
                 *exit_jump = target;
             }
             _ => panic!("Expected jump instruction at index {instruction_idx}"),
+        }
+        if target > self.last_branch_target {
+            self.last_branch_target = target;
         }
     }
 }

@@ -598,6 +598,7 @@ fn awaited_task_memory_limit_fails_both_tasks() {
         max_string_bytes: usize::MAX,
         max_heap_bytes: 1_000_000,
         max_allocated_bytes: usize::MAX,
+        use_vm: true,
     };
     let mut instance = program
         .instantiate(limits, &token, &[], &[], &[], &[])

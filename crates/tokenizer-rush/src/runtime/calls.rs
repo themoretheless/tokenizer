@@ -10,6 +10,26 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use themoretheless_tokenizer_core::Span;
 
+#[inline]
+fn is_callable_value(value: &Value<'_>) -> bool {
+    match value {
+        Value::Function(_) | Value::Builtin(_) | Value::Host(_) => true,
+        #[cfg(feature = "vm")]
+        Value::BytecodeFunction(_) => true,
+        _ => false,
+    }
+}
+
+#[inline]
+fn is_lazy_sequence_source(value: &Value<'_>) -> bool {
+    match value {
+        Value::Range { .. } | Value::Sequence(_) => true,
+        #[cfg(feature = "vm")]
+        Value::BytecodeSequence(_) => true,
+        _ => false,
+    }
+}
+
 impl Runtime<'_, '_> {
     /// Maps a Cover rejection to the corresponding limit error.
     fn cover_error(&self, span: crate::Span, error: memory::CoverError) -> RuntimeError {
@@ -43,6 +63,7 @@ impl<'s> Runtime<'_, 's> {
         // strings and source coordinates are needed only when a call fails.
         let (name, builtin) = match &function {
             Value::Function(f) => (f.name.unwrap_or("<lambda>").to_owned(), None),
+            #[cfg(feature = "vm")]
             Value::BytecodeFunction(f) => (
                 f.function.name.as_deref().unwrap_or("<lambda>").to_owned(),
                 None,
@@ -54,7 +75,11 @@ impl<'s> Runtime<'_, 's> {
         let module = self.module;
         let result = match function {
             Value::Function(function) => self.call_user(function, arguments, span),
+            #[cfg(feature = "vm")]
             Value::BytecodeFunction(closure) => {
+                if !self.use_vm {
+                    return self.error(span, "Bytecode VM execution is disabled");
+                }
                 let mut vm =
                     crate::bytecode::Vm::with_shared_budget(self.remaining, self.memory.clone());
                 let static_args: Vec<_> = arguments.iter().filter_map(|a| a.to_static()).collect();
@@ -175,6 +200,7 @@ impl<'s> Runtime<'_, 's> {
             for &(index, expected) in builtin.callback_arities() {
                 let valid = match arguments.get(index) {
                     Some(Value::Function(function)) => Some(function.parameters.len() == expected),
+                    #[cfg(feature = "vm")]
                     Some(Value::BytecodeFunction(function)) => {
                         Some(function.function.arity == expected)
                     }
@@ -225,21 +251,12 @@ impl<'s> Runtime<'_, 's> {
                 return Ok(Value::List(output));
             }
             if matches!(builtin, Builtin::Map | Builtin::Filter | Builtin::FlatMap)
-                && matches!(
-                    arguments.first(),
-                    Some(Value::Range { .. } | Value::Sequence(_) | Value::BytecodeSequence(_))
-                )
+                && arguments.first().is_some_and(is_lazy_sequence_source)
             {
                 let [source, callback] = arguments.as_ref() else {
                     return self.error(span, "map/filter/flat_map require a sequence and callback");
                 };
-                if !matches!(
-                    callback,
-                    Value::Function(_)
-                        | Value::BytecodeFunction(_)
-                        | Value::Builtin(_)
-                        | Value::Host(_)
-                ) {
+                if !is_callable_value(callback) {
                     return self.error(span, "Callback must be callable");
                 }
                 let cursor = self.sequence_cursor(source.clone(), span)?;
@@ -274,13 +291,7 @@ impl<'s> Runtime<'_, 's> {
                     return self.error(span, "any/all require a list or sequence and predicate");
                 };
                 let mut cursor = self.sequence_cursor(source.clone(), span)?;
-                if !matches!(
-                    callback,
-                    Value::Function(_)
-                        | Value::BytecodeFunction(_)
-                        | Value::Builtin(_)
-                        | Value::Host(_)
-                ) {
+                if !is_callable_value(callback) {
                     return self.error(span, "Predicate must be callable");
                 }
                 while let Some(item) = self.sequence_next(&mut cursor, span)? {
@@ -673,13 +684,7 @@ impl<'s> Runtime<'_, 's> {
                     return Ok(Value::Null);
                 }
                 let callback = arguments.next().unwrap();
-                if !matches!(
-                    callback,
-                    Value::Function(_)
-                        | Value::BytecodeFunction(_)
-                        | Value::Builtin(_)
-                        | Value::Host(_)
-                ) {
+                if !is_callable_value(&callback) {
                     return self.error(span, "arena_run requires a callable");
                 }
                 let budget = match fields.get("budget") {
@@ -993,26 +998,12 @@ impl<'s> Runtime<'_, 's> {
                 let mut arguments = arguments.into_owned().into_iter();
                 let source = arguments.next().unwrap();
                 let callback = arguments.next().unwrap();
-                if !matches!(
-                    callback,
-                    Value::Function(_)
-                        | Value::BytecodeFunction(_)
-                        | Value::Builtin(_)
-                        | Value::Host(_)
-                ) {
+                if !is_callable_value(&callback) {
                     return self.error(span, "Callback must be callable");
                 }
                 let initial = arguments.next().unwrap_or(Value::Null);
                 let reducer = arguments.next();
-                if reducer.as_ref().is_some_and(|f| {
-                    !matches!(
-                        f,
-                        Value::Function(_)
-                            | Value::BytecodeFunction(_)
-                            | Value::Builtin(_)
-                            | Value::Host(_)
-                    )
-                }) {
+                if reducer.as_ref().is_some_and(|f| !is_callable_value(f)) {
                     return self.error(span, "Reducer must be callable");
                 }
                 let field = if reducer.is_some() { "value" } else { "values" };
@@ -1091,13 +1082,7 @@ impl<'s> Runtime<'_, 's> {
                 Value::Null
             };
             let callback = arguments.next().unwrap();
-            if !matches!(
-                callback,
-                Value::Function(_)
-                    | Value::BytecodeFunction(_)
-                    | Value::Builtin(_)
-                    | Value::Host(_)
-            ) {
+            if !is_callable_value(&callback) {
                 return self.error(span, "Callback must be callable");
             }
             let mut output = Vec::new();

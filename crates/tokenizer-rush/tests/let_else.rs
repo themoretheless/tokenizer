@@ -1,7 +1,9 @@
 use std::time::Duration;
+#[cfg(feature = "vm")]
+use themoretheless_tokenizer_rush::evaluate_bytecode;
 use themoretheless_tokenizer_rush::{
     CancellationToken, CoroutineScheduler, ExecutionLimits, Program, ScheduledState, Value,
-    analyze_host_calls, evaluate, evaluate_bytecode, format_source,
+    analyze_host_calls, evaluate, format_source,
 };
 
 #[test]
@@ -82,6 +84,7 @@ fn check(pair) -> number {
 ";
     let expected = Value::Tuple(vec![Value::Number(99.), Value::Number(15.)]);
     assert_eq!(evaluate(source, 2000).unwrap(), expected);
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(source, 2000).unwrap(), expected);
 }
 
@@ -99,12 +102,15 @@ fn let_else_rejects_non_diverging_else_and_bare_refutable_let() {
         parsed.diagnostics
     );
     assert!(Program::compile(non_diverging).is_err());
-    let bc_err = evaluate_bytecode(non_diverging, 1000).unwrap_err();
-    assert!(
-        bc_err.message.contains("must diverge"),
-        "{}",
-        bc_err.message
-    );
+    #[cfg(feature = "vm")]
+    {
+        let bc_err = evaluate_bytecode(non_diverging, 1000).unwrap_err();
+        assert!(
+            bc_err.message.contains("must diverge"),
+            "{}",
+            bc_err.message
+        );
+    }
 
     let bare_refutable = "let Some(x) = Some(1)";
     let parsed_bare = analyze_host_calls(bare_refutable, &[]);
@@ -146,6 +152,7 @@ fn classify(a: Option[number], b: Result[number, str]) -> number {
         Value::Number(-2.),
     ]);
     assert_eq!(evaluate(source, 5000).unwrap(), expected);
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(source, 5000).unwrap(), expected);
 
     // Payload type narrowing for Option[vec3] inside `if let` and `let ... else`.
@@ -188,6 +195,7 @@ demo(Some(4))
     let formatted = format_source(source).unwrap();
     assert_eq!(format_source(&formatted).unwrap(), formatted);
     assert_eq!(evaluate(&formatted, 2000).unwrap(), Value::Number(10.));
+    #[cfg(feature = "vm")]
     assert_eq!(
         evaluate_bytecode(&formatted, 2000).unwrap(),
         Value::Number(10.)

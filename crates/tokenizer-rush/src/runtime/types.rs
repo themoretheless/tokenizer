@@ -4,6 +4,7 @@ use super::{
     SequenceStages, memory,
 };
 use crate::{Block, Expr};
+#[cfg(feature = "vm")]
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -584,8 +585,11 @@ pub enum Value<'s> {
     List(Vec<Value<'s>>),
     Tuple(Vec<Value<'s>>),
     Function(Rc<Closure<'s>>),
+    #[cfg(feature = "vm")]
     BytecodeFunction(Rc<crate::bytecode::BytecodeClosure>),
+    #[cfg(feature = "vm")]
     BytecodeSequence(Rc<crate::bytecode::BytecodeSequence>),
+    #[cfg(feature = "vm")]
     BytecodeIterator(Rc<RefCell<crate::bytecode::BytecodeIterator>>),
     Builtin(Builtin),
     Host(Rc<HostFunction>),
@@ -759,8 +763,11 @@ impl<'s> Value<'s> {
             Value::Builtin(b) => Some(Value::Builtin(*b)),
             Value::Host(h) => Some(Value::Host(h.clone())),
             Value::HostObject(o) => Some(Value::HostObject(o.clone())),
+            #[cfg(feature = "vm")]
             Value::BytecodeFunction(f) => Some(Value::BytecodeFunction(f.clone())),
+            #[cfg(feature = "vm")]
             Value::BytecodeSequence(s) => Some(Value::BytecodeSequence(s.clone())),
+            #[cfg(feature = "vm")]
             Value::BytecodeIterator(i) => Some(Value::BytecodeIterator(i.clone())),
             _ => None,
         }
@@ -878,6 +885,10 @@ pub struct ExecutionLimits {
     /// limit that sees quadratic patterns such as repeated concatenation.
     /// Off by default. Exhaustion fails the run with `Allocation limit exceeded`.
     pub max_allocated_bytes: usize,
+    /// Allow execution via the Bytecode VM when available (`true` by default).
+    /// Setting this to `false` forces AST tree-walk evaluation in `Program::run_auto`
+    /// and CLI runs, and rejects direct Bytecode VM execution.
+    pub use_vm: bool,
 }
 
 impl ExecutionLimits {
@@ -889,7 +900,20 @@ impl ExecutionLimits {
             max_string_bytes: usize::MAX,
             max_heap_bytes: usize::MAX,
             max_allocated_bytes: usize::MAX,
+            use_vm: true,
         }
+    }
+
+    #[must_use]
+    pub const fn with_vm(mut self, use_vm: bool) -> Self {
+        self.use_vm = use_vm;
+        self
+    }
+
+    #[must_use]
+    pub const fn without_vm(mut self) -> Self {
+        self.use_vm = false;
+        self
     }
 }
 
@@ -937,6 +961,7 @@ impl ValueType {
                         .all(|(actual, expected)| actual.as_ref() == Some(expected))
                     && function.result_type.as_ref() == Some(result.as_ref())
             }
+            #[cfg(feature = "vm")]
             (Self::Function(parameters, _), Value::BytecodeFunction(function)) => {
                 function.function.arity == parameters.len()
             }
@@ -1180,29 +1205,10 @@ impl<'s> Runtime<'_, 's> {
         let mut pending = vec![(left, right)];
         while let Some((left, right)) = pending.pop() {
             self.charge(1, span)?;
+            if super::ops::is_non_comparable(left) || super::ops::is_non_comparable(right) {
+                return self.error(span, "Functions and lazy sequences cannot be compared");
+            }
             match (left, right) {
-                (
-                    Value::Sequence(_)
-                    | Value::BytecodeSequence(_)
-                    | Value::BytecodeIterator(_)
-                    | Value::Function(_)
-                    | Value::BytecodeFunction(_)
-                    | Value::Host(_)
-                    | Value::Builtin(_),
-                    _,
-                )
-                | (
-                    _,
-                    Value::Sequence(_)
-                    | Value::BytecodeSequence(_)
-                    | Value::BytecodeIterator(_)
-                    | Value::Function(_)
-                    | Value::BytecodeFunction(_)
-                    | Value::Host(_)
-                    | Value::Builtin(_),
-                ) => {
-                    return self.error(span, "Functions and lazy sequences cannot be compared");
-                }
                 (Value::UserData(a), Value::UserData(b)) => {
                     if a.type_name != b.type_name
                         || a.variant != b.variant

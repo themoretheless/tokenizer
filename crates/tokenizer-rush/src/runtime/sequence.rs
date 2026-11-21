@@ -40,6 +40,7 @@ pub struct Sequence<'s> {
     pub(super) stages: SequenceStages<'s>,
 }
 
+#[cfg(feature = "vm")]
 impl<'s> Sequence<'s> {
     pub(crate) fn to_bytecode_sequence(&self) -> Option<crate::bytecode::BytecodeSequence> {
         let source = match &self.source {
@@ -164,6 +165,7 @@ impl<'s> Runtime<'_, 's> {
     ) -> Result<SequenceCursor<'s>> {
         let sequence = match value {
             Value::Sequence(sequence) => sequence,
+            #[cfg(feature = "vm")]
             Value::BytecodeSequence(seq) => {
                 let source = match &seq.source {
                     crate::bytecode::BytecodeSequenceSource::Range { start, end, step } => {

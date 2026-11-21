@@ -1,3 +1,5 @@
+#![cfg(feature = "vm")]
+
 use themoretheless_tokenizer_rush::{Value, evaluate_bytecode};
 
 #[test]

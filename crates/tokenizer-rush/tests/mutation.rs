@@ -1,5 +1,7 @@
+#[cfg(feature = "vm")]
+use themoretheless_tokenizer_rush::evaluate_bytecode;
 use themoretheless_tokenizer_rush::{
-    CancellationToken, CoroutineState, ExecutionLimits, Program, Value, evaluate, evaluate_bytecode,
+    CancellationToken, CoroutineState, ExecutionLimits, Program, Value, evaluate,
 };
 
 #[test]
@@ -14,6 +16,7 @@ fn list_element_mutation_and_compound_assignment() {
             Value::Number(3.0)
         ])
     );
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(script, 1000).unwrap(), res);
 }
 
@@ -22,6 +25,7 @@ fn list_index_out_of_bounds_errors() {
     let script = "mut a = [1, 2]; a[5] = 10";
     let err = evaluate(script, 1000).unwrap_err();
     assert_eq!(err.message, "Index out of bounds");
+    #[cfg(feature = "vm")]
     assert!(evaluate_bytecode(script, 1000).is_err());
 }
 
@@ -33,6 +37,7 @@ fn record_field_mutation_via_member_and_index() {
         res,
         Value::Tuple(vec![Value::Number(100.0), Value::Number(52.0)])
     );
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(script, 1000).unwrap(), res);
 }
 
@@ -47,6 +52,7 @@ fn nested_collection_mutation() {
             Value::List(vec![Value::Number(13.0), Value::Number(4.0)])
         ])
     );
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(script, 1000).unwrap(), res);
 }
 
@@ -58,6 +64,7 @@ fn struct_field_mutation() {
         res,
         Value::Tuple(vec![Value::Number(10.0), Value::Number(7.0)])
     );
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(script, 1000).unwrap(), res);
 }
 
@@ -99,6 +106,7 @@ fn vector_component_mutation_via_member_and_index() {
     let script = "mut v = vec3(1, 2, 3); v.x = 10; v.y += 20; v[2] *= 4; v";
     let res = evaluate(script, 1000).unwrap();
     assert_eq!(res, Value::vec3(10.0, 22.0, 12.0));
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(script, 1000).unwrap(), res);
 }
 
@@ -118,6 +126,7 @@ a[idx()] += 5
         res,
         Value::Tuple(vec![Value::Number(15.0), Value::Number(1.0)])
     );
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(script, 1000).unwrap(), res);
 }
 
@@ -141,6 +150,7 @@ fn bump(delta) {
             Value::Number(8.0),
         ])
     );
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(closure_script, 1000).unwrap(), res);
 
     let coroutine_script = "\

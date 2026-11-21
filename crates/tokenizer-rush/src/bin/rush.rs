@@ -122,16 +122,32 @@ fn run() -> Result<(), String> {
         println!("  --quiet                  Suppress final expression output");
         println!("  --module <name=path>     Register module source path");
         println!("  --steps <N>              Set maximum execution step budget");
+        println!("  --no-vm                  Disable Bytecode VM and force AST interpreter");
         println!("  --process-timeout-ms <N> Set maximum subprocess execution timeout");
         return Ok(());
     }
-    let quiet_prefix = first == "--quiet";
-    let first = if quiet_prefix {
-        arguments
+    let mut quiet_prefix = false;
+    let mut no_vm_prefix = false;
+    let mut current = first;
+    let first = loop {
+        match current.as_str() {
+            "--quiet" => {
+                if quiet_prefix {
+                    return Err("Duplicate option: --quiet".into());
+                }
+                quiet_prefix = true;
+            }
+            "--no-vm" => {
+                if no_vm_prefix {
+                    return Err("Duplicate option: --no-vm".into());
+                }
+                no_vm_prefix = true;
+            }
+            _ => break current,
+        }
+        current = arguments
             .next()
-            .ok_or("Expected script path after --quiet")?
-    } else {
-        first
+            .ok_or("Expected script path after options")?;
     };
     if first == "--fmt" || first == "--fmt-check" {
         let path = arguments
@@ -211,7 +227,7 @@ fn run() -> Result<(), String> {
             .join("\n");
         return Err(format!("{path}: invalid program\n{diagnostics}"));
     }
-    let mut limits = ExecutionLimits::new(1_000_000);
+    let mut limits = ExecutionLimits::new(1_000_000).with_vm(!no_vm_prefix);
     let mut strict = false;
     let mut region_report = false;
     let mut limit_options = std::collections::HashSet::new();
@@ -228,6 +244,13 @@ fn run() -> Result<(), String> {
         }
         if argument == "--quiet" {
             quiet = true;
+            continue;
+        }
+        if argument == "--no-vm" {
+            if !limits.use_vm {
+                return Err("Duplicate option: --no-vm".into());
+            }
+            limits.use_vm = false;
             continue;
         }
         if argument == "--process-timeout-ms" {
@@ -352,7 +375,9 @@ fn run() -> Result<(), String> {
     }
     let program = Program::compile_parsed(parsed)
         .map_err(|error| diagnostic(&path, &source, error.span.start, &error.message))?;
+    #[cfg(feature = "vm")]
     if !check_only
+        && limits.use_vm
         && !strict
         && !region_report
         && limit_options.is_empty()

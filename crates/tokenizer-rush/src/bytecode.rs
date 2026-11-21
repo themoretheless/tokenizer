@@ -110,6 +110,15 @@ impl BytecodeProgram {
         limits: ExecutionLimits,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value<'static>, RuntimeError> {
+        if !limits.use_vm {
+            return Err(RuntimeError {
+                module: None,
+                span: themoretheless_tokenizer_core::Span::new(0, 0),
+                message: "Bytecode VM execution is disabled".into(),
+                stack: Vec::new(),
+                location: None,
+            });
+        }
         let mut vm = Vm::with_limits(limits, cancel);
         vm.run_closure(&self.entry, &[])
     }

@@ -5,10 +5,13 @@ mod expr;
 mod pattern;
 mod stmt;
 
-use crate::bytecode::opcode::{BytecodeFunction, Chunk, Opcode, UpvalueDescriptor};
+use crate::bytecode::opcode::{
+    BytecodeFunction, Chunk, Opcode, StructDescriptor, UpvalueDescriptor,
+};
 use crate::runtime::builtins::lookup_builtin;
 use crate::runtime::ops::{eval_binary_values, eval_unary_value, is_truthy};
 use crate::{Builtin, Expr, ExprKind, RuntimeError, Stmt, Value};
+use std::rc::Rc;
 use themoretheless_tokenizer_core::Span;
 
 /// Evaluates compile-time constants for peephole folding.
@@ -101,6 +104,7 @@ pub(super) struct Local<'s> {
 
 pub(super) struct CompilerState<'s> {
     pub(super) name: Option<String>,
+    pub(super) self_fn_name: Option<&'s str>,
     pub(super) arity: usize,
     pub(super) chunk: Chunk,
     pub(super) locals: Vec<Local<'s>>,
@@ -112,12 +116,14 @@ pub(super) struct CompilerState<'s> {
     pub(super) upvalue_mutable: Vec<bool>,
     pub(super) loops: Vec<LoopContext>,
     pub(super) coerce_return_int: bool,
+    pub(super) struct_ctors: Vec<(&'s str, u32, StructDescriptor)>,
 }
 
 impl<'s> CompilerState<'s> {
     pub(super) fn new(name: Option<String>, arity: usize) -> Self {
         Self {
             name,
+            self_fn_name: None,
             arity,
             chunk: Chunk::new(),
             locals: Vec::with_capacity(16),
@@ -129,6 +135,7 @@ impl<'s> CompilerState<'s> {
             upvalue_mutable: Vec::new(),
             loops: Vec::new(),
             coerce_return_int: false,
+            struct_ctors: Vec::new(),
         }
     }
 
@@ -303,6 +310,39 @@ impl<'s> Compiler<'s> {
             return VariableResolution::Builtin(builtin);
         }
         VariableResolution::Global(name.to_string())
+    }
+
+    pub(super) fn resolve_immutable_struct_ctor(
+        &mut self,
+        name: &str,
+    ) -> Option<(u32, Rc<[String]>)> {
+        let mut found_desc: Option<StructDescriptor> = None;
+        for state in self.states.iter().rev() {
+            if let Some(local) = state.resolve_local_entry(name) {
+                if !local.mutable
+                    && let Some((_, _, desc)) =
+                        state
+                            .struct_ctors
+                            .iter()
+                            .rev()
+                            .find(|(ctor_name, ctor_slot, _)| {
+                                *ctor_name == name && *ctor_slot == local.slot
+                            })
+                {
+                    found_desc = Some(desc.clone());
+                }
+                break;
+            }
+        }
+        let desc = found_desc?;
+        let shape = desc.shape.clone();
+        let descs = &mut self.current().chunk.struct_descriptors;
+        let desc_idx = if let Some(pos) = descs.iter().position(|existing| existing == &desc) {
+            pos as u32
+        } else {
+            self.current().chunk.add_struct_descriptor(desc)
+        };
+        Some((desc_idx, shape))
     }
 
     pub(super) fn resolve_move_target(&mut self, name: &str) -> MoveTarget {

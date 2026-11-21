@@ -21,6 +21,7 @@ fn depth_limit_is_per_run_and_shared_with_modules() {
                 max_string_bytes: usize::MAX,
                 max_heap_bytes: usize::MAX,
                 max_allocated_bytes: usize::MAX,
+                use_vm: true,
             },
             &cancellation,
             &[],
@@ -57,6 +58,7 @@ fn depth_limit_is_per_run_and_shared_with_modules() {
                     max_string_bytes: usize::MAX,
                     max_heap_bytes: usize::MAX,
                     max_allocated_bytes: usize::MAX,
+                    use_vm: true,
                 },
                 &cancellation,
                 &[],
@@ -91,6 +93,7 @@ fn zero_limits_stop_before_host_callbacks_and_cancellation_stays_sticky() {
             max_string_bytes: usize::MAX,
             max_heap_bytes: usize::MAX,
             max_allocated_bytes: usize::MAX,
+            use_vm: true,
         },
     ] {
         assert!(

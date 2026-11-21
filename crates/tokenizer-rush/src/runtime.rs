@@ -97,6 +97,7 @@ impl<'a, 's> ScriptInstance<'a, 's> {
         self.runtime.max_depth = limits.max_depth;
         self.runtime.max_collection_items = limits.max_collection_items;
         self.runtime.max_string_bytes = limits.max_string_bytes;
+        self.runtime.use_vm = limits.use_vm;
         self.runtime
             .memory
             .set_limits(limits.max_heap_bytes, limits.max_allocated_bytes);
@@ -586,6 +587,7 @@ impl<'s> Program<'s> {
     ///
     /// A caller must use the interpreter for programs requiring host inputs,
     /// module linking, or interpreter-specific execution limits and reporting.
+    #[cfg(feature = "vm")]
     pub fn scalar_bytecode(&self) -> Option<crate::BytecodeProgram> {
         crate::BytecodeProgram::compile_scalar_file(&self.parsed.module.items, &self.contracts)
     }
@@ -632,6 +634,34 @@ impl<'s> Program<'s> {
         inputs: &[(&'s str, f64)],
     ) -> Result<Value<'s>> {
         self.run_with_host(budget, cancellation, inputs, &[])
+    }
+    /// Execute a standalone program using the Bytecode VM when eligible and `limits.use_vm`
+    /// is enabled, falling back transparently to the AST tree-walk interpreter otherwise.
+    pub fn run_auto(
+        &self,
+        limits: ExecutionLimits,
+        cancellation: &CancellationToken,
+    ) -> Result<Value<'s>> {
+        if limits.max_depth > 64 {
+            return Err(RuntimeError {
+                stack: Vec::new(),
+                location: None,
+                module: None,
+                span: self.parsed.module.span,
+                message: "Maximum evaluation depth cannot exceed 64".into(),
+            });
+        }
+        #[cfg(feature = "vm")]
+        if limits.use_vm
+            && limits.max_collection_items == usize::MAX
+            && limits.max_string_bytes == usize::MAX
+            && let Some(bytecode) = self.scalar_bytecode()
+        {
+            return bytecode
+                .execute_with_limits(limits, Some(cancellation))
+                .map_err(|e| e.locate(self.parsed.source));
+        }
+        self.run_with_limits(limits, cancellation, &[], &[], &[])
     }
     /// Register host functions using the same callable values as Rush functions.
     pub fn run_with_host(
@@ -804,6 +834,7 @@ impl<'s> Program<'s> {
             max_depth: limits.max_depth,
             max_collection_items: limits.max_collection_items,
             max_string_bytes: limits.max_string_bytes,
+            use_vm: limits.use_vm,
             depth: 0,
             sources: HashMap::from([(None, self.parsed.source)]),
             memory_limit: usize::MAX,
@@ -951,6 +982,8 @@ struct Runtime<'a, 's> {
     max_depth: usize,
     max_collection_items: usize,
     max_string_bytes: usize,
+    #[cfg_attr(not(feature = "vm"), allow(dead_code))]
+    use_vm: bool,
     sources: HashMap<Option<&'s str>, &'s str>,
     memory_limit: usize,
     initial_data_bytes: usize,

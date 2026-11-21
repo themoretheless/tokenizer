@@ -59,9 +59,9 @@ pub use runtime::{
 pub mod repl;
 #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 pub use repl::{ReplCommand, ReplOutcome, ReplSession, is_input_complete, pretty_print_value};
-#[cfg(feature = "runtime")]
+#[cfg(feature = "vm")]
 pub mod bytecode;
-#[cfg(feature = "runtime")]
+#[cfg(feature = "vm")]
 pub use bytecode::{
     BytecodeClosure, BytecodeFunction, BytecodeIterator, BytecodeProgram, BytecodeSequence,
     evaluate_bytecode,
