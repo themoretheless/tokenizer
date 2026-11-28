@@ -19,6 +19,68 @@ fn rejects(source: &str, code: &str) {
     }
 }
 
+/// Lints stay non-fatal: the program remains valid but reports the code.
+fn warns(source: &str, code: &str) {
+    assert!(parse(source).is_valid(), "syntax: {source}");
+    let result = analyze(source);
+    assert!(result.is_valid(), "rejected: {source}");
+    assert!(
+        result.diagnostics.iter().any(|d| d.code == code),
+        "{:?}",
+        result.diagnostics
+    );
+}
+
+fn clean(source: &str) {
+    assert!(parse(source).is_valid(), "syntax: {source}");
+    let result = analyze(source);
+    assert!(
+        result.is_valid() && result.diagnostics.is_empty(),
+        "{:?}",
+        result.diagnostics
+    );
+}
+
+#[test]
+fn unreachable_statement_after_divergence() {
+    // Bare return ends at the newline; the next statement never runs.
+    warns(
+        "fn f() {\n    return\n        42\n}",
+        "unreachable-statement",
+    );
+    warns("fn f() { return 1\n42 }", "unreachable-statement");
+    warns(
+        "fn f() { let x = 1\nreturn x\nlet y = 2 }",
+        "unreachable-statement",
+    );
+    warns("while true { break\nwork() }", "unreachable-statement");
+    warns(
+        "for item in [1, 2] { continue\nwork() }",
+        "unreachable-statement",
+    );
+    // A second diverging statement is unreachable itself.
+    warns("fn f() { return 1\nreturn 2 }", "unreachable-statement");
+    // An endless loop without breaks leaves nothing for the next statement.
+    warns("while true { work() }\n42", "unreachable-statement");
+}
+
+#[test]
+fn unreachable_statement_exemptions() {
+    // Hoisted declarations still bind their names after a diverging statement.
+    clean("fn f() { return 1\nfn g() { return 2 } }");
+    clean("while true { work() }\nstruct Point { x: int }");
+    // Conditional divergence falls through on the other branch.
+    clean("fn f(x) { if x { return 1 }\n42 }");
+    clean("fn f(x) { if x { return 1 } else { return 2 } }");
+    // let-else diverges only on mismatch; the match path continues.
+    clean("fn f(o) { let Some(x) = o else { return 0 }\nx }");
+    // Loops that can end normally keep the following statement live.
+    clean("while next() { work() }\n42");
+    clean("for item in [1, 2] { work(item) }\n42");
+    // break inside a conditional branch does not kill the loop body tail.
+    clean("while true { if stop { break }\nwork() }\n42");
+}
+
 #[test]
 fn immutable_bindings_and_compound_assignments() {
     for op in ["=", "+=", "-=", "*=", "/=", "%="] {

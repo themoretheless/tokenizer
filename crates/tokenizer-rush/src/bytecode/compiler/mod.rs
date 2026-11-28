@@ -8,8 +8,8 @@ mod stmt;
 use crate::bytecode::opcode::{
     BytecodeFunction, Chunk, Opcode, StructDescriptor, UpvalueDescriptor,
 };
+use crate::ops::{eval_binary_values, eval_unary_value, is_truthy};
 use crate::runtime::builtins::lookup_builtin;
-use crate::runtime::ops::{eval_binary_values, eval_unary_value, is_truthy};
 use crate::{Builtin, Expr, ExprKind, RuntimeError, Stmt, Value};
 use std::rc::Rc;
 use themoretheless_tokenizer_core::Span;

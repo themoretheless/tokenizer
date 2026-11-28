@@ -1,7 +1,7 @@
 //! Arithmetic, bitwise, comparison, and superinstruction opcode handlers.
 use super::Vm;
 use crate::bytecode::opcode::Opcode;
-use crate::runtime::ops::{eval_unary_value, is_truthy};
+use crate::ops::{eval_unary_value, is_truthy};
 use crate::{RuntimeError, Value};
 use themoretheless_tokenizer_core::Span;
 
@@ -398,7 +398,7 @@ impl<'c> Vm<'c> {
             Opcode::ModImm(imm) => {
                 match self.stack.last_mut() {
                     Some(Value::Number(a)) => {
-                        let r = crate::runtime::ops::exact_remainder(*a, imm);
+                        let r = crate::ops::exact_remainder(*a, imm);
                         if r.is_finite() {
                             *a = r;
                             return Ok(());
@@ -584,7 +584,7 @@ impl<'c> Vm<'c> {
                 let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Number(a)) => {
-                        let rem = crate::runtime::ops::exact_remainder(*a, imm);
+                        let rem = crate::ops::exact_remainder(*a, imm);
                         if rem.is_finite() {
                             self.stack.push(Value::Number(rem));
                         } else {

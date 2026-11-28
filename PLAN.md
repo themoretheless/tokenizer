@@ -46,6 +46,26 @@
 - Заменить широкий `Vec<Opcode>` на плоский выровненный поток инструкций (`u32`/`u64`) с отдельной таблицей констант и локальными слотами inline-кэшей (`IC`) на местах доступа к полям и вызовам.
 - Реализовать сохраняемые и возобновляемые кадры байткод-корутин для `async fn`, асинхронных замыканий, `await` и `yield` под управлением `CoroutineScheduler`, сняв запрет компиляции `async`/`await` в байткод.
 
+### 1.6. Разрыв циклической зависимости `runtime` ↔ `bytecode` через общий слой значений
+**Затрагиваемые модули:** `crates/tokenizer-rush/src/runtime/types.rs`, `crates/tokenizer-rush/src/runtime/ops.rs`, `crates/tokenizer-rush/src/runtime/memory.rs`, `crates/tokenizer-rush/src/runtime/sequence.rs`, `crates/tokenizer-rush/src/runtime/calls.rs`, `crates/tokenizer-rush/src/runtime/instance.rs`, `crates/tokenizer-rush/src/bytecode/`, `crates/tokenizer-rush/src/lib.rs`.
+
+Текущее состояние (по факту импортов): `runtime` ссылается на `bytecode` — варианты `Value::BytecodeFunction/BytecodeSequence/BytecodeIterator` (`runtime/types.rs`), конвертеры sequence в обе стороны (`runtime/sequence.rs`), учёт `size_of::<BytecodeClosure>()` в бюджете (`runtime/instance.rs`), прямой запуск `Vm::with_shared_budget` (`runtime/calls.rs`). Обратная дуга: `bytecode` импортирует `Value`, `RuntimeError`, `Budget` и fallback-семантику операторов из `runtime::ops` (`eval_binary_values`, `is_truthy`, `exact_remainder`) и реализации встроенных функций из `runtime::builtins`. Цикл не даёт компилировать и развивать движки независимо и блокирует 1.4–1.5.
+
+Целевая топология: оба движка зависят только от общего слоя значений уровня крейта (`Value`, бюджет памяти, семантика операторов), обратных дуг нет; `runtime` видит bytecode-значения только через трейты слоя значений.
+
+Корректировка тактики по факту: шаг 2 (вынос `runtime/types.rs` в `src/value.rs`) отменён — `types.rs` содержит `impl Runtime`, а `Closure` встраивает `Environment` из `runtime/env.rs`, поэтому перенос потянул бы весь субстрат интерпретатора. Вместо общего `src/value.rs` слоение такое: `src/ops.rs` + `src/memory.rs` — общий слой крейта, `runtime` — субстрат значений и tree-walk-интерпретатор, `bytecode` — надстройка над ним; цикл разрывается удалением дуг `runtime` → `bytecode` (трейт-объекты, шаг 3). Публичные трейты обязаны жить рядом с `Value` и называются `NativeClosure` / `NativeSequence` / `NativeIterator` (`runtime/native.rs`); равенство — через `native_eq` с даункастом (у `BytecodeClosure` уже pointer-based `PartialEq`).
+
+Порядок шагов (каждый шаг компилируется и заканчивается зелёным `cargo test -p themoretheless-tokenizer-rush`):
+
+- **Шаг 0. Базовая линия.** Зафиксировать полный прогон тестов и показатели `benches/rush_vs_rust.rs` (контроль деградации от динамической диспетчеризации на шагах 3–5; допустимая просадка ≤ 2%, иначе шаг пересматривается).
+- **Шаг 1. Поднять `runtime/ops.rs` и `runtime/memory.rs` на уровень крейта** (`src/ops.rs`, `src/memory.rs`), поправить `use`. Чистый перенос без изменения кода; после него `bytecode` не импортирует `runtime::ops` / `runtime::memory`.
+- **Шаг 2. ~~Вынести `Value` и родственные типы~~** — отменён (см. корректировку выше); слоем значений служит сам модуль `runtime`.
+- **Шаг 3. Заменить конкретные типы в `Value::Bytecode*`** на трейт-объекты (`Rc<dyn NativeClosure>` и т.п.) из `runtime/native.rs`. Это меняет публичные варианты `Value` под `feature = "vm"` — зафиксировать в CHANGELOG как ломающее изменение Unreleased. Поглощает шаги 4–6: конвертеры `Sequence` ↔ `BytecodeSequence` переезжают в `bytecode/native.rs` (`from_runtime_sequence`, `NativeSequence::to_runtime_sequence`), вызов VM из tree-walk идёт через `NativeClosure::run_with_budget`, учёт памяти — через `NativeClosure::heap_size`. Фасадный `Program::scalar_bytecode` переносится в `bytecode.rs` (inherent impl), чтобы `runtime.rs` не называл типы `bytecode`.
+- **Шаги 4–6.** Поглощены шагом 3 (конвертеры, вызов VM, учёт памяти закрываются теми же трейтами). Контрольные наборы: `tests/bytecode_sequences_and_try.rs`, `tests/limits.rs`, `tests/regions.rs`; контрольный бенчмарк: `rush_vs_rust` (сценарий `closures_upvalue`).
+- **Шаг 7. Гигиена.** CI-проверка ацикличности модулей крейта (тест `tests/module_acyclicity.rs`: субстрат `runtime` + `src/ops.rs` + `src/memory.rs` не должен ссылаться на `crate::bytecode`), запись в CHANGELOG, актуализация `docs/rush-performance.md` при изменении показателей.
+
+Не входит в задачу: объединение семантик двух движков, отказ от tree-walk-исполнителя, изменение набора встроенных функций.
+
 ---
 
 ## 2. Rush (`crates/tokenizer-rush`): развитие языка, типов и сериализации состояния

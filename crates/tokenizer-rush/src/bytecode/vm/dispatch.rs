@@ -1,10 +1,11 @@
 //! Core bytecode instruction dispatch loop.
 use super::builtins::is_higher_order_builtin;
 use super::{CallFrame, StructVmContract, Vm};
+use crate::bytecode::downcast_closure;
 use crate::bytecode::iterator::BytecodeIterator;
 use crate::bytecode::opcode::{BytecodeClosure, Opcode, PathTarget, Upvalue};
+use crate::ops::{format_value_for_display, is_truthy};
 use crate::runtime::builtins::{eval_pure_builtin, lookup_builtin, range_bounds};
-use crate::runtime::ops::{format_value_for_display, is_truthy};
 use crate::runtime::{int_f64_cmp, int_f64_eq};
 use crate::{InlineVec, RecordMap, RuntimeError, UserData, Value, ValueType};
 use std::cell::RefCell;
@@ -1174,7 +1175,8 @@ impl<'c> Vm<'c> {
                                     self.stack.push(res?);
                                 }
                             }
-                            Value::BytecodeFunction(target_closure) => {
+                            Value::BytecodeFunction(native) => {
+                                let target_closure = downcast_closure(&native);
                                 if arg_count != target_closure.function.arity {
                                     return Err(self.error(
                                         span,
@@ -1212,7 +1214,7 @@ impl<'c> Vm<'c> {
                         let callee_slot_idx = stack_base + slot as usize;
                         match &self.stack[callee_slot_idx] {
                             Value::BytecodeFunction(rc) => {
-                                let target_closure = rc.clone();
+                                let target_closure = downcast_closure(rc);
                                 if argc != target_closure.function.arity {
                                     return Err(self.error(
                                         span,
@@ -1322,7 +1324,8 @@ impl<'c> Vm<'c> {
                                     self.stack.push(res?);
                                 }
                             }
-                            Value::BytecodeFunction(target_closure) => {
+                            Value::BytecodeFunction(native) => {
+                                let target_closure = downcast_closure(&native);
                                 if arg_count != target_closure.function.arity {
                                     return Err(self.error(
                                         span,
@@ -1623,7 +1626,7 @@ impl<'c> Vm<'c> {
                             match self.stack.pop().unwrap() {
                                 Value::BytecodeFunction(closure) => {
                                     self.has_struct_validators = true;
-                                    Some(closure)
+                                    Some(downcast_closure(&closure))
                                 }
                                 _ => {
                                     return Err(self.error(
@@ -1964,7 +1967,16 @@ impl<'c> Vm<'c> {
                             Value::BytecodeIterator(cell) => {
                                 self.frames[frame_idx].ip = ip;
                                 self.fuel = *fuel;
-                                let next_item = cell.borrow_mut().next(self, span);
+                                let next_item = {
+                                    let guard = cell.borrow_mut();
+                                    let mut iter = std::cell::RefMut::map(guard, |inner| {
+                                        inner
+                                            .as_any_mut()
+                                            .downcast_mut::<BytecodeIterator>()
+                                            .expect("bytecode iterator")
+                                    });
+                                    iter.next(self, span)
+                                };
                                 *fuel = self.fuel;
                                 match next_item? {
                                     Some(item) => {

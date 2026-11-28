@@ -176,7 +176,7 @@ pub(crate) fn values_equal(left: &Value<'_>, right: &Value<'_>) -> bool {
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Number(a), Value::Number(b)) => a == b,
         (Value::Int(i), Value::Number(f)) | (Value::Number(f), Value::Int(i)) => {
-            super::int_f64_eq(*i, *f)
+            crate::runtime::int_f64_eq(*i, *f)
         }
         (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| values_equal(x, y))
@@ -237,7 +237,7 @@ pub(crate) fn eval_binary_values<'s>(
     if let (Value::Int(i), Value::Number(f)) = (&left, &right) {
         let (i, f) = (*i, *f);
         if matches!(operator, "<" | ">" | "<=" | ">=") {
-            let Some(ord) = super::int_f64_cmp(i, f) else {
+            let Some(ord) = crate::runtime::int_f64_cmp(i, f) else {
                 return Ok(Value::Bool(false));
             };
             let res = match operator {
@@ -258,7 +258,7 @@ pub(crate) fn eval_binary_values<'s>(
     if let (Value::Number(f), Value::Int(i)) = (&left, &right) {
         let (f, i) = (*f, *i);
         if matches!(operator, "<" | ">" | "<=" | ">=") {
-            let Some(ord) = super::int_f64_cmp(i, f) else {
+            let Some(ord) = crate::runtime::int_f64_cmp(i, f) else {
                 return Ok(Value::Bool(false));
             };
             let res = match operator {
@@ -611,7 +611,7 @@ pub(crate) fn format_value_for_display(value: &Value<'_>, out: &mut String, dept
         }
         #[cfg(feature = "vm")]
         Value::BytecodeFunction(f) => {
-            if let Some(name) = f.function.name.as_deref() {
+            if let Some(name) = f.fn_name() {
                 let _ = write!(out, "<function {}>", name);
             } else {
                 out.push_str("<function>");

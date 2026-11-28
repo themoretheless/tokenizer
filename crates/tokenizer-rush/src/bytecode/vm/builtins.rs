@@ -3,9 +3,10 @@ use crate::bytecode::iterator::{
     BytecodeIterator, BytecodeSequence, BytecodeSequenceSource, BytecodeSequenceStage,
     BytecodeStageKind,
 };
+use crate::bytecode::{downcast_closure, downcast_sequence};
+use crate::memory::Cover;
+use crate::ops::is_truthy;
 use crate::runtime::builtins::{eval_pure_builtin, range_bounds};
-use crate::runtime::memory::Cover;
-use crate::runtime::ops::is_truthy;
 use crate::{Builtin, RecordMap, RuntimeError, Value};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -42,7 +43,7 @@ impl<'c> Vm<'c> {
         span: Span,
     ) -> Result<Value<'static>, RuntimeError> {
         match callable {
-            Value::BytecodeFunction(closure) => self.run_closure(closure, args),
+            Value::BytecodeFunction(closure) => self.run_closure(&downcast_closure(closure), args),
             Value::Builtin(b) => self.call_builtin(*b, args, span),
             _ => Err(self.error(span, "Value is not callable")),
         }
@@ -77,6 +78,7 @@ impl<'c> Vm<'c> {
                         Ok(Value::BytecodeSequence(Rc::new(seq)))
                     }
                     Value::BytecodeSequence(seq) => {
+                        let seq = downcast_sequence(seq);
                         let mut stages = seq.stages.clone();
                         stages.push(BytecodeSequenceStage {
                             callback: callback.clone(),
@@ -126,6 +128,7 @@ impl<'c> Vm<'c> {
                         Ok(Value::BytecodeSequence(Rc::new(seq)))
                     }
                     Value::BytecodeSequence(seq) => {
+                        let seq = downcast_sequence(seq);
                         let mut stages = seq.stages.clone();
                         stages.push(BytecodeSequenceStage {
                             callback: callback.clone(),
@@ -182,6 +185,7 @@ impl<'c> Vm<'c> {
                         Ok(Value::BytecodeSequence(Rc::new(seq)))
                     }
                     Value::BytecodeSequence(seq) => {
+                        let seq = downcast_sequence(seq);
                         let mut stages = seq.stages.clone();
                         stages.push(BytecodeSequenceStage {
                             callback: callback.clone(),
@@ -493,8 +497,8 @@ impl<'c> Vm<'c> {
                 self.regions
                     .enter_persistent_arena(name, budget, strict, self.frames.len());
             let result = match &callback {
-                Value::BytecodeFunction(closure) if closure.function.arity == 0 => {
-                    self.run_closure(closure, &[])
+                Value::BytecodeFunction(closure) if closure.arity() == 0 => {
+                    self.run_closure(&downcast_closure(closure), &[])
                 }
                 _ => self.invoke_callable(&callback, &[], span),
             };
@@ -509,8 +513,8 @@ impl<'c> Vm<'c> {
             .regions
             .enter_region(budget, Some(name), strict, true, self.frames.len());
         let result = match &callback {
-            Value::BytecodeFunction(closure) if closure.function.arity == 0 => {
-                self.run_closure(closure, &[])
+            Value::BytecodeFunction(closure) if closure.arity() == 0 => {
+                self.run_closure(&downcast_closure(closure), &[])
             }
             _ => self.invoke_callable(&callback, &[], span),
         };

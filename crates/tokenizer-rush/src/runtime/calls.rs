@@ -64,10 +64,7 @@ impl<'s> Runtime<'_, 's> {
         let (name, builtin) = match &function {
             Value::Function(f) => (f.name.unwrap_or("<lambda>").to_owned(), None),
             #[cfg(feature = "vm")]
-            Value::BytecodeFunction(f) => (
-                f.function.name.as_deref().unwrap_or("<lambda>").to_owned(),
-                None,
-            ),
+            Value::BytecodeFunction(f) => (f.fn_name().unwrap_or("<lambda>").to_owned(), None),
             Value::Host(f) => (f.name.to_owned(), None),
             Value::Builtin(b) => (String::new(), Some(*b)),
             _ => ("<non-callable>".to_owned(), None),
@@ -80,15 +77,13 @@ impl<'s> Runtime<'_, 's> {
                 if !self.use_vm {
                     return self.error(span, "Bytecode VM execution is disabled");
                 }
-                let mut vm =
-                    crate::bytecode::Vm::with_shared_budget(self.remaining, self.memory.clone());
                 let static_args: Vec<_> = arguments.iter().filter_map(|a| a.to_static()).collect();
                 if static_args.len() != arguments.len() {
                     return self.error(span, "Non-static arguments in bytecode call");
                 }
-                match vm.run_closure(&closure, &static_args) {
-                    Ok(val) => {
-                        self.remaining = vm.fuel();
+                match closure.run_with_budget(&static_args, self.remaining, self.memory.clone()) {
+                    Ok((val, fuel)) => {
+                        self.remaining = fuel;
                         Ok(val)
                     }
                     Err(e) => self.error(span, &e.message),
@@ -201,9 +196,7 @@ impl<'s> Runtime<'_, 's> {
                 let valid = match arguments.get(index) {
                     Some(Value::Function(function)) => Some(function.parameters.len() == expected),
                     #[cfg(feature = "vm")]
-                    Some(Value::BytecodeFunction(function)) => {
-                        Some(function.function.arity == expected)
-                    }
+                    Some(Value::BytecodeFunction(function)) => Some(function.arity() == expected),
                     Some(Value::Host(function)) => Some(function.parameters.len() == expected),
                     Some(Value::Builtin(function)) => Some(function.arity().contains(&expected)),
                     _ => None,

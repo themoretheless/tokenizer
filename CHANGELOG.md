@@ -6,6 +6,31 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (Rush, feature `vm`):** the `Value::BytecodeFunction`,
+  `Value::BytecodeSequence` and `Value::BytecodeIterator` variants now hold
+  engine-agnostic trait objects (`Rc<dyn NativeClosure>`,
+  `Rc<dyn NativeSequence>`, `Rc<RefCell<dyn NativeIterator>>`) instead of the
+  concrete VM types, and `Program::scalar_bytecode` is implemented in the
+  `bytecode` module. This breaks the module cycle between the tree-walk
+  runtime and the bytecode engine: the runtime substrate (`runtime`,
+  `src/ops.rs`, `src/memory.rs`) no longer references `bytecode`, and the
+  dependency direction is one-way. Consumers matching on or constructing these
+  variants should go through the new `NativeClosure` / `NativeSequence` /
+  `NativeIterator` traits; the concrete `BytecodeClosure`,
+  `BytecodeSequence` and `BytecodeIterator` types remain public. A
+  `module_acyclicity` test guards the boundary in CI.
+
+### Added
+
+- Static `unreachable-statement` lint in Rush analysis: statements that
+  control flow cannot reach are reported after `return`, `break`, `continue`,
+  endless `while true` loops without a reachable `break`, and `if`/`else`
+  chains where every branch diverges. Hoisted `fn` / `struct` / `enum` /
+  `import` declarations stay exempt because they still bind their names; the
+  lint never rejects the program.
+
 ## [0.8.0] - 2026-10-16
 
 ### Added

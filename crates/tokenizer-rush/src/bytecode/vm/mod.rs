@@ -10,8 +10,8 @@ mod regions;
 use crate::bytecode::opcode::{
     BytecodeClosure, BytecodeFunction, Chunk, StructDescriptor, Upvalue,
 };
-use crate::runtime::memory::{Budget, CoverError};
-use crate::runtime::ops::eval_binary_values;
+use crate::memory::{Budget, CoverError};
+use crate::ops::eval_binary_values;
 use crate::{CancellationToken, ExecutionLimits, RegionStats, RuntimeError, Value};
 use regions::VmRegions;
 use std::cell::RefCell;

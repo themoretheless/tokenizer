@@ -586,11 +586,11 @@ pub enum Value<'s> {
     Tuple(Vec<Value<'s>>),
     Function(Rc<Closure<'s>>),
     #[cfg(feature = "vm")]
-    BytecodeFunction(Rc<crate::bytecode::BytecodeClosure>),
+    BytecodeFunction(Rc<dyn super::NativeClosure>),
     #[cfg(feature = "vm")]
-    BytecodeSequence(Rc<crate::bytecode::BytecodeSequence>),
+    BytecodeSequence(Rc<dyn super::NativeSequence>),
     #[cfg(feature = "vm")]
-    BytecodeIterator(Rc<RefCell<crate::bytecode::BytecodeIterator>>),
+    BytecodeIterator(Rc<RefCell<dyn super::NativeIterator>>),
     Builtin(Builtin),
     Host(Rc<HostFunction>),
     /// Opaque handle of a task spawned by calling an `async fn` (stage A).
@@ -797,7 +797,7 @@ impl<'s> Closure<'s> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum FunctionBody<'s> {
+pub(crate) enum FunctionBody<'s> {
     Constructor {
         type_name: String,
         variant: Option<String>,
@@ -963,7 +963,7 @@ impl ValueType {
             }
             #[cfg(feature = "vm")]
             (Self::Function(parameters, _), Value::BytecodeFunction(function)) => {
-                function.function.arity == parameters.len()
+                function.arity() == parameters.len()
             }
             (Self::Function(parameters, result), Value::Host(function)) => {
                 &function.parameters == parameters && &function.result == result.as_ref()

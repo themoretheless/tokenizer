@@ -1,4 +1,5 @@
 use crate::RegionStats;
+use crate::bytecode::downcast_closure_ref;
 use crate::bytecode::iterator::{BytecodeIterator, BytecodeSequenceSource};
 use crate::bytecode::opcode::Upvalue;
 use crate::{RecordMap, Value};
@@ -288,14 +289,18 @@ impl VmRegions {
             match item {
                 Work::Val(val) => match val {
                     Value::BytecodeFunction(closure) => {
-                        if visited.insert((1, Rc::as_ptr(&closure) as usize)) {
-                            for upval in &closure.upvalues {
+                        if visited.insert((1, Rc::as_ptr(&closure) as *const () as usize)) {
+                            for upval in &downcast_closure_ref(&closure).upvalues {
                                 work.push(Work::Upval(upval.clone()));
                             }
                         }
                     }
                     Value::BytecodeSequence(seq) => {
-                        if visited.insert((2, Rc::as_ptr(&seq) as usize)) {
+                        if visited.insert((2, Rc::as_ptr(&seq) as *const () as usize)) {
+                            let seq = seq
+                                .as_any()
+                                .downcast_ref::<crate::bytecode::BytecodeSequence>()
+                                .expect("bytecode sequence");
                             if let BytecodeSequenceSource::List(items) = &seq.source {
                                 for item in items {
                                     work.push(Work::Val(item.clone()));
@@ -307,10 +312,14 @@ impl VmRegions {
                         }
                     }
                     Value::BytecodeIterator(cell) => {
-                        if visited.insert((4, Rc::as_ptr(&cell) as usize))
+                        if visited.insert((4, Rc::as_ptr(&cell) as *const () as usize))
                             && let Ok(guard) = cell.try_borrow()
                         {
-                            let mut pending_iter = vec![&*guard];
+                            let root = guard
+                                .as_any()
+                                .downcast_ref::<BytecodeIterator>()
+                                .expect("bytecode iterator");
+                            let mut pending_iter = vec![root];
                             while let Some(it) = pending_iter.pop() {
                                 match it {
                                     BytecodeIterator::List { items, .. } => {

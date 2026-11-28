@@ -22,9 +22,9 @@ pub trait HostSequenceIterator {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct HostSource {
-    pub(super) factory: Rc<dyn HostSequence>,
-    pub(super) item_type: ValueType,
+pub(crate) struct HostSource {
+    pub(crate) factory: Rc<dyn HostSequence>,
+    pub(crate) item_type: ValueType,
 }
 
 impl PartialEq for HostSource {
@@ -36,46 +36,12 @@ impl PartialEq for HostSource {
 /// Repeatable sequence with deferred transformations. Construct through Rush builtins.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sequence<'s> {
-    pub(super) source: SequenceSource<'s>,
-    pub(super) stages: SequenceStages<'s>,
-}
-
-#[cfg(feature = "vm")]
-impl<'s> Sequence<'s> {
-    pub(crate) fn to_bytecode_sequence(&self) -> Option<crate::bytecode::BytecodeSequence> {
-        let source = match &self.source {
-            SequenceSource::Range { start, end, step } => {
-                crate::bytecode::BytecodeSequenceSource::Range {
-                    start: *start,
-                    end: *end,
-                    step: *step,
-                }
-            }
-            SequenceSource::List(buf) => {
-                let items: Option<Vec<Value<'static>>> =
-                    buf.iter().map(|v| v.to_static()).collect();
-                crate::bytecode::BytecodeSequenceSource::List(items?)
-            }
-            SequenceSource::Host(_) => return None,
-        };
-        let mut stages = Vec::with_capacity(self.stages.len());
-        for stage in self.stages.iter() {
-            stages.push(crate::bytecode::BytecodeSequenceStage {
-                callback: stage.callback.to_static()?,
-                kind: match stage.kind {
-                    StageKind::Map => crate::bytecode::BytecodeStageKind::Map,
-                    StageKind::Filter => crate::bytecode::BytecodeStageKind::Filter,
-                    StageKind::FlatMap => crate::bytecode::BytecodeStageKind::FlatMap,
-                },
-                span: stage.span,
-            });
-        }
-        Some(crate::bytecode::BytecodeSequence { source, stages })
-    }
+    pub(crate) source: SequenceSource<'s>,
+    pub(crate) stages: SequenceStages<'s>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum SequenceSource<'s> {
+pub(crate) enum SequenceSource<'s> {
     Range { start: f64, end: f64, step: f64 },
     List(memory::Buffer<Value<'s>>),
     Host(HostSource),
@@ -83,7 +49,7 @@ pub(super) enum SequenceSource<'s> {
 
 /// How a sequence stage transforms a source item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StageKind {
+pub(crate) enum StageKind {
     /// Replaces the item with the callback result.
     Map,
     /// Keeps the item only while the callback returns true.
@@ -94,16 +60,16 @@ pub(super) enum StageKind {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct SequenceStage<'s> {
-    pub(super) callback: Value<'s>,
-    pub(super) kind: StageKind,
-    pub(super) span: Span,
-    pub(super) module: Option<&'s str>,
+pub(crate) struct SequenceStage<'s> {
+    pub(crate) callback: Value<'s>,
+    pub(crate) kind: StageKind,
+    pub(crate) span: Span,
+    pub(crate) module: Option<&'s str>,
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct SequenceStages<'s>(
-    pub(super) Option<memory::Shared<memory::Slots<SequenceStage<'s>>>>,
+pub(crate) struct SequenceStages<'s>(
+    pub(crate) Option<memory::Shared<memory::Slots<SequenceStage<'s>>>>,
 );
 
 impl PartialEq for SequenceStages<'_> {
@@ -121,11 +87,11 @@ impl<'s> std::ops::Deref for SequenceStages<'s> {
 }
 
 impl<'s> SequenceStages<'s> {
-    pub(super) fn capacity(&self) -> usize {
+    pub(crate) fn capacity(&self) -> usize {
         self.0.as_ref().map_or(0, |slots| slots.capacity())
     }
 
-    pub(super) fn append(
+    pub(crate) fn append(
         &mut self,
         budget: &memory::Budget,
         stage: SequenceStage<'s>,
@@ -147,18 +113,18 @@ impl<'s> SequenceStages<'s> {
     }
 }
 
-pub(super) struct SequenceCursor<'s> {
-    pub(super) sequence: Rc<Sequence<'s>>,
-    pub(super) index: usize,
-    pub(super) previous: Option<f64>,
-    pub(super) host: Option<Box<dyn HostSequenceIterator>>,
-    pub(super) finished: bool,
+pub(crate) struct SequenceCursor<'s> {
+    pub(crate) sequence: Rc<Sequence<'s>>,
+    pub(crate) index: usize,
+    pub(crate) previous: Option<f64>,
+    pub(crate) host: Option<Box<dyn HostSequenceIterator>>,
+    pub(crate) finished: bool,
     /// Buffered flat_map expansions: value plus the stage index it resumes at.
-    pub(super) pending: std::collections::VecDeque<(Value<'s>, usize)>,
+    pub(crate) pending: std::collections::VecDeque<(Value<'s>, usize)>,
 }
 
 impl<'s> Runtime<'_, 's> {
-    pub(super) fn sequence_cursor(
+    pub(crate) fn sequence_cursor(
         &mut self,
         value: Value<'s>,
         span: Span,
@@ -167,53 +133,7 @@ impl<'s> Runtime<'_, 's> {
             Value::Sequence(sequence) => sequence,
             #[cfg(feature = "vm")]
             Value::BytecodeSequence(seq) => {
-                let source = match &seq.source {
-                    crate::bytecode::BytecodeSequenceSource::Range { start, end, step } => {
-                        SequenceSource::Range {
-                            start: *start,
-                            end: *end,
-                            step: *step,
-                        }
-                    }
-                    crate::bytecode::BytecodeSequenceSource::List(items) => SequenceSource::List(
-                        memory::Buffer::from_iter(&self.memory, items.iter().cloned()).map_err(
-                            |e| RuntimeError {
-                                stack: Vec::new(),
-                                location: None,
-                                module: self.module.map(str::to_owned),
-                                span,
-                                message: e.message("Runtime sequence source allocation failed"),
-                            },
-                        )?,
-                    ),
-                };
-                let mut stages = SequenceStages::default();
-                for stage in &seq.stages {
-                    stages
-                        .append(
-                            &self.memory,
-                            SequenceStage {
-                                callback: stage.callback.clone(),
-                                kind: match stage.kind {
-                                    crate::bytecode::BytecodeStageKind::Map => StageKind::Map,
-                                    crate::bytecode::BytecodeStageKind::Filter => StageKind::Filter,
-                                    crate::bytecode::BytecodeStageKind::FlatMap => {
-                                        StageKind::FlatMap
-                                    }
-                                },
-                                span: stage.span,
-                                module: self.module,
-                            },
-                        )
-                        .map_err(|e| RuntimeError {
-                            stack: Vec::new(),
-                            location: None,
-                            module: self.module.map(str::to_owned),
-                            span,
-                            message: e.message("Runtime sequence stage allocation failed"),
-                        })?;
-                }
-                Rc::new(Sequence { source, stages })
+                Rc::new(seq.to_runtime_sequence(&self.memory, self.module, span)?)
             }
             Value::Range { start, end, step } => Rc::new(Sequence {
                 source: SequenceSource::Range { start, end, step },
@@ -243,7 +163,7 @@ impl<'s> Runtime<'_, 's> {
         })
     }
 
-    pub(super) fn sequence_next(
+    pub(crate) fn sequence_next(
         &mut self,
         cursor: &mut SequenceCursor<'s>,
         span: Span,

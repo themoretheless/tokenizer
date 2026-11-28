@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 use themoretheless_tokenizer_core::Span;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Binding<'s> {
+pub(crate) enum Binding<'s> {
     Value(Value<'s>),
     Cell(Rc<CellId>),
 }
@@ -15,9 +15,9 @@ pub(super) enum Binding<'s> {
 /// an Rc cycle owning the runtime. Dead slots are cleared at scope exit and
 /// before allocation.
 #[derive(Debug)]
-pub(super) struct CellId {
-    pub(super) index: usize,
-    pub(super) released: Weak<RefCell<memory::Slots<usize>>>,
+pub(crate) struct CellId {
+    pub(crate) index: usize,
+    pub(crate) released: Weak<RefCell<memory::Slots<usize>>>,
 }
 
 impl PartialEq for CellId {
@@ -38,10 +38,10 @@ impl Drop for CellId {
 }
 
 #[derive(Debug)]
-pub(super) struct Environment<'s> {
-    pub(super) bindings: memory::Slots<(&'s str, Binding<'s>)>,
-    pub(super) budget: memory::Budget,
-    pub(super) parent: Option<memory::Shared<Environment<'s>>>,
+pub(crate) struct Environment<'s> {
+    pub(crate) bindings: memory::Slots<(&'s str, Binding<'s>)>,
+    pub(crate) budget: memory::Budget,
+    pub(crate) parent: Option<memory::Shared<Environment<'s>>>,
 }
 
 impl PartialEq for Environment<'_> {
@@ -51,7 +51,7 @@ impl PartialEq for Environment<'_> {
 }
 
 impl<'s> Environment<'s> {
-    pub(super) fn new(budget: &memory::Budget) -> Self {
+    pub(crate) fn new(budget: &memory::Budget) -> Self {
         Self {
             bindings: memory::Slots::new(budget, 0).expect("empty bindings require no allocation"),
             budget: budget.clone(),
@@ -59,13 +59,13 @@ impl<'s> Environment<'s> {
         }
     }
 
-    pub(super) fn child(parent: memory::Shared<Self>) -> Self {
+    pub(crate) fn child(parent: memory::Shared<Self>) -> Self {
         let mut child = Self::new(&parent.budget);
         child.parent = Some(parent);
         child
     }
 
-    pub(super) fn try_clone(&self) -> std::result::Result<Self, memory::AllocationError> {
+    pub(crate) fn try_clone(&self) -> std::result::Result<Self, memory::AllocationError> {
         let mut copy = Self::new(&self.budget);
         copy.bindings.reserve(self.bindings.len())?;
         for (name, binding) in self.bindings.iter() {
@@ -79,18 +79,18 @@ impl<'s> Environment<'s> {
 
     /// Drop every binding so cell references release exactly as they would
     /// when a freshly cloned scope goes out of scope.
-    pub(super) fn release_bindings(&mut self) {
+    pub(crate) fn release_bindings(&mut self) {
         while self.bindings.pop().is_some() {}
     }
 
     /// Rebind this scope as a child of `parent`, reusing the allocated
     /// binding storage. Used to recycle per-call environments.
-    pub(super) fn reset_child(&mut self, parent: memory::Shared<Self>) {
+    pub(crate) fn reset_child(&mut self, parent: memory::Shared<Self>) {
         self.release_bindings();
         self.parent = Some(parent);
     }
 
-    pub(super) fn get(&self, name: &str) -> Option<&Binding<'s>> {
+    pub(crate) fn get(&self, name: &str) -> Option<&Binding<'s>> {
         let mut current = self;
         loop {
             if let Ok(index) = current
@@ -103,11 +103,11 @@ impl<'s> Environment<'s> {
         }
     }
 
-    pub(super) fn contains_key(&self, name: &str) -> bool {
+    pub(crate) fn contains_key(&self, name: &str) -> bool {
         self.get(name).is_some()
     }
 
-    pub(super) fn insert_binding(
+    pub(crate) fn insert_binding(
         &mut self,
         name: &'s str,
         binding: Binding<'s>,
@@ -122,7 +122,7 @@ impl<'s> Environment<'s> {
         Ok(())
     }
 
-    pub(super) fn insert(
+    pub(crate) fn insert(
         &mut self,
         name: &'s str,
         value: Value<'s>,
@@ -130,7 +130,7 @@ impl<'s> Environment<'s> {
         self.insert_binding(name, Binding::Value(value))
     }
 
-    pub(super) fn extend(
+    pub(crate) fn extend(
         &mut self,
         mut other: Self,
     ) -> std::result::Result<(), memory::AllocationError> {
@@ -154,14 +154,14 @@ impl<'s> Environment<'s> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct CaptureReference<'s> {
-    pub(super) name: &'s str,
-    pub(super) usage: Span,
-    pub(super) definition: Option<Span>,
+pub(crate) struct CaptureReference<'s> {
+    pub(crate) name: &'s str,
+    pub(crate) usage: Span,
+    pub(crate) definition: Option<Span>,
 }
 
 impl<'s> Runtime<'_, 's> {
-    pub(super) fn cell_index(&self, cell: &Rc<CellId>, span: Span) -> Result<usize> {
+    pub(crate) fn cell_index(&self, cell: &Rc<CellId>, span: Span) -> Result<usize> {
         if cell.released.as_ptr() != Rc::as_ptr(&self.released_cells) {
             return self.error(span, "Mutable capture belongs to another execution");
         }
@@ -175,7 +175,7 @@ impl<'s> Runtime<'_, 's> {
         Ok(cell.index)
     }
 
-    pub(super) fn capture(
+    pub(crate) fn capture(
         &self,
         span: Span,
         environment: &Environment<'s>,
@@ -183,7 +183,7 @@ impl<'s> Runtime<'_, 's> {
         self.capture_excluding(span, environment, &[])
     }
 
-    pub(super) fn capture_excluding(
+    pub(crate) fn capture_excluding(
         &self,
         span: Span,
         environment: &Environment<'s>,
@@ -213,7 +213,7 @@ impl<'s> Runtime<'_, 's> {
         memory::Shared::new(&self.memory, captured).map_err(|e| self.environment_error(span, e))
     }
 
-    pub(super) fn reclaim_cells(&mut self) {
+    pub(crate) fn reclaim_cells(&mut self) {
         // Dropping a value can release captured bindings. Drain again without
         // holding a RefCell borrow across that drop.
         loop {
@@ -245,7 +245,7 @@ impl<'s> Runtime<'_, 's> {
         }
     }
 
-    pub(super) fn shared_body(
+    pub(crate) fn shared_body(
         &mut self,
         span: Span,
         build: impl FnOnce() -> FunctionBody<'s>,
@@ -257,7 +257,7 @@ impl<'s> Runtime<'_, 's> {
     }
 
     /// Take a call environment from the pool or allocate a fresh child scope.
-    pub(super) fn take_call_environment(
+    pub(crate) fn take_call_environment(
         &mut self,
         parent: &memory::Shared<Environment<'s>>,
     ) -> Environment<'s> {
@@ -272,7 +272,7 @@ impl<'s> Runtime<'_, 's> {
 
     /// Return a call environment to the pool after releasing its bindings, so
     /// repeated closure calls reuse the allocated binding storage.
-    pub(super) fn recycle_call_environment(&mut self, mut environment: Environment<'s>) {
+    pub(crate) fn recycle_call_environment(&mut self, mut environment: Environment<'s>) {
         const POOL_LIMIT: usize = 64;
         if self.environment_pool.len() < POOL_LIMIT {
             environment.release_bindings();
@@ -281,7 +281,7 @@ impl<'s> Runtime<'_, 's> {
         }
     }
 
-    pub(super) fn allocate_cell(
+    pub(crate) fn allocate_cell(
         &mut self,
         value: Value<'s>,
         contract: Option<ValueType>,
@@ -356,7 +356,7 @@ impl<'s> Runtime<'_, 's> {
     }
 
     /// Take the value out of a mutable binding's cell, leaving `Null` behind.
-    pub(super) fn move_cell(
+    pub(crate) fn move_cell(
         &mut self,
         name: &Name<'s>,
         environment: &Environment<'s>,
@@ -379,7 +379,7 @@ impl<'s> Runtime<'_, 's> {
         }
     }
 
-    pub(super) fn environment_error(
+    pub(crate) fn environment_error(
         &self,
         span: Span,
         error: memory::AllocationError,

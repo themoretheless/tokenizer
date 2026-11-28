@@ -227,6 +227,19 @@ fn run() -> Result<(), String> {
             .join("\n");
         return Err(format!("{path}: invalid program\n{diagnostics}"));
     }
+    // Non-fatal lints (e.g. unreachable-statement) still surface to the user;
+    // the program runs unchanged.
+    for d in &parsed.diagnostics {
+        eprintln!(
+            "{}",
+            diagnostic(
+                &path,
+                &source,
+                d.span.start,
+                &format!("{}: {}", d.code, d.message),
+            )
+        );
+    }
     let mut limits = ExecutionLimits::new(1_000_000).with_vm(!no_vm_prefix);
     let mut strict = false;
     let mut region_report = false;
@@ -343,9 +356,25 @@ fn run() -> Result<(), String> {
                 .collect::<Vec<_>>()
                 .join("\n"));
         }
-        module_programs.push(Program::compile_parsed(parsed).map_err(|error| {
-            diagnostic(module_path, contents, error.span.start, &error.message)
-        })?);
+        for d in &parsed.diagnostics {
+            eprintln!(
+                "{}",
+                diagnostic(
+                    module_path,
+                    contents,
+                    d.span.start,
+                    &format!("{}: {}", d.code, d.message),
+                )
+            );
+        }
+        // A fresh parse keeps lint diagnostics out of the compiled program:
+        // compile_parsed reports diagnostics.first() on failure, and an early
+        // warning would mask the real error.
+        module_programs.push(
+            Program::compile_parsed(themoretheless_tokenizer_rush::parse(contents)).map_err(
+                |error| diagnostic(module_path, contents, error.span.start, &error.message),
+            )?,
+        );
     }
     let inputs = arguments
         .iter()
@@ -373,7 +402,9 @@ fn run() -> Result<(), String> {
             return Err(format!("Invalid or duplicate input parameter: {name}"));
         }
     }
-    let program = Program::compile_parsed(parsed)
+    // Fresh parse: lints were already surfaced above; the compiled program
+    // must carry only contract diagnostics (see module compilation above).
+    let program = Program::compile_parsed(themoretheless_tokenizer_rush::parse(&source))
         .map_err(|error| diagnostic(&path, &source, error.span.start, &error.message))?;
     #[cfg(feature = "vm")]
     if !check_only

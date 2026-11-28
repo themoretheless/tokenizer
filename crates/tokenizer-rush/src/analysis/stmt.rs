@@ -7,8 +7,36 @@ use themoretheless_tokenizer_core::Span;
 impl<'s> Checker<'s> {
     pub(super) fn statements(&mut self, statements: &[Stmt<'s>]) {
         self.hoist_declarations(statements);
+        let mut reachable = true;
         for statement in statements {
+            // Lints belong to the binding/editor pass: the calls pass runs
+            // after it on the same Parse, and `Program::compile_parsed`
+            // reports `diagnostics.first()` on failure — an early warning
+            // would mask the real error.
+            if !reachable
+                && !self.calls
+                && !matches!(
+                    statement.kind,
+                    // Hoisted declarations still bind their names even when
+                    // control never reaches the statement; parse errors
+                    // already carry their own diagnostics.
+                    StmtKind::Function { .. }
+                        | StmtKind::Struct { .. }
+                        | StmtKind::Enum { .. }
+                        | StmtKind::Import(_)
+                        | StmtKind::Error
+                )
+            {
+                self.warn(
+                    statement.span,
+                    "unreachable-statement",
+                    "Statement is unreachable: control flow leaves the block before it",
+                );
+            }
             self.statement(statement);
+            if reachable && !BlockExits::step(statement).next {
+                reachable = false;
+            }
         }
     }
 

@@ -363,8 +363,10 @@ impl Usage {
                 }
             }
             #[cfg(feature = "vm")]
-            Value::BytecodeFunction(f) if self.seen.insert((20, Rc::as_ptr(f) as usize)) => {
-                self.add(std::mem::size_of::<crate::bytecode::BytecodeClosure>());
+            Value::BytecodeFunction(f)
+                if self.seen.insert((20, Rc::as_ptr(f) as *const () as usize)) =>
+            {
+                self.add(f.heap_size());
             }
             Value::Sequence(sequence) if self.seen.insert((3, Rc::as_ptr(sequence) as usize)) => {
                 self.add(std::mem::size_of::<Sequence<'_>>());
