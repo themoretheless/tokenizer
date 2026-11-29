@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 
 fn rush_src(subpath: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(subpath)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join(subpath)
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {

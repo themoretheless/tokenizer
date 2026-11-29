@@ -497,8 +497,13 @@ impl<'c> Vm<'c> {
                 self.regions
                     .enter_persistent_arena(name, budget, strict, self.frames.len());
             let result = match &callback {
-                Value::BytecodeFunction(closure) if closure.arity() == 0 => {
-                    self.run_closure(&downcast_closure(closure), &[])
+                Value::BytecodeFunction(handle) => {
+                    let closure = downcast_closure(handle);
+                    if closure.function.arity == 0 {
+                        self.run_closure(&closure, &[])
+                    } else {
+                        self.invoke_callable(&callback, &[], span)
+                    }
                 }
                 _ => self.invoke_callable(&callback, &[], span),
             };
@@ -513,8 +518,13 @@ impl<'c> Vm<'c> {
             .regions
             .enter_region(budget, Some(name), strict, true, self.frames.len());
         let result = match &callback {
-            Value::BytecodeFunction(closure) if closure.arity() == 0 => {
-                self.run_closure(&downcast_closure(closure), &[])
+            Value::BytecodeFunction(handle) => {
+                let closure = downcast_closure(handle);
+                if closure.function.arity == 0 {
+                    self.run_closure(&closure, &[])
+                } else {
+                    self.invoke_callable(&callback, &[], span)
+                }
             }
             _ => self.invoke_callable(&callback, &[], span),
         };
