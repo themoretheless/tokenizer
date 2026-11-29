@@ -218,7 +218,9 @@ impl<'a, 's> Graph<'a, 's> {
                     }
                 }
                 Work::Sequence(sequence) => {
-                    if let SequenceSource::List(values) = &sequence.source {
+                    if let SequenceSource::List(values) | SequenceSource::Pull(_, values) =
+                        &sequence.source
+                    {
                         self.edge(
                             from,
                             Key::List(memory::Buffer::as_ptr(values) as usize),

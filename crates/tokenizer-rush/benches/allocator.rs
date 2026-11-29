@@ -65,9 +65,9 @@ mod macos {
     pub fn run() {
         let relief = std::env::var("RUSH_BENCH_RELIEF").as_deref() == Ok("1");
         let lazy = std::env::var("RUSH_BENCH_LAZY").as_deref() == Ok("1");
-        let range = if lazy { "range_iter" } else { "range" };
+        let materialize = if lazy { "" } else { " | toList" };
         let source = format!(
-            "{range}(0,1000000) | map(x => x * 2) | filter(x => x % 3 == 0) | fold(0, (sum,x) => sum+x)"
+            "range(0,1000000){materialize} | map(x => x * 2){materialize} | filter(x => x % 3 == 0){materialize} | fold(0, (sum,x) => sum+x)"
         );
         let program = Program::compile(&source).unwrap();
         let cancellation = CancellationToken::default();

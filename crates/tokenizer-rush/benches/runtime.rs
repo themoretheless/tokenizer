@@ -60,10 +60,10 @@ fn main() {
             "Unknown RUSH_BENCH_OPERATION"
         );
     }
-    let eager = format!(
+    let lazy = format!(
         "range(0,{items}) | map(x => x * 2) | filter(x => x % 3 == 0) | fold(0, (sum,x) => sum + x)"
     );
-    let lazy = eager.replacen("range(", "range_iter(", 1);
+    let eager = lazy.replace(" | ", " | toList | ");
     let expected_sum: u64 = (0..items as u64)
         .map(|x| x * 2)
         .filter(|x| x % 3 == 0)

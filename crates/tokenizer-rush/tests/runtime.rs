@@ -102,15 +102,15 @@ fn pipeline_prepends_input_and_respects_lexical_bindings() {
 #[test]
 fn collection_failures_and_budget_are_propagated() {
     for source in [
-        "[1] | filter(x => 1)",
+        "[1] | filter(x => 1) | toList",
         "1 | map(x => x)",
         "[] | map(1)",
-        "[1] | map(x => missing)",
+        "[1] | map(x => missing) | toList",
         "[1] | fold(0)",
     ] {
         assert!(evaluate(source, 100).is_err(), "{source}");
     }
-    assert!(evaluate("[1, 2, 3, 4] | map(x => x * x)", 10).is_err());
+    assert!(evaluate("[1, 2, 3, 4] | map(x => x * x) | toList", 10).is_err());
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn match_only_evaluates_selected_arm_and_scopes_binding() {
 
 #[test]
 fn generates_circle_points_with_functional_math() {
-    let source = "range(0, 360, 90) | map(a => vec2(cos(deg(a)), sin(deg(a))) * 2)";
+    let source = "range(0, 360, 90) | map(a => vec2(cos(deg(a)), sin(deg(a))) * 2) | toList";
     let Value::List(points) = evaluate(source, 1000).unwrap() else {
         panic!()
     };
@@ -218,7 +218,7 @@ fn interpolation_cross_product_and_range_edges() {
         Value::Number(1.0)
     );
     assert_eq!(
-        evaluate("range(3, 0, -1)", 100).unwrap(),
+        evaluate("range(3, 0, -1) | toList", 100).unwrap(),
         Value::List(vec![
             Value::Number(3.0),
             Value::Number(2.0),
@@ -227,7 +227,7 @@ fn interpolation_cross_product_and_range_edges() {
     );
     for source in [
         "range(0, 10, 0)",
-        "range(0, 1000)",
+        "range(0, 1000) | toList",
         "clamp(1, 2, 0)",
         "smoothstep(1, 1, 0)",
     ] {
@@ -271,7 +271,7 @@ fn execution_can_be_cancelled_from_another_thread() {
     let worker_token = cancellation.clone();
     let (ready, started) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let program = Program::compile("range(0, 1000000000)").unwrap();
+        let program = Program::compile("range(0, 1000000000) | toList").unwrap();
         ready.send(()).unwrap();
         program
             .run(usize::MAX, &worker_token, &[])
@@ -285,7 +285,7 @@ fn execution_can_be_cancelled_from_another_thread() {
 
 #[test]
 fn piecewise_expressions_only_evaluate_selected_branch() {
-    let source = "const abs = x => if x < 0 { -x } else { x }\n[-3, 2] | map(abs)";
+    let source = "const abs = x => if x < 0 { -x } else { x }\n[-3, 2] | map(abs) | toList";
     assert_eq!(
         evaluate(source, 200).unwrap(),
         Value::List(vec![Value::Number(3.0), Value::Number(2.0)])
@@ -334,7 +334,7 @@ fn annotations_enforce_function_and_binding_contracts() {
 
 #[test]
 fn tuples_and_zip_combine_coordinates() {
-    let source = "zip([1, 2, 3], [10, 20]) | map(pair => vec2(pair[0], pair[1]))";
+    let source = "zip([1, 2, 3], [10, 20]) | map(pair => vec2(pair[0], pair[1])) | toList";
     assert_eq!(
         evaluate(source, 200).unwrap(),
         Value::List(vec![Value::vec2(1., 10.), Value::vec2(2., 20.)])
@@ -346,7 +346,10 @@ fn tuples_and_zip_combine_coordinates() {
     );
     assert_eq!(evaluate("()", 100).unwrap(), Value::Tuple(vec![]));
     assert_eq!(evaluate("(42)", 100).unwrap(), Value::Number(42.));
-    assert_eq!(evaluate("zip([], [1])", 100).unwrap(), Value::List(vec![]));
+    assert_eq!(
+        evaluate("zip([], [1]) | toList", 100).unwrap(),
+        Value::List(vec![])
+    );
     assert!(evaluate("zip(1, [2])", 100).is_err());
 }
 
@@ -394,9 +397,9 @@ fn records_and_strings_describe_graphics_parameters() {
 fn structural_comparison_obeys_budget_and_rejects_nested_functions() {
     assert!(evaluate("const f = x => x\n[f] == [f]", 100).is_err());
     assert!(evaluate("const f = x => x\n{f: f} == {f: f}", 100).is_err());
-    assert!(evaluate("const xs = range(0, 100)\nxs == xs", 150).is_err());
+    assert!(evaluate("const xs = toList(range(0, 100))\nxs == xs", 150).is_err());
     assert_eq!(
-        evaluate("const xs = range(0, 100)\nxs == xs", 1000).unwrap(),
+        evaluate("const xs = toList(range(0, 100))\nxs == xs", 1000).unwrap(),
         Value::Bool(true)
     );
     assert_eq!(
@@ -451,7 +454,7 @@ fn loops_propagate_break_continue_and_return_correctly() {
 
 #[test]
 fn procedural_randomness_is_reproducible_and_noise_is_continuous() {
-    let source = "range(0,20) | map(i => random(42,i))";
+    let source = "range(0,20) | map(i => random(42,i)) | toList";
     let first = evaluate(source, 500).unwrap();
     assert_eq!(first, evaluate(source, 500).unwrap());
     let Value::List(samples) = first else {

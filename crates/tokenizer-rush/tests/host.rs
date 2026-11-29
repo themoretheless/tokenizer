@@ -16,7 +16,7 @@ fn host() -> Rc<HostFunction> {
 }
 #[test]
 fn registered_functions_work_in_pipelines_and_callbacks() {
-    let program = Program::compile("[1, 2] | map(double)").unwrap();
+    let program = Program::compile("[1, 2] | map(double) | toList").unwrap();
     assert_eq!(
         program
             .run_with_host(100, &CancellationToken::default(), &[], &[host()])

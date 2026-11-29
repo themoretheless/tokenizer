@@ -4,7 +4,7 @@ use themoretheless_tokenizer_rush::{Value, evaluate};
 fn huge_range_is_lazy_and_repeatable() {
     let source = "let numbers = range_iter(0, 1000000000000)\nmut sum = 0\nfor x in numbers { sum += x; if x == 3 { break } }\nfor x in numbers { sum += x; if x == 3 { break } }\nsum";
     assert_eq!(evaluate(source, 300).unwrap(), Value::Number(12.0));
-    assert!(evaluate("range(0, 1000000000000)", 300).is_err());
+    assert!(evaluate("range(0, 1000000000000) | toList", 300).is_err());
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn flat_map_consumption_obeys_budget_and_validates_results() {
     assert!(error.message.contains("must return a list"));
     // Lists keep the eager one-shot behaviour.
     assert_eq!(
-        evaluate("[1, 2] | flat_map(x => [x, x])", 100).unwrap(),
+        evaluate("[1, 2] | flat_map(x => [x, x]) | toList", 100).unwrap(),
         Value::List(vec![
             Value::Number(1.),
             Value::Number(1.),
@@ -203,7 +203,7 @@ fn loops_and_repeated_consumers_restart_the_sequence() {
         Value::List(vec![])
     );
     assert_eq!(
-        evaluate("[1,2] | map(x => x + 1)", 100).unwrap(),
+        evaluate("[1,2] | map(x => x + 1) | toList", 100).unwrap(),
         Value::List(vec![Value::Number(2.), Value::Number(3.)])
     );
 }
@@ -305,7 +305,7 @@ fn reducers_consume_sequences_without_collecting() {
 #[test]
 fn borrowed_callback_arguments_can_escape_as_owned_values_and_closures() {
     assert_eq!(
-        evaluate("[[1,2], [3]] | map(Some)", 200).unwrap(),
+        evaluate("[[1,2], [3]] | map(Some) | toList", 200).unwrap(),
         Value::List(vec![
             Value::Variant(
                 "Some",
@@ -314,7 +314,7 @@ fn borrowed_callback_arguments_can_escape_as_owned_values_and_closures() {
             Value::Variant("Some", vec![Value::List(vec![Value::Number(3.)])]),
         ])
     );
-    let source = "let closures = iter([[1,2], [3]]) | map(x => () => x) | collect(2)\nclosures | map(f => f())";
+    let source = "let closures = iter([[1,2], [3]]) | map(x => () => x) | collect(2)\nclosures | map(f => f()) | toList";
     assert_eq!(
         evaluate(source, 300).unwrap(),
         Value::List(vec![
@@ -324,7 +324,7 @@ fn borrowed_callback_arguments_can_escape_as_owned_values_and_closures() {
     );
     assert_eq!(
         evaluate(
-            "[1,2,3] | iter | map(Some) | collect(3) | map(x => match x { Some(n) => n, _ => 0 })",
+            "[1,2,3] | iter | map(Some) | collect(3) | map(x => match x { Some(n) => n, _ => 0 }) | toList",
             500
         )
         .unwrap(),
@@ -344,7 +344,7 @@ fn range_steps_avoid_intermediate_overflow() {
     ] {
         let expected = Value::List(expected.into_iter().map(Value::Number).collect());
         assert_eq!(
-            evaluate(&format!("range({arguments})"), 100).unwrap(),
+            evaluate(&format!("range({arguments}) | toList"), 100).unwrap(),
             expected
         );
         assert_eq!(

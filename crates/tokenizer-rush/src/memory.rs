@@ -176,6 +176,7 @@ pub(crate) enum CoverError {
 /// cover tops its reservation up when the Vec capacity grows and releases it
 /// when the operation scope ends; the retained result is then accounted by
 /// the instance retained-data budget, not by this ledger.
+#[derive(Debug)]
 pub(crate) struct Cover {
     reservation: Reservation,
     covered: usize,
@@ -196,7 +197,9 @@ impl Cover {
     /// Growth also charges the cumulative work budget; a run can exceed it
     /// even when its peak fits.
     pub(crate) fn cover_vec<T>(&mut self, vec: &Vec<T>) -> Result<(), CoverError> {
-        let bytes = vec.capacity().saturating_mul(std::mem::size_of::<T>());
+        self.cover_bytes(vec.capacity().saturating_mul(std::mem::size_of::<T>()))
+    }
+    pub(crate) fn cover_bytes(&mut self, bytes: usize) -> Result<(), CoverError> {
         if bytes > self.covered {
             Budget(self.reservation.ledger.clone())
                 .charge_allocated(bytes - self.covered)

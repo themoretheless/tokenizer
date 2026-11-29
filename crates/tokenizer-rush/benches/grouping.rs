@@ -20,10 +20,10 @@ fn main() {
             .join(",");
         let prefix = format!("let rows = [{records}]\n");
         let original = format!(
-            "{prefix}let groups = rows | fold([], (known,row) => if any(known, group => group == row.group) {{ known }} else {{ [known,[row.group]] | flat_map(xs => xs) }})\ngroups | map(group => {{group:group,total:rows | filter(row => row.group == group) | fold(0,(sum,row) => sum+row.amount)}})"
+            "{prefix}let groups = rows | fold([], (known,row) => if any(known, group => group == row.group) {{ known }} else {{ [known,[row.group]] | flat_map(xs => xs) | toList }})\ngroups | map(group => {{group:group,total:rows | filter(row => row.group == group) | fold(0,(sum,row) => sum+row.amount)}}) | toList"
         );
         let grouped = format!(
-            "{prefix}rows | group_by(row => row.group) | map(group => {{group:group.key,total:group.values | fold(0,(sum,row) => sum+row.amount)}})"
+            "{prefix}rows | group_by(row => row.group) | map(group => {{group:group.key,total:group.values | fold(0,(sum,row) => sum+row.amount)}}) | toList"
         );
         let programs = [
             Program::compile(&original).unwrap(),

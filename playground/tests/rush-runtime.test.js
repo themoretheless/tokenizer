@@ -35,7 +35,7 @@ test('WASM handles errors, bounded loops and subsequent runs', () => {
 })
 
 test('WASM preserves flat_map, type aliases and assertion diagnostics', () => {
-  const result = run("const label: str = 'flatten'\nconst factor: float = 2\nlet values = [1,2] | flat_map(x => [x, x * factor])\nassert(values == [1,2,2,4], label)\nvalues")
+  const result = run("const label: str = 'flatten'\nconst factor: float = 2\nlet values = [1,2] | flat_map(x => [x, x * factor]) | toList\nassert(values == [1,2,2,4], label)\nvalues")
   assert.equal(result.ok, true)
   const source = "assert(false, 'curve check failed')"
   const failed = run(source)
@@ -97,7 +97,7 @@ test('WASM closure frames preserve mutable captures and repeated-run isolation',
   assert(a() == 11)
   assert(b() == 101)
   assert(a() == 12)
-  let saved = [1,2,3] | map(x => (() => x))
+  let saved = [1,2,3] | map(x => (() => x)) | toList
   assert(saved[0]() == 1)
   assert(saved[2]() == 3)
   a()`
@@ -123,7 +123,7 @@ test('WASM editor checks conditional and destructured function signatures', () =
 
 test('WASM range arithmetic avoids intermediate overflow', () => {
   for (const source of [
-    'range(-1e308, 1e308, 1e308) == [-1e308, 0]',
+    '(range(-1e308, 1e308, 1e308) | toList) == [-1e308, 0]',
     '(range_iter(1e308, -1e308, -1e308) | collect(10)) == [1e308, 0]',
   ]) {
     assert.deepEqual(run(source), { ok: true, kind: 'text', output: 'Bool(true)' })
@@ -131,7 +131,7 @@ test('WASM range arithmetic avoids intermediate overflow', () => {
 })
 
 test('WASM enforces collection and decoded string limits', () => {
-  for (const source of ['range(0,10001)', 'range_iter(0,1000000) | collect(10001)']) {
+  for (const source of ['range(0,10001) | toList', 'range_iter(0,1000000) | collect(10001)']) {
     const result = run(source)
     assert.equal(result.ok, false)
     assert.equal(result.error, 'Collection item limit exceeded')
@@ -146,7 +146,7 @@ test('WASM enforces collection and decoded string limits', () => {
 
 test('WASM stops text, SVG and OBJ serialization at the output limit', () => {
   const cases = [
-    [`let text = "${'a'.repeat(1000)}"; range(0,2000) | map(x => text)`, 'Text'],
+    [`let text = "${'a'.repeat(1000)}"; range(0,2000) | map(x => text) | toList`, 'Text'],
     ['range(0,2000) | map(x => vec2(1e308,1e308)) | polygon', 'SVG'],
     ['grid_mesh(range(0,35),range(0,35),(x,y) => vec3(1e308,1e308,1e308))', 'OBJ'],
   ]
@@ -276,15 +276,15 @@ test('WASM checks collection indices and indexed vector components', () => {
 })
 
 test('WASM groups records with stable keys and item order', () => {
-  assert.deepEqual(run("let groups = [3,2,1,4] | group_by(x => if x % 2 == 0 { 'even' } else { 'odd' }); assert(groups[0].key == 'odd'); assert(groups[0].values == [3,1]); len(groups)"),
+  assert.deepEqual(run("let groups = [3,2,1,4] | group_by(x => if x % 2 == 0 { 'even' } else { 'odd' }) | toList; assert(groups[0].key == 'odd'); assert(groups[0].values == [3,1]); len(groups)"),
     {ok:true,kind:'text',output:'Number(2.0)'})
-  const result = run('group_by([1], x => x)')
+  const result = run('group_by([1], x => x) | toList')
   assert.equal(result.ok, false)
   assert.match(result.error, /Group key must be a string/)
 })
 
 test('WASM aggregates groups directly from a lazy source', () => {
-  assert.deepEqual(run("let groups = range_iter(0,100) | fold_by(x => 'all', 0, (sum,x) => sum+x); groups[0].value"),
+  assert.deepEqual(run("let groups = range_iter(0,100) | fold_by(x => 'all', 0, (sum,x) => sum+x) | toList; groups[0].value"),
     {ok:true,kind:'text',output:'Number(4950.0)'})
   assert.equal(run("fold_by([], x => 'all', 0, 1)").ok, false)
 })

@@ -6,6 +6,9 @@ use themoretheless_tokenizer_core::Span;
 /// Pure collection and math operations available in the initial Rush environment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {
+    Routine(crate::RoutineId),
+    Collection(crate::CollectionOp),
+    Query(crate::QueryAction, crate::QueryPredicate),
     Int,
     Float,
     BitAnd,
@@ -64,6 +67,21 @@ pub enum Builtin {
     Assert,
     Len,
     Get,
+    OrderBy,
+    OrderByDescending,
+    Distinct,
+    DistinctBy,
+    JoinBy,
+    Take,
+    Skip,
+    Sum,
+    Average,
+    Min,
+    Max,
+    MinBy,
+    MaxBy,
+    First,
+    Count,
     Any,
     All,
     Filter,
@@ -92,12 +110,96 @@ pub enum Builtin {
 }
 
 impl Builtin {
+    /// True for collection operators whose primary result is a repeatable sequence.
+    pub fn returns_sequence(self) -> bool {
+        use crate::{CollectionOp as Op, QueryAction as A};
+        match self {
+            Self::Routine(id) => id.returns_sequence(),
+            Self::Collection(op) => !matches!(op, Op::toList | Op::fromEntries),
+            Self::Query(a, _) => matches!(
+                a,
+                A::Indices
+                    | A::Collect
+                    | A::Reject
+                    | A::TakeWhile
+                    | A::SkipWhile
+                    | A::TakeUntil
+                    | A::SkipUntil
+            ),
+            Self::Map
+            | Self::Filter
+            | Self::FlatMap
+            | Self::Take
+            | Self::Skip
+            | Self::OrderBy
+            | Self::OrderByDescending
+            | Self::JoinBy
+            | Self::Distinct
+            | Self::DistinctBy
+            | Self::Range
+            | Self::RangeIter
+            | Self::Iter
+            | Self::Zip
+            | Self::GroupBy
+            | Self::FoldBy
+            | Self::Split => true,
+            _ => false,
+        }
+    }
+    #[cfg(feature = "runtime")]
+    pub(crate) const fn is_linq(self) -> bool {
+        matches!(
+            self,
+            Self::Collection(_)
+                | Self::Split
+                | Self::Zip
+                | Self::FlatMap
+                | Self::GroupBy
+                | Self::FoldBy
+                | Self::Query(
+                    crate::QueryAction::Indices
+                        | crate::QueryAction::Collect
+                        | crate::QueryAction::Reject
+                        | crate::QueryAction::TakeWhile
+                        | crate::QueryAction::SkipWhile
+                        | crate::QueryAction::TakeUntil
+                        | crate::QueryAction::SkipUntil,
+                    _
+                )
+                | Self::OrderBy
+                | Self::OrderByDescending
+                | Self::Distinct
+                | Self::DistinctBy
+                | Self::JoinBy
+                | Self::Take
+                | Self::Skip
+                | Self::Sum
+                | Self::Average
+                | Self::Min
+                | Self::Max
+                | Self::MinBy
+                | Self::MaxBy
+        )
+    }
     /// Callback argument index and number of values supplied per invocation.
     pub fn callback_arities(self) -> &'static [(usize, usize)] {
         match self {
-            Self::Map | Self::Filter | Self::FlatMap | Self::Any | Self::All | Self::GroupBy => {
-                &[(1, 1)]
-            }
+            Self::OrderBy
+            | Self::OrderByDescending
+            | Self::DistinctBy
+            | Self::MinBy
+            | Self::MaxBy
+            | Self::Sum
+            | Self::Average
+            | Self::First
+            | Self::Count
+            | Self::Map
+            | Self::Filter
+            | Self::FlatMap
+            | Self::Any
+            | Self::All
+            | Self::GroupBy => &[(1, 1)],
+            Self::JoinBy => &[(2, 1), (3, 1), (4, 2)],
             Self::Fold => &[(2, 2)],
             Self::FoldBy => &[(1, 1), (3, 2)],
             Self::GridMesh => &[(2, 2)],
@@ -109,6 +211,25 @@ impl Builtin {
     /// Inclusive accepted argument-count range, shared by runtime and analysis.
     pub fn arity(self) -> std::ops::RangeInclusive<usize> {
         let (min, max) = match self {
+            Self::Routine(id) => {
+                let n = id.spec().arity;
+                (n, n)
+            }
+            Self::Collection(op) => op.arity(),
+            Self::Query(_, predicate) => {
+                let count = 1 + predicate.arguments();
+                (count, count)
+            }
+            Self::OrderBy
+            | Self::OrderByDescending
+            | Self::DistinctBy
+            | Self::Take
+            | Self::Skip
+            | Self::MinBy
+            | Self::MaxBy => (2, 2),
+            Self::Distinct | Self::Min | Self::Max => (1, 1),
+            Self::Sum | Self::Average => (1, 2),
+            Self::JoinBy => (4, 5),
             Self::None | Self::Identity => (0, 0),
             Self::Int
             | Self::Float
@@ -142,7 +263,7 @@ impl Builtin {
             | Self::ToLower
             | Self::ToUpper => (1, 1),
             Self::Range | Self::RangeIter => (2, 3),
-            Self::Assert => (1, 2),
+            Self::First | Self::Count | Self::Assert => (1, 2),
             Self::Arena => (1, 4),
             Self::ArenaStats | Self::ArenaReset | Self::TaskAll | Self::TaskRace => (1, 1),
             Self::ArenaRun => (2, 2),
@@ -193,6 +314,40 @@ impl Builtin {
 
 /// The runtime registration table, shared with editor name validation.
 pub fn builtin_catalog() -> &'static [(&'static str, Builtin)] {
+    static CATALOG: std::sync::LazyLock<Vec<(&str, Builtin)>> = std::sync::LazyLock::new(|| {
+        core_builtins()
+            .iter()
+            .copied()
+            .chain(COLLECTION_BUILTINS.iter().copied())
+            .chain(crate::routines::ENTRIES.iter().copied())
+            .chain(crate::collection_ops::BUILTINS.iter().copied())
+            .chain(
+                crate::query_catalog::GROUPS
+                    .iter()
+                    .flat_map(|group| group.iter().copied()),
+            )
+            .collect()
+    });
+    &CATALOG
+}
+
+pub(crate) const COLLECTION_BUILTINS: &[(&str, Builtin)] = &[
+    ("orderBy", Builtin::OrderBy),
+    ("orderByDescending", Builtin::OrderByDescending),
+    ("distinct", Builtin::Distinct),
+    ("distinctBy", Builtin::DistinctBy),
+    ("joinBy", Builtin::JoinBy),
+    ("take", Builtin::Take),
+    ("skip", Builtin::Skip),
+    ("sum", Builtin::Sum),
+    ("average", Builtin::Average),
+    ("min", Builtin::Min),
+    ("max", Builtin::Max),
+    ("minBy", Builtin::MinBy),
+    ("maxBy", Builtin::MaxBy),
+];
+
+pub(crate) fn core_builtins() -> &'static [(&'static str, Builtin)] {
     &[
         ("int", Builtin::Int),
         ("float", Builtin::Float),
@@ -218,6 +373,8 @@ pub fn builtin_catalog() -> &'static [(&'static str, Builtin)] {
         ("to_upper", Builtin::ToUpper),
         ("len", Builtin::Len),
         ("get", Builtin::Get),
+        ("first", Builtin::First),
+        ("count", Builtin::Count),
         ("any", Builtin::Any),
         ("all", Builtin::All),
         ("degrees", Builtin::Degrees),
@@ -308,6 +465,21 @@ pub fn lookup_builtin(name: &str) -> Option<Builtin> {
         "to_upper" => Builtin::ToUpper,
         "len" => Builtin::Len,
         "get" => Builtin::Get,
+        "orderBy" => Builtin::OrderBy,
+        "orderByDescending" => Builtin::OrderByDescending,
+        "distinct" => Builtin::Distinct,
+        "distinctBy" => Builtin::DistinctBy,
+        "joinBy" => Builtin::JoinBy,
+        "take" => Builtin::Take,
+        "skip" => Builtin::Skip,
+        "sum" => Builtin::Sum,
+        "average" => Builtin::Average,
+        "min" => Builtin::Min,
+        "max" => Builtin::Max,
+        "minBy" => Builtin::MinBy,
+        "maxBy" => Builtin::MaxBy,
+        "first" => Builtin::First,
+        "count" => Builtin::Count,
         "any" => Builtin::Any,
         "all" => Builtin::All,
         "degrees" => Builtin::Degrees,
@@ -367,7 +539,11 @@ pub fn lookup_builtin(name: &str) -> Option<Builtin> {
         "fold" => Builtin::Fold,
         "group_by" => Builtin::GroupBy,
         "fold_by" => Builtin::FoldBy,
-        _ => return None,
+        _ => {
+            return crate::routines::lookup(name)
+                .or_else(|| crate::collection_ops::lookup(name))
+                .or_else(|| crate::query_catalog::lookup(name));
+        }
     })
 }
 

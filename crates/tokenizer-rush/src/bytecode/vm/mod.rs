@@ -36,6 +36,8 @@ pub(super) struct CallFrame {
 pub struct Vm<'c> {
     pub(crate) fuel: usize,
     pub(super) max_depth: usize,
+    pub(super) max_string_bytes: usize,
+    pub(crate) max_collection_items: usize,
     pub(super) cancel: Option<&'c CancellationToken>,
     pub(super) memory: Budget,
     pub(super) globals: HashMap<String, Value<'static>>,
@@ -56,6 +58,8 @@ impl<'c> Vm<'c> {
         Self {
             fuel: limits.steps,
             max_depth: limits.max_depth.max(1),
+            max_string_bytes: limits.max_string_bytes,
+            max_collection_items: limits.max_collection_items,
             cancel,
             memory: Budget::with_allocated_limit(limits.max_heap_bytes, limits.max_allocated_bytes),
             globals: HashMap::new(),
@@ -74,6 +78,8 @@ impl<'c> Vm<'c> {
         Self {
             fuel,
             max_depth: 512,
+            max_string_bytes: usize::MAX,
+            max_collection_items: usize::MAX,
             cancel: None,
             memory,
             globals: HashMap::new(),

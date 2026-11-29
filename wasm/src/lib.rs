@@ -80,7 +80,7 @@ mod data_limit_tests {
 
     #[test]
     fn playground_bounds_materialized_collections() {
-        assert!(run_rush("range(0,10001)").contains("Collection item limit exceeded"));
+        assert!(run_rush("range(0,10001) | toList").contains("Collection item limit exceeded"));
         assert!(
             run_rush("range_iter(0,1000000) | collect(10001)")
                 .contains("Collection item limit exceeded")
@@ -95,7 +95,7 @@ mod output_limit_tests {
     #[test]
     fn repeated_values_cannot_expand_text_output_without_bound() {
         let source = format!(
-            "let text = \"{}\"; range(0,2000) | map(x => text)",
+            "let text = \"{}\"; range(0,2000) | map(x => text) | toList",
             "a".repeat(1000)
         );
         let result = run_rush(&source);
@@ -104,7 +104,7 @@ mod output_limit_tests {
             "{result}"
         );
         assert!(result.len() < 200);
-        assert!(run_rush("range(0,10)").contains("\"ok\":true"));
+        assert!(run_rush("range(0,10) | toList").contains("\"ok\":true"));
     }
 }
 

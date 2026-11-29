@@ -83,7 +83,7 @@ fn functions() -> Vec<Rc<HostFunction>> {
 }
 fn main() {
     let functions = functions();
-    let source = "let points = [vec3(0,0,0), vec3(1,0,0), vec3(0,1,0)] | map(scene_point)\nlet moved = points | map(p => translate_point(p, vec3(0,0,2)))\nassert(position(points[0]).z == 2)\nmesh(moved | map(position), [[0,1,2]])";
+    let source = "let points = [vec3(0,0,0), vec3(1,0,0), vec3(0,1,0)] | map(scene_point) | toList\nlet moved = points | map(p => translate_point(p, vec3(0,0,2))) | toList\nassert(position(points[0]).z == 2)\nmesh(moved | map(position), [[0,1,2]])";
     let checked = analyze_editor_with_host(source, &[], &functions);
     assert!(
         checked.parsed.is_valid(),

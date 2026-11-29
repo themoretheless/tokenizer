@@ -5,34 +5,45 @@ use crate::bytecode::iterator::{
 };
 use crate::bytecode::{downcast_closure, downcast_sequence};
 use crate::memory::Cover;
-use crate::ops::is_truthy;
 use crate::runtime::builtins::{eval_pure_builtin, range_bounds};
-use crate::{Builtin, RecordMap, RuntimeError, Value};
-use std::collections::BTreeMap;
+use crate::runtime::linq::{self, Engine};
+use crate::{Builtin, RuntimeError, Value};
 use std::rc::Rc;
 use themoretheless_tokenizer_core::Span;
 
 #[inline(always)]
 pub(super) const fn is_higher_order_builtin(b: Builtin) -> bool {
-    matches!(
-        b,
-        Builtin::Map
-            | Builtin::Filter
-            | Builtin::Fold
-            | Builtin::Range
-            | Builtin::Iter
-            | Builtin::Collect
-            | Builtin::FlatMap
-            | Builtin::Any
-            | Builtin::All
-            | Builtin::Zip
-            | Builtin::GroupBy
-            | Builtin::FoldBy
-            | Builtin::Promote
-            | Builtin::ArenaRun
-            | Builtin::ArenaStats
-            | Builtin::ArenaReset
-    )
+    matches!(b, Builtin::Routine(_))
+        || b.is_linq()
+        || matches!(
+            b,
+            Builtin::Query(_, _)
+                | Builtin::Map
+                | Builtin::Filter
+                | Builtin::Fold
+                | Builtin::Range
+                | Builtin::Iter
+                | Builtin::Polygon
+                | Builtin::Mesh
+                | Builtin::GridMesh
+                | Builtin::Get
+                | Builtin::Contains
+                | Builtin::Len
+                | Builtin::Join
+                | Builtin::Collect
+                | Builtin::FlatMap
+                | Builtin::First
+                | Builtin::Count
+                | Builtin::Any
+                | Builtin::All
+                | Builtin::Zip
+                | Builtin::GroupBy
+                | Builtin::FoldBy
+                | Builtin::Promote
+                | Builtin::ArenaRun
+                | Builtin::ArenaStats
+                | Builtin::ArenaReset
+        )
 }
 
 impl<'c> Vm<'c> {
@@ -55,165 +66,35 @@ impl<'c> Vm<'c> {
         args: &[Value<'static>],
         span: Span,
     ) -> Result<Value<'static>, RuntimeError> {
+        let owned = linq::geometry_args(self, builtin, args, span)?;
+        let args = owned.as_deref().unwrap_or(args);
+        if let Some(v) = linq::sequence_terminal(self, builtin, args, span) {
+            return v;
+        }
         match builtin {
-            Builtin::Map => {
-                if args.len() != 2 {
-                    return Err(self.error(span, "map requires 2 arguments"));
+            Builtin::Map | Builtin::Filter => {
+                let [source, callback] = args else {
+                    return Err(self.error(span, "Expected a source and callback"));
+                };
+                if !self.callback_arity(callback, 1) {
+                    return Err(self.error(span, "Callback must accept one argument"));
                 }
-                let (source, callback) = (&args[0], &args[1]);
-                match source {
-                    Value::Range { start, end, step } => {
-                        let seq = BytecodeSequence {
-                            source: BytecodeSequenceSource::Range {
-                                start: *start,
-                                end: *end,
-                                step: *step,
-                            },
-                            stages: vec![BytecodeSequenceStage {
-                                callback: callback.clone(),
-                                kind: BytecodeStageKind::Map,
-                                span,
-                            }],
-                        };
-                        Ok(Value::BytecodeSequence(Rc::new(seq)))
-                    }
-                    Value::BytecodeSequence(seq) => {
-                        let seq = downcast_sequence(seq);
-                        let mut stages = seq.stages.clone();
-                        stages.push(BytecodeSequenceStage {
-                            callback: callback.clone(),
-                            kind: BytecodeStageKind::Map,
-                            span,
-                        });
-                        Ok(Value::BytecodeSequence(Rc::new(BytecodeSequence {
-                            source: seq.source.clone(),
-                            stages,
-                        })))
-                    }
-                    Value::List(items) => {
-                        let mut output = Vec::with_capacity(items.len());
-                        let mut cover = Cover::new(&self.memory);
-                        for item in items {
-                            let res =
-                                self.invoke_callable(callback, std::slice::from_ref(item), span)?;
-                            output.push(res);
-                            cover
-                                .cover_vec(&output)
-                                .map_err(|e| self.cover_error(span, e))?;
-                        }
-                        Ok(Value::List(output))
-                    }
-                    _ => Err(self.error(span, "map requires a list or sequence and a callback")),
-                }
-            }
-            Builtin::FlatMap => {
-                if args.len() != 2 {
-                    return Err(self.error(span, "flat_map requires a list and a callback"));
-                }
-                let (source, callback) = (&args[0], &args[1]);
-                match source {
-                    Value::Range { start, end, step } => {
-                        let seq = BytecodeSequence {
-                            source: BytecodeSequenceSource::Range {
-                                start: *start,
-                                end: *end,
-                                step: *step,
-                            },
-                            stages: vec![BytecodeSequenceStage {
-                                callback: callback.clone(),
-                                kind: BytecodeStageKind::FlatMap,
-                                span,
-                            }],
-                        };
-                        Ok(Value::BytecodeSequence(Rc::new(seq)))
-                    }
-                    Value::BytecodeSequence(seq) => {
-                        let seq = downcast_sequence(seq);
-                        let mut stages = seq.stages.clone();
-                        stages.push(BytecodeSequenceStage {
-                            callback: callback.clone(),
-                            kind: BytecodeStageKind::FlatMap,
-                            span,
-                        });
-                        Ok(Value::BytecodeSequence(Rc::new(BytecodeSequence {
-                            source: seq.source.clone(),
-                            stages,
-                        })))
-                    }
-                    Value::List(items) => {
-                        let mut output = Vec::new();
-                        let mut cover = Cover::new(&self.memory);
-                        for item in items {
-                            let Value::List(values) =
-                                self.invoke_callable(callback, std::slice::from_ref(item), span)?
-                            else {
-                                return Err(
-                                    self.error(span, "flat_map callback must return a list")
-                                );
-                            };
-                            output.extend(values);
-                            cover
-                                .cover_vec(&output)
-                                .map_err(|e| self.cover_error(span, e))?;
-                        }
-                        Ok(Value::List(output))
-                    }
-                    _ => {
-                        Err(self.error(span, "flat_map requires a list or sequence and a callback"))
-                    }
-                }
-            }
-            Builtin::Filter => {
-                if args.len() != 2 {
-                    return Err(self.error(span, "filter requires 2 arguments"));
-                }
-                let (source, callback) = (&args[0], &args[1]);
-                match source {
-                    Value::Range { start, end, step } => {
-                        let seq = BytecodeSequence {
-                            source: BytecodeSequenceSource::Range {
-                                start: *start,
-                                end: *end,
-                                step: *step,
-                            },
-                            stages: vec![BytecodeSequenceStage {
-                                callback: callback.clone(),
-                                kind: BytecodeStageKind::Filter,
-                                span,
-                            }],
-                        };
-                        Ok(Value::BytecodeSequence(Rc::new(seq)))
-                    }
-                    Value::BytecodeSequence(seq) => {
-                        let seq = downcast_sequence(seq);
-                        let mut stages = seq.stages.clone();
-                        stages.push(BytecodeSequenceStage {
-                            callback: callback.clone(),
-                            kind: BytecodeStageKind::Filter,
-                            span,
-                        });
-                        Ok(Value::BytecodeSequence(Rc::new(BytecodeSequence {
-                            source: seq.source.clone(),
-                            stages,
-                        })))
-                    }
-                    Value::List(items) => {
-                        let mut output = Vec::new();
-                        let mut cover = Cover::new(&self.memory);
-                        for item in items {
-                            let res =
-                                self.invoke_callable(callback, std::slice::from_ref(item), span)?;
-                            if is_truthy(&res) {
-                                output.push(item.clone());
-                                cover
-                                    .cover_vec(&output)
-                                    .map_err(|e| self.cover_error(span, e))?;
-                            }
-                        }
-                        Ok(Value::List(output))
-                    }
-                    _ => Err(self.error(span, "filter requires a list or sequence and a callback")),
-                }
+                let Value::BytecodeSequence(seq) =
+                    self.call_builtin(Builtin::Iter, std::slice::from_ref(source), span)?
+                else {
+                    unreachable!()
+                };
+                let mut seq = downcast_sequence(&seq).clone();
+                seq.stages.push(BytecodeSequenceStage {
+                    callback: callback.clone(),
+                    kind: if builtin == Builtin::Map {
+                        BytecodeStageKind::Map
+                    } else {
+                        BytecodeStageKind::Filter
+                    },
+                    span,
+                });
+                Ok(Value::BytecodeSequence(Rc::new(seq)))
             }
             Builtin::Fold => {
                 if args.len() != 3 {
@@ -242,6 +123,106 @@ impl<'c> Vm<'c> {
                     )),
                 }
             }
+            Builtin::Routine(id) => {
+                thread_local! { static CACHE: std::cell::RefCell<std::collections::HashMap<crate::RoutineId,Value<'static>>> = std::cell::RefCell::default(); }
+                let f = CACHE.with(|cache| -> Result<_, RuntimeError> {
+                    if let Some(f) = cache.borrow().get(&id) {
+                        return Ok(f.clone());
+                    }
+                    let f = crate::evaluate_bytecode(id.spec().source, 10_000)?;
+                    cache.borrow_mut().insert(id, f.clone());
+                    Ok(f)
+                })?;
+                if id.returns_sequence() {
+                    let mut inputs = vec![f];
+                    inputs.extend_from_slice(args);
+                    self.pull(linq::PullOp::Deferred, &inputs, span)
+                } else {
+                    self.invoke_callable(&f, args, span)
+                }
+            }
+            b if b.is_linq() => linq::evaluate(self, b, args, span),
+            Builtin::Query(action, predicate) => {
+                let Some((source, params)) = args.split_first() else {
+                    return Err(self.error(span, "Query requires a source"));
+                };
+                use crate::runtime::QueryInput;
+                let mut input = QueryInput::new(source, || BytecodeIterator::new(source, span))?;
+                let limits = crate::runtime::QueryLimits {
+                    memory: self.memory.clone(),
+                    max_items: self.max_collection_items,
+                };
+                crate::runtime::run_query(action, predicate, params, limits, span, None, || {
+                    if self.cancel.is_some_and(|c| c.is_cancelled()) {
+                        return Err(self.error(span, "Execution cancelled"));
+                    }
+                    self.fuel = self
+                        .fuel
+                        .checked_sub(1)
+                        .ok_or_else(|| self.error(span, "Execution limit exceeded"))?;
+                    match &mut input {
+                        QueryInput::List(iter) => Ok(iter.next().map(std::borrow::Cow::Borrowed)),
+                        QueryInput::Sequence(cursor) => {
+                            Ok(cursor.next(self, span)?.map(std::borrow::Cow::Owned))
+                        }
+                    }
+                })
+            }
+            Builtin::First | Builtin::Count => {
+                if !builtin.arity().contains(&args.len()) {
+                    return Err(
+                        self.error(span, "first/count require a source and optional predicate")
+                    );
+                }
+                let predicate = args.get(1);
+                if let Some(predicate) = predicate {
+                    match predicate {
+                        Value::Builtin(b) if b.arity().contains(&1) => {}
+                        Value::BytecodeFunction(f) if f.arity() == 1 => {}
+                        Value::Builtin(_) | Value::BytecodeFunction(_) => {
+                            return Err(self
+                                .error(span, "Callback argument count does not match operation"));
+                        }
+                        _ => return Err(self.error(span, "Predicate must be callable")),
+                    }
+                }
+                if let [Value::List(items)] = args {
+                    return Ok(match builtin {
+                        Builtin::Count => Value::Number(items.len() as f64),
+                        _ => match items.first() {
+                            Some(item) => Value::Variant("Some", vec![item.clone()]),
+                            None => Value::Variant("None", vec![]),
+                        },
+                    });
+                }
+                let mut cursor = BytecodeIterator::new(&args[0], span)?;
+                let mut count = 0usize;
+                while let Some(item) = cursor.next(self, span)? {
+                    self.fuel = self
+                        .fuel
+                        .checked_sub(1)
+                        .ok_or_else(|| self.error(span, "Execution limit exceeded"))?;
+                    if let Some(predicate) = predicate {
+                        let Value::Bool(matched) =
+                            self.invoke_callable(predicate, std::slice::from_ref(&item), span)?
+                        else {
+                            return Err(self.error(span, "Predicate must return a boolean"));
+                        };
+                        if !matched {
+                            continue;
+                        }
+                    }
+                    if builtin == Builtin::First {
+                        return Ok(Value::Variant("Some", vec![item]));
+                    }
+                    count += 1;
+                }
+                Ok(if builtin == Builtin::First {
+                    Value::Variant("None", vec![])
+                } else {
+                    Value::Number(count as f64)
+                })
+            }
             Builtin::Any | Builtin::All => {
                 if args.len() != 2 {
                     return Err(self.error(span, "any and all require a list and a callback"));
@@ -264,106 +245,9 @@ impl<'c> Vm<'c> {
                 }
                 Ok(Value::Bool(builtin == Builtin::All))
             }
-            Builtin::Zip => {
-                let [Value::List(left), Value::List(right)] = args else {
-                    return Err(self.error(span, "zip requires two lists"));
-                };
-                let count = left.len().min(right.len());
-                let mut items = Vec::with_capacity(count);
-                let mut cover = Cover::new(&self.memory);
-                for (l, r) in left
-                    .iter()
-                    .take(count)
-                    .cloned()
-                    .zip(right.iter().take(count).cloned())
-                {
-                    items.push(Value::Tuple(vec![l, r]));
-                    cover
-                        .cover_vec(&items)
-                        .map_err(|e| self.cover_error(span, e))?;
-                }
-                Ok(Value::List(items))
-            }
-            Builtin::GroupBy => {
-                let [Value::List(items), key_fn] = args else {
-                    return Err(
-                        self.error(span, "group_by requires a list and a key selector callback")
-                    );
-                };
-                let mut groups: BTreeMap<String, (Vec<Value<'static>>, Cover)> = BTreeMap::new();
-                for item in items {
-                    let Value::String(key) =
-                        self.invoke_callable(key_fn, std::slice::from_ref(item), span)?
-                    else {
-                        return Err(self.error(span, "group_by key selector must return string"));
-                    };
-                    let (values, cover) = groups
-                        .entry(key)
-                        .or_insert_with(|| (Vec::new(), Cover::new(&self.memory)));
-                    values.push(item.clone());
-                    cover
-                        .cover_vec(values)
-                        .map_err(|e| self.cover_error(span, e))?;
-                }
-                Ok(Value::Record(
-                    groups
-                        .into_iter()
-                        .map(|(k, (v, _))| (k, Value::List(v)))
-                        .collect(),
-                ))
-            }
-            Builtin::FoldBy => {
-                let [Value::List(items), key_fn, initial, fold_fn] = args else {
-                    return Err(self.error(
-                        span,
-                        "fold_by requires a list, key selector, initial value and fold callback",
-                    ));
-                };
-                let mut groups: BTreeMap<String, Value<'static>> = BTreeMap::new();
-                for item in items {
-                    let Value::String(key) =
-                        self.invoke_callable(key_fn, std::slice::from_ref(item), span)?
-                    else {
-                        return Err(self.error(span, "fold_by key selector must return string"));
-                    };
-                    let current = groups.remove(&key).unwrap_or_else(|| initial.clone());
-                    let next = self.invoke_callable(fold_fn, &[current, item.clone()], span)?;
-                    groups.insert(key, next);
-                }
-                Ok(Value::Record(RecordMap::from(groups)))
-            }
             Builtin::Range => {
-                let (start, end, step) =
-                    range_bounds(args).map_err(|message| self.error(span, message))?;
-                let est = ((end - start) / step).ceil();
-                let cap = if est.is_finite() && est > 0.0 {
-                    (est as usize).min(self.fuel.saturating_add(1)).min(65_536)
-                } else {
-                    0
-                };
-                let mut values = Vec::with_capacity(cap);
-                let mut cover = Cover::new(&self.memory);
-                let mut current = start;
-                while if step > 0.0 {
-                    current < end
-                } else {
-                    current > end
-                } {
-                    if self.fuel == 0 {
-                        return Err(self.error(span, "Execution limit exceeded"));
-                    }
-                    self.fuel -= 1;
-                    values.push(Value::Number(current));
-                    cover
-                        .cover_vec(&values)
-                        .map_err(|e| self.cover_error(span, e))?;
-                    let next = (values.len() as f64).mul_add(step, start);
-                    if !next.is_finite() || next == current {
-                        return Err(self.error(span, "Range cannot advance finitely"));
-                    }
-                    current = next;
-                }
-                Ok(Value::List(values))
+                let (start, end, step) = range_bounds(args).map_err(|m| self.error(span, m))?;
+                Ok(Value::Range { start, end, step })
             }
             Builtin::Iter => {
                 let Some(source) = args.first() else {
@@ -532,5 +416,90 @@ impl<'c> Vm<'c> {
         let value = result?;
         exit.map_err(|msg| self.error(span, msg))?;
         Ok(value)
+    }
+}
+
+impl Engine<'static> for Vm<'_> {
+    type Cursor = BytecodeIterator;
+    fn pull(
+        &mut self,
+        op: linq::PullOp,
+        inputs: &[Value<'static>],
+        span: Span,
+    ) -> Result<Value<'static>, RuntimeError> {
+        let plan =
+            linq::PullPlan::new(op, inputs, self.max_depth).map_err(|msg| self.error(span, msg))?;
+        Ok(Value::BytecodeSequence(Rc::new(BytecodeSequence {
+            source: BytecodeSequenceSource::Pull(plan, Rc::from(inputs)),
+            stages: Vec::new(),
+        })))
+    }
+    fn callback_arity(&self, f: &Value<'static>, arity: usize) -> bool {
+        match f {
+            Value::BytecodeFunction(f) => f.arity() == arity,
+            Value::Builtin(b) => b.arity().contains(&arity),
+            _ => false,
+        }
+    }
+    fn defer(
+        &mut self,
+        source: &Value<'static>,
+        op: linq::StreamOp,
+        callback: Value<'static>,
+        span: Span,
+    ) -> Result<Value<'static>, RuntimeError> {
+        let Value::BytecodeSequence(source) =
+            self.call_builtin(Builtin::Iter, std::slice::from_ref(source), span)?
+        else {
+            unreachable!()
+        };
+        let mut seq = (*downcast_sequence(&source)).clone();
+        seq.stages.push(BytecodeSequenceStage {
+            kind: BytecodeStageKind::Stream(op),
+            callback,
+            span,
+        });
+        Ok(Value::BytecodeSequence(Rc::new(seq)))
+    }
+    fn cursor(&mut self, v: &Value<'static>, s: Span) -> Result<Self::Cursor, RuntimeError> {
+        BytecodeIterator::new(v, s)
+    }
+    fn next(
+        &mut self,
+        c: &mut Self::Cursor,
+        s: Span,
+    ) -> Result<Option<Value<'static>>, RuntimeError> {
+        self.charge_work(1, s)?;
+        c.next(self, s)
+    }
+    fn invoke(
+        &mut self,
+        f: &Value<'static>,
+        a: &[Value<'static>],
+        s: Span,
+    ) -> Result<Value<'static>, RuntimeError> {
+        self.invoke_callable(f, a, s)
+    }
+    fn charge_work(&mut self, n: usize, s: Span) -> Result<(), RuntimeError> {
+        if self.cancel.is_some_and(|t| t.is_cancelled()) {
+            return Err(self.error(s, "Execution cancelled"));
+        }
+        self.fuel = self
+            .fuel
+            .checked_sub(n)
+            .ok_or_else(|| self.error(s, "Execution limit exceeded"))?;
+        Ok(())
+    }
+    fn failure(&self, s: Span, m: &str) -> RuntimeError {
+        self.error(s, m)
+    }
+    fn budget(&self) -> &crate::memory::Budget {
+        &self.memory
+    }
+    fn string_limit(&self) -> usize {
+        self.max_string_bytes
+    }
+    fn limit(&self) -> usize {
+        self.max_collection_items
     }
 }

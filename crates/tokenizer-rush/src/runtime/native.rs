@@ -42,6 +42,10 @@ impl PartialEq for dyn NativeClosure {
 
 /// A deferred-transformation sequence carried by `Value::BytecodeSequence`.
 pub trait NativeSequence: std::fmt::Debug {
+    /// Number of recursively nested collection sources.
+    fn source_depth(&self) -> usize {
+        0
+    }
     fn as_any(&self) -> &dyn Any;
     /// Engine-defined equality over source and transformation stages.
     fn native_eq(&self, other: &dyn NativeSequence) -> bool;

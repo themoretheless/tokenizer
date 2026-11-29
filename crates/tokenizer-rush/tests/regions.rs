@@ -1077,7 +1077,7 @@ fn strict_region_enforced_at_runtime_including_indirect_escapes() {
     // Ephemeral closures inside a strict region do not promote and need no promote().
     assert_eq!(
         evaluate(
-            "strict region r { mut tmp = 10\nmap([1, 2], x => x + tmp) }",
+            "strict region r { mut tmp = 10\nmap([1, 2], x => x + tmp) | toList }",
             400,
         )
         .unwrap(),

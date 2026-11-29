@@ -93,9 +93,9 @@ fn main() {
             .map(|x| x * 2)
             .filter(|x| x % 3 == 0)
             .sum();
-        for (name, range) in [("eager", "range"), ("lazy", "range_iter")] {
+        for (name, materialize) in [("eager", " | toList"), ("lazy", "")] {
             let source = format!(
-                "{range}(0,{items}) | map(x => x * 2) | filter(x => x % 3 == 0) | fold(0, (sum,x) => sum + x)"
+                "range(0,{items}){materialize} | map(x => x * 2){materialize} | filter(x => x % 3 == 0){materialize} | fold(0, (sum,x) => sum + x)"
             );
             let program = Program::compile(&source).unwrap();
             let cancellation = CancellationToken::default();
@@ -207,7 +207,7 @@ fn grouping_memory() {
             } else {
                 "fold_by(x => if x % 2 == 0 { 'even' } else { 'odd' }, 0, (sum,x) => sum+x)"
             };
-            let source = format!("range_iter(0,{items}) | {operation}");
+            let source = format!("range_iter(0,{items}) | {operation} | toList");
             let program = Program::compile(&source).unwrap();
             let cancellation = CancellationToken::default();
             for run in 1..=3 {

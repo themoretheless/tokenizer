@@ -26,6 +26,10 @@ mod mutation;
 #[cfg(feature = "vm")]
 mod native;
 pub(crate) use crate::ops;
+pub(crate) mod linq;
+mod queries;
+mod routines;
+pub(crate) use queries::{QueryInput, QueryLimits, run_query};
 mod regions;
 mod scheduler;
 mod sequence;
@@ -79,9 +83,10 @@ impl<'a, 's> ScriptInstance<'a, 's> {
         &self.initial_value
     }
     pub fn get(&self, name: &str) -> Option<Value<'s>> {
-        match self.environment.get(name)? {
-            Binding::Value(value) => Some(value.clone()),
-            Binding::Cell(cell) => Some(self.runtime.cells[cell.index].0.clone()),
+        match self.environment.get(name) {
+            Some(Binding::Value(value)) => Some(value.clone()),
+            Some(Binding::Cell(cell)) => Some(self.runtime.cells[cell.index].0.clone()),
+            None => crate::catalog::lookup_builtin(name).map(Value::Builtin),
         }
     }
     /// Invoke a named callable with a fresh execution budget and the instance's token.
@@ -215,7 +220,7 @@ impl<'a, 's> ScriptInstance<'a, 's> {
     pub fn list_variables(&self) -> Vec<(&str, Value<'s>)> {
         let mut list = Vec::new();
         for (name, binding) in self.environment.bindings.iter() {
-            if builtin_catalog().iter().any(|(b, _)| b == name) {
+            if crate::catalog::lookup_builtin(name).is_some() {
                 continue;
             }
             let val = match binding {
@@ -857,7 +862,7 @@ impl<'s> Program<'s> {
         };
         runtime.check(self.parsed.module.span)?;
         let mut environment = Environment::new(&memory);
-        for &(name, builtin) in builtin_catalog() {
+        for &(name, builtin) in crate::catalog::core_builtins() {
             environment
                 .insert(name, Value::Builtin(builtin))
                 .map_err(|e| runtime.environment_error(self.parsed.module.span, e))?;
@@ -866,7 +871,9 @@ impl<'s> Program<'s> {
             .iter()
             .chain(contextual.iter().map(|entry| &entry.function))
         {
-            if environment.contains_key(function.name) {
+            if environment.contains_key(function.name)
+                || crate::catalog::lookup_builtin(function.name).is_some()
+            {
                 return runtime.error(self.parsed.module.span, "Duplicate host function name");
             }
             environment
@@ -875,7 +882,7 @@ impl<'s> Program<'s> {
         }
         for (name, value) in inputs {
             runtime.host_value_size(value, self.parsed.module.span, 0)?;
-            if environment.contains_key(name) {
+            if environment.contains_key(name) || crate::catalog::lookup_builtin(name).is_some() {
                 return runtime.error(
                     self.parsed.module.span,
                     "Invalid or duplicate input parameter",

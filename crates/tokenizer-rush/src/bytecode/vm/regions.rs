@@ -306,6 +306,9 @@ impl VmRegions {
                                     work.push(Work::Val(item.clone()));
                                 }
                             }
+                            if let BytecodeSequenceSource::Pull(_, inputs) = &seq.source {
+                                work.extend(inputs.iter().cloned().map(Work::Val));
+                            }
                             for stage in &seq.stages {
                                 work.push(Work::Val(stage.callback.clone()));
                             }
@@ -326,6 +329,16 @@ impl VmRegions {
                                         for item in items {
                                             work.push(Work::Val(item.clone()));
                                         }
+                                    }
+                                    BytecodeIterator::Pull { inputs, state, .. } => {
+                                        pending_iter.extend(state.children());
+                                        work.extend(
+                                            inputs
+                                                .iter()
+                                                .chain(state.buffered())
+                                                .cloned()
+                                                .map(Work::Val),
+                                        );
                                     }
                                     BytecodeIterator::Range { .. } => {}
                                     BytecodeIterator::Sequence {

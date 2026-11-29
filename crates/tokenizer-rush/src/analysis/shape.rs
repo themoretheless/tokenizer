@@ -266,10 +266,8 @@ impl<'s> Checker<'s> {
                 {
                     return binding.2.clone();
                 }
-                crate::builtin_catalog()
-                    .iter()
-                    .find(|(builtin, _)| *builtin == name.text)
-                    .map(|(_, builtin)| vec![builtin.arity()])
+                crate::catalog::lookup_builtin(name.text)
+                    .map(|builtin| vec![builtin.arity()])
                     .or_else(|| {
                         self.host_functions.get(name.text).map(|function| {
                             std::iter::once(function.parameters.len()..=function.parameters.len())
@@ -314,10 +312,7 @@ impl<'s> Checker<'s> {
         {
             return binding.3.clone();
         }
-        if crate::builtin_catalog()
-            .iter()
-            .any(|(builtin, _)| *builtin == name.text)
-        {
+        if crate::catalog::lookup_builtin(name.text).is_some() {
             return None;
         }
         self.host_functions.get(name.text).cloned()
@@ -378,6 +373,9 @@ impl<'s> Checker<'s> {
             return Shape::Typed(ValueType::User(name));
         }
         if let Some(builtin) = self.known_builtin(callee) {
+            if builtin.returns_sequence() {
+                return Shape::Typed(ValueType::Sequence);
+            }
             let size = match builtin {
                 Builtin::Vec2 => Some(2),
                 Builtin::Vec3
@@ -412,7 +410,6 @@ impl<'s> Checker<'s> {
                 Builtin::StartsWith | Builtin::EndsWith | Builtin::Contains => {
                     Some(ValueType::Bool)
                 }
-                Builtin::Split => Some(ValueType::List(Box::new(ValueType::String))),
                 Builtin::Int
                 | Builtin::BitAnd
                 | Builtin::BitOr

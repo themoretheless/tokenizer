@@ -26,7 +26,7 @@ fn main() {
     }
     let cases = [
         ("while", "ready(); while true {}"),
-        ("eager_range", "ready(); range(0, 1000000000000)"),
+        ("eager_range", "ready(); range(0, 1000000000000) | toList"),
         (
             "lazy_rejected_filter",
             "ready(); range_iter(0, 1000000000000) | filter(x => false) | collect(1)",
