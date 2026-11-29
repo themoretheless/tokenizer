@@ -103,7 +103,43 @@ fn sources_open_on_demand_and_close_on_every_consumer_exit() {
         ("source(0) | map(x => x + 1)", (0, 0, 0)),
         ("source(0) | collect(0)", (0, 0, 0)),
         ("source(0) | collect(10)", (1, 4, 1)),
-        ("source(0) | group_by(x => 'all')", (1, 4, 1)),
+        ("source(0) | group_by(x => 'all') | toList", (1, 4, 1)),
+        ("source(6) | union(source(4)) | take(2) | toList", (1, 2, 1)),
+        (
+            "source(6) | concat(source(4)) | take(2) | toList",
+            (1, 2, 1),
+        ),
+        (
+            "[0,1,2] | intersect(source(6)) | take(2) | toList",
+            (1, 2, 1),
+        ),
+        ("[0,1,2] | except(source(0)) | toList", (1, 3, 1)),
+        ("source(6) | intersect([2,4]) | take(2) | toList", (1, 5, 1)),
+        ("source(6) | except([0,1]) | take(2) | toList", (1, 4, 1)),
+        ("source(6) | window(3) | take(2) | toList", (1, 4, 1)),
+        ("source(6) | window(2,5) | take(2) | toList", (1, 7, 1)),
+        ("source(6) | chunk(3) | take(2) | toList", (1, 6, 1)),
+        (
+            "source(6) | intersect(source(4)) | take(0) | toList",
+            (0, 0, 0),
+        ),
+        ("[] | except(source(4)) | toList", (0, 0, 0)),
+        ("source(6) | take(0) | collect(10)", (0, 0, 0)),
+        ("source(6) | take(2) | collect(10)", (1, 2, 1)),
+        ("source(6) | skip(2) | distinct | take(2) | sum", (1, 4, 1)),
+        (
+            "source(6) | take(1) | flat_map(x=>[x,x]) | collect(10)",
+            (1, 1, 1),
+        ),
+        ("source(0) | orderBy(x=>x)", (0, 0, 0)),
+        ("source(6) | firstPositive", (1, 2, 1)),
+        ("source(6) | singleEven", (1, 3, 1)),
+        ("source(6) | takeUntilGe(3) | toList", (1, 4, 1)),
+        ("source(6) | noneZero", (1, 1, 1)),
+        ("source(0) | partitionOdd", (1, 4, 1)),
+        ("source(6) | first", (1, 1, 1)),
+        ("source(6) | first(x => x == 2)", (1, 3, 1)),
+        ("source(0) | count(x => x > 0)", (1, 4, 1)),
         ("source(0) | collect(1)", (1, 1, 1)),
         ("for x in source(0) { break }", (1, 1, 1)),
         ("fn f() { for x in source(0) { return x } }\nf()", (1, 1, 1)),
@@ -134,27 +170,35 @@ fn host_failures_type_errors_cancellation_and_budget_release_the_iterator() {
     for (text, message, expected) in [
         ("source(1) | collect(1)", "Read failed", (1, 1, 1)),
         (
-            "source(1) | fold_by(x => 'all', 0, (a,x) => a+x)",
+            "source(1) | fold_by(x => 'all', 0, (a,x) => a+x) | toList",
             "Read failed",
             (1, 1, 1),
         ),
         (
-            "source(3) | fold_by(x => 'all', 0, (a,x) => a+x)",
+            "source(3) | fold_by(x => 'all', 0, (a,x) => a+x) | toList",
             "Execution cancelled",
             (1, 1, 1),
         ),
         (
-            "source(0) | fold_by(x => 'all', 0, (a,x) => 1/0)",
+            "source(0) | fold_by(x => 'all', 0, (a,x) => 1/0) | toList",
             "Non-finite",
             (1, 1, 1),
         ),
-        ("source(1) | group_by(x => 'all')", "Read failed", (1, 1, 1)),
         (
-            "source(3) | group_by(x => 'all')",
+            "source(1) | group_by(x => 'all') | toList",
+            "Read failed",
+            (1, 1, 1),
+        ),
+        (
+            "source(3) | group_by(x => 'all') | toList",
             "Execution cancelled",
             (1, 1, 1),
         ),
-        ("source(0) | group_by(x => x)", "Group key", (1, 1, 1)),
+        (
+            "source(0) | group_by(x => x) | toList",
+            "Group key",
+            (1, 1, 1),
+        ),
         ("source(2) | collect(1)", "declared type", (1, 1, 1)),
         ("source(3) | collect(1)", "Execution cancelled", (1, 1, 1)),
         ("source(4) | collect(1)", "Open failed", (1, 0, 1)),
@@ -278,6 +322,44 @@ fn oversized_collect_request_does_not_open_host_source() {
 }
 
 #[test]
+fn named_query_limits_and_arguments_bound_host_reads() {
+    use themoretheless_tokenizer_rush::ExecutionLimits;
+    for (query, limit, message, reads) in [
+        (
+            "collectNumber | toList",
+            2,
+            "Collection item limit exceeded",
+            (1, 3, 1),
+        ),
+        (
+            "partitionEven",
+            1,
+            "Collection item limit exceeded",
+            (0, 0, 0),
+        ),
+        (
+            "countBetween(2, 1)",
+            2,
+            "Lower query bound exceeds upper bound",
+            (0, 0, 0),
+        ),
+    ] {
+        let stats = fresh();
+        let script = format!("source(6) | {query}");
+        let program = Program::compile(&script).unwrap();
+        let limits = ExecutionLimits {
+            max_collection_items: limit,
+            ..ExecutionLimits::new(1000)
+        };
+        let error = program
+            .run_with_limits(limits, &Default::default(), &[], &[registered()], &[])
+            .unwrap_err();
+        assert_eq!(error.message, message);
+        assert_eq!(counts(&stats), reads);
+    }
+}
+
+#[test]
 fn flat_map_size_error_closes_the_source_without_prefetch() {
     use themoretheless_tokenizer_rush::ExecutionLimits;
     let stats = fresh();
@@ -333,7 +415,7 @@ fn oversized_host_item_closes_source_before_callback_or_prefetch() {
 fn grouping_limit_closes_an_infinite_source() {
     use themoretheless_tokenizer_rush::ExecutionLimits;
     let stats = fresh();
-    let program = Program::compile("source(6) | group_by(x => 'all')").unwrap();
+    let program = Program::compile("source(6) | group_by(x => 'all') | toList").unwrap();
     let error = program
         .run_with_limits(
             ExecutionLimits {
@@ -369,7 +451,7 @@ fn grouped_aggregation_limits_stop_before_prefetch_and_close_source() {
             "Collection item limit",
         ),
         (
-            "fold_by(x => 'all', [], (a,x) => [a,[x]] | flat_map(xs => xs))",
+            "fold_by(x => 'all', [], (a,x) => [a,[x]] | flat_map(xs => xs) | toList)",
             2,
             100,
             3,
@@ -384,7 +466,7 @@ fn grouped_aggregation_limits_stop_before_prefetch_and_close_source() {
         ),
     ] {
         let stats = fresh();
-        let source = format!("source(6) | {consumer}");
+        let source = format!("source(6) | {consumer} | toList");
         let program = Program::compile(&source).unwrap();
         let error = program
             .run_with_limits(
@@ -411,7 +493,8 @@ fn grouped_aggregation_limits_stop_before_prefetch_and_close_source() {
 #[test]
 fn fold_by_budget_and_reducer_cancellation_close_the_source() {
     let stats = fresh();
-    let program = Program::compile("source(6) | fold_by(x => 'all', 0, (a,x) => a+x)").unwrap();
+    let program =
+        Program::compile("source(6) | fold_by(x => 'all', 0, (a,x) => a+x) | toList").unwrap();
     let error = program
         .run_with_host(500, &CancellationToken::default(), &[], &[registered()])
         .unwrap_err();
@@ -435,7 +518,7 @@ fn fold_by_budget_and_reducer_cancellation_close_the_source() {
         result: ValueType::Number,
         callback: stop,
     });
-    let program = Program::compile("source(6) | fold_by(x => 'all', 0, stop)").unwrap();
+    let program = Program::compile("source(6) | fold_by(x => 'all', 0, stop) | toList").unwrap();
     let error = program
         .run_with_host(
             10000,

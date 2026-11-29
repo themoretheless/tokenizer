@@ -126,14 +126,20 @@ fn ranges_and_collect_obey_materialization_limits() {
         max_collection_items: 2,
         ..ExecutionLimits::new(1000)
     };
-    for source in ["range(0,3)", "range_iter(0,1000000000) | collect(3)"] {
+    for source in [
+        "range(0,3) | toList",
+        "range_iter(0,1000000000) | collect(3)",
+    ] {
         let error = Program::compile(source)
             .unwrap()
             .run_with_limits(limits, &Default::default(), &[], &[], &[])
             .unwrap_err();
         assert_eq!(error.message, "Collection item limit exceeded");
     }
-    for source in ["range(0,2)", "range_iter(0,1000000000) | collect(2)"] {
+    for source in [
+        "range(0,2) | toList",
+        "range_iter(0,1000000000) | collect(2)",
+    ] {
         assert_eq!(
             Program::compile(source)
                 .unwrap()
@@ -146,7 +152,7 @@ fn ranges_and_collect_obey_materialization_limits() {
         max_collection_items: 0,
         ..limits
     };
-    for source in ["range(0,0)", "range_iter(0,10) | collect(0)"] {
+    for source in ["range(0,0) | toList", "range_iter(0,10) | collect(0)"] {
         assert_eq!(
             Program::compile(source)
                 .unwrap()
@@ -163,7 +169,11 @@ fn literals_and_flat_map_check_size_before_growing_output() {
         max_collection_items: 2,
         ..ExecutionLimits::new(1000)
     };
-    for source in ["[1,2,3]", "(1,2,3)", "[1,2] | flat_map(x => [x,x])"] {
+    for source in [
+        "[1,2,3]",
+        "(1,2,3)",
+        "[1,2] | flat_map(x => [x,x]) | toList",
+    ] {
         let error = Program::compile(source)
             .unwrap()
             .run_with_limits(limits, &Default::default(), &[], &[], &[])
@@ -178,9 +188,9 @@ fn literals_and_flat_map_check_size_before_growing_output() {
     assert_eq!(error.message, "Collection item limit exceeded");
     for source in [
         "[1,2]",
-        "[1,2] | map(x => x)",
-        "[1,2] | filter(x => true)",
-        "[1,2] | flat_map(x => [x])",
+        "[1,2] | map(x => x) | toList",
+        "[1,2] | filter(x => true) | toList",
+        "[1,2] | flat_map(x => [x]) | toList",
     ] {
         assert_eq!(
             Program::compile(source)
@@ -196,7 +206,7 @@ fn literals_and_flat_map_check_size_before_growing_output() {
 fn record_zip_and_grid_growth_are_bounded_before_work() {
     for (source, maximum) in [
         ("{a:1/0,b:2,c:3}", 2),
-        ("zip([1],[2])", 1),
+        ("zip([1],[2]) | toList", 1),
         ("grid_mesh([0,1,2],[0,1,2],(x,y) => 1/0)", 8),
         // Vertex count fits, triangle count does not; callback must not run.
         ("grid_mesh([0,1,2,3],[0,1,2,3],(x,y) => 1/0)", 16),
@@ -558,7 +568,7 @@ fn ast_byte_limit_respects_the_diagnostic_budget() {
 #[test]
 fn heap_limit_bounds_eager_peaks_at_a_reproducible_boundary() {
     let program = Program::compile(
-        "range(0,100000) | map(x => x * 2) | filter(x => x % 3 == 0) | fold(0, (sum,x) => sum + x)",
+        "range(0,100000) | toList | map(x => x * 2) | filter(x => x % 3 == 0) | fold(0, (sum,x) => sum + x)",
     )
     .unwrap();
     let token = CancellationToken::default();
@@ -609,7 +619,7 @@ fn heap_limit_bounds_eager_peaks_at_a_reproducible_boundary() {
 #[test]
 fn heap_limit_terminates_only_the_failing_coroutine() {
     let program = Program::compile(
-        "fn big() { let items = range(0, 100000); yield len(items); return 1 }; fn small() { yield 1; return 2 }",
+        "fn big() { let items = toList(range(0, 100000)); yield len(items); return 1 }; fn small() { yield 1; return 2 }",
     )
     .unwrap();
     let token = CancellationToken::default();
@@ -667,7 +677,7 @@ fn heap_limit_stops_lazy_materialization_mid_iteration_without_side_effects() {
 #[test]
 fn heap_limit_and_retained_data_limit_are_independent() {
     let program = Program::compile(
-        "mut kept = []; fn grow() { kept = range(0, 1000); return len(kept) }; {grow:grow}",
+        "mut kept = []; fn grow() { kept = toList(range(0, 1000)); return len(kept) }; {grow:grow}",
     )
     .unwrap();
     let token = CancellationToken::default();

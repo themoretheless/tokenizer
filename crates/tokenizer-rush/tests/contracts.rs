@@ -103,7 +103,7 @@ fn compilation_preserves_the_first_diagnostic_location_and_reason() {
 fn record_indexing_uses_computed_string_keys_and_strict_missing_errors() {
     assert_eq!(
         evaluate(
-            "const row = {radius:3, height:5}\n['height','radius'] | map(key => row[key])",
+            "const row = {radius:3, height:5}\n['height','radius'] | map(key => row[key]) | toList",
             200
         )
         .unwrap(),
@@ -275,7 +275,7 @@ fn shared_environments_keep_call_frames_and_snapshots_independent() {
         assert(read_a() == 11)
         assert(read_b() == 100)
         assert(next_b() == 101)
-        let saved = map([1,2,3], x => (() => x))
+        let saved = toList(map([1,2,3], x => (() => x)))
         assert(saved[0]() == 1)
         assert(saved[1]() == 2)
         assert(saved[2]() == 3)

@@ -210,6 +210,9 @@ impl<'s> Runtime<'_, 's> {
             ExprKind::Name(name) => match environment.get(name.text) {
                 Some(Binding::Value(value)) => Ok(value.clone()),
                 Some(Binding::Cell(cell)) => Ok(self.cells[self.cell_index(cell, span)?].0.clone()),
+                None if let Some(query) = crate::catalog::lookup_builtin(name.text) => {
+                    Ok(Value::Builtin(query))
+                }
                 None => self.error(span, &format!("Unknown name: {}", name.text)),
             },
             ExprKind::Assign {

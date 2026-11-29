@@ -427,7 +427,7 @@ memory sandbox: captured environments and returned collections allocate memory.
 `ExecutionLimits::max_heap_bytes` adds an opt-in peak-heap budget for a run or
 instance. It bounds requested bytes charged through the runtime's reservation
 ledger: cells, captured environments, sequence buffers and the transient
-storage of eager `range`/`map`/`filter`/`flat_map`/`group_by`/`collect`
+storage used by `toList`, `collect`, sorting and grouping
 operations. Exhaustion fails the operation with `Heap limit exceeded`; a
 failed coroutine task is terminated while other tasks in the instance
 continue, and a failed lazy-sequence materialization leaves the instance
@@ -504,8 +504,7 @@ sum // 6
 ```
 
 Each loop starts the range again. `iter(list)` wraps an existing list as a
-repeatable sequence. `map` and `filter` return deferred sequences when given a
-range iterator or sequence; their behavior on lists remains eager.
+repeatable sequence. Collection transformations return repeatable sequences for list, range and sequence inputs. Use `toList` to materialize a list.
 
 ```rush
 range_iter(0, 1000000000000)
@@ -517,12 +516,7 @@ range_iter(0, 1000000000000)
 `collect(sequence, maximum)` returns at most `maximum` results, without requesting
 an extra item. The maximum is a required nonnegative integer; zero invokes no
 callbacks. `for`, `fold`, `any`, and `all` consume sequences directly. `any` and
-`all` stop as soon as their answer is known. `flat_map` is eager for lists and
-deferred for sequences: each callback result's items are emitted one at a time
-before the next source item, the buffered expansion counts against the
-collection-item limit, and consumption stays within the step budget and
-cancellation token. A non-list callback result is a runtime error at
-consumption time.
+`all` stop as soon as their answer is known. `flat_map` consumes each callback result one element at a time. The callback can return a list, range or sequence.
 
 Transformations run in order for each input. Reusing a sequence starts it again
 and reruns callbacks, including side effects on captured mutable variables.
@@ -538,7 +532,7 @@ also apply to rejected filter candidates. Host sources can provide resource-owni
 Peak and cumulative reservation memory can be bounded with `ExecutionLimits::max_heap_bytes`
 and `ExecutionLimits::max_allocated_bytes`.
 
-`range(start, end, step)` generates a list, excluding `end`; `step` defaults to 1
+`range(start, end, step)` generates a lazy range excluding `end`. `step` defaults to 1
 and can be negative. Zero steps and floating-point steps that cannot advance are
 errors. Each generated element consumes execution budget.
 `cross(a, b)` requires two 3D vectors. `lerp(a, b, t)` supports numbers or matching
@@ -853,13 +847,7 @@ textual OBJ with download. 3D rendering belongs to embedding applications.
 Development uses the local Rust bridge; static hosting requires rebuilding the
 WASM package (`npm run build:pages` in `playground`).
 
-`flat_map(list, callback)` maps each item to a list and concatenates those lists
-in input order, flattening exactly one level. It also accepts pipeline syntax:
-`[1, 2] | flat_map(x => [x, x * 10])` produces `[1, 10, 2, 20]`.
-Over a sequence the transformation is deferred like `map`/`filter` and emits the
-expanded items one at a time before reading the next source item.
-Returning a non-list is an error. Each emitted item consumes execution budget,
-including when callbacks return an existing list.
+`flat_map(source, callback)` flattens one level on demand. For example, `[1, 2] | flat_map(x => [x, x * 10]) | toList` produces `[1, 10, 2, 20]`.
 
 ### Bézier curves in Rush
 
@@ -1278,19 +1266,7 @@ region reports also select the interpreter. Both engines ship in the same
 executable, including `rush.exe` on Windows.
 
 
-`ExecutionLimits::max_collection_items` currently bounds list/tuple/record literals, eager `range`,
-eager `map`/`filter`/`flat_map`, `zip`, geometry construction and the maximum requested
-by `collect`. Its default is `usize::MAX` for compatibility.
-A range errors before appending an element beyond the bound. A collect request
-above the bound errors before opening/reading its sequence, even if that sequence
-might contain fewer items. The source expression itself is evaluated normally.
-Zero permits empty ranges and `collect(..., 0)`. Literal length is checked before
-any element is evaluated. Eager transforms check before appending/extending output;
-the callback producing an overflowing result has already run, so its side effects
-are not rolled back. A deferred `flat_map` bounds its buffered expansion the same
-way while the sequence is consumed. Flat-map errors close an open source without
-reading another
-item. Each nested collection has its own length bound.
+`ExecutionLimits::max_collection_items` bounds concrete collections, including materialized results, windows, groups and geometry buffers. `collect` checks the requested maximum before opening the source. `toList` enforces the bound as it reads. Each nested collection has its own length bound.
 
 This is the first part of data-size enforcement: other constructors, element sizes,
 aggregate live memory and host allocations are not bounded by this field yet.
@@ -1390,17 +1366,16 @@ This example keeps file access and JSON conversion outside the language.
 to 1000 rows after parsing; file reading and JSON parsing are host allocations
 and do not have a byte limit here. Rush has explicit step, collection and string
 limits. Aggregation uses `fold_by` and retains only the total per group. The host input
-list and the eager filter result are still buffered in this example.
+list stays in memory while matching rows are streamed into the aggregation.
 The thread-local host storage is cleared after execution, including runtime errors.
 
 ### Grouping collections
 
-`group_by(source, key)` consumes a list or sequence and returns a list of records
+`group_by(source, key)` returns a deferred sequence of records
 `{key: string, values: list}`. The callback runs once per input element and must
 return a string. Groups follow first appearance; items retain input order.
 The implementation uses a tree lookup (O(log G) comparisons per item for G groups,
-plus string comparison cost). It buffers all elements; this is an eager consumer,
-including for a lazy source. It does not establish an aggregate heap limit.
+plus string comparison cost). It buffers the source when the consumer requests the first complete group. It does not establish an aggregate heap limit.
 
 ```text
 [3,2,1,4] | group_by(x => if x % 2 == 0 { 'even' } else { 'odd' })

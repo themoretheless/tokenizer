@@ -83,9 +83,7 @@ impl<'s> Checker<'s> {
     }
 
     fn is_reserved_type_name(name: &Name<'s>) -> bool {
-        crate::builtin_catalog()
-            .iter()
-            .any(|(n, _)| *n == name.text)
+        crate::catalog::lookup_builtin(name.text).is_some()
             || matches!(name.text, "Option" | "Result" | "list" | "tuple")
             || ValueType::parse_annotation(&crate::Type {
                 name: name.clone(),

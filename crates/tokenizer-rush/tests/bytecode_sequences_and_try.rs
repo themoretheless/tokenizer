@@ -188,7 +188,7 @@ fn test_sequence_flat_map_budget_and_result_validation() {
     );
     // Lists keep the eager one-shot behaviour.
     assert_eq!(
-        evaluate_bytecode("[1, 2] | flat_map(x => [x, x])", 100).unwrap(),
+        evaluate_bytecode("[1, 2] | flat_map(x => [x, x]) | toList", 100).unwrap(),
         Value::List(vec![
             Value::Number(1.0),
             Value::Number(1.0),

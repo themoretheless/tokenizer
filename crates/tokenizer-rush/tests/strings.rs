@@ -97,7 +97,7 @@ fn test_replace() {
 #[test]
 fn test_split_and_join() {
     assert_eq!(
-        run(r#"split("alpha,beta,gamma", ",")"#),
+        run(r#"split("alpha,beta,gamma", ",") | toList"#),
         Value::List(vec![
             Value::String("alpha".into()),
             Value::String("beta".into()),
@@ -105,7 +105,7 @@ fn test_split_and_join() {
         ])
     );
     assert_eq!(
-        run(r#"split("abc", "")"#),
+        run(r#"split("abc", "") | toList"#),
         Value::List(vec![
             Value::String("a".into()),
             Value::String("b".into()),

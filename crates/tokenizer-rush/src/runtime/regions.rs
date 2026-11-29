@@ -187,7 +187,9 @@ impl<'s> Runtime<'_, 's> {
                     }
                     Value::Sequence(sequence) => {
                         if visited.insert((2, Rc::as_ptr(sequence) as usize)) {
-                            if let SequenceSource::List(values) = &sequence.source {
+                            if let SequenceSource::List(values) | SequenceSource::Pull(_, values) =
+                                &sequence.source
+                            {
                                 for v in values.iter() {
                                     stack.push(Work::Val(v));
                                 }

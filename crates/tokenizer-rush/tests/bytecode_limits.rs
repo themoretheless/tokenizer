@@ -25,14 +25,14 @@ fn run_with(source: &str, heap: usize, allocated: usize) -> Result<Value<'static
 
 #[test]
 fn eager_range_obeys_the_heap_limit() {
-    // range(0,1000) pre-reserves exactly 1000 Value slots.
-    let slots = 1000 * std::mem::size_of::<Value>();
+    // The materializer grows its output to 1024 slots for 1000 values.
+    let slots = 1024 * std::mem::size_of::<Value>();
     assert_eq!(
-        run_with("range(0,1000)", slots - 1, usize::MAX).unwrap_err(),
+        run_with("range(0,1000) | toList", slots - 1, usize::MAX).unwrap_err(),
         "Heap limit exceeded"
     );
     assert_eq!(
-        list_len(run_with("range(0,1000)", slots, usize::MAX).unwrap()),
+        list_len(run_with("range(0,1000) | toList", slots, usize::MAX).unwrap()),
         1000
     );
 }
@@ -90,7 +90,7 @@ fn list_literal_and_interpolation_charge_the_work_budget() {
 
 #[test]
 fn a_compiled_program_stays_reusable_after_a_limit_error() {
-    let program = BytecodeProgram::compile("range(0,1000)").unwrap();
+    let program = BytecodeProgram::compile("range(0,1000) | toList").unwrap();
     let tight = ExecutionLimits {
         max_heap_bytes: 16,
         ..ExecutionLimits::new(1_000_000)
@@ -116,7 +116,7 @@ fn a_compiled_program_stays_reusable_after_a_limit_error() {
 fn default_constructor_keeps_memory_limits_off() {
     // Vm::new via evaluate_bytecode: no heap or work budget applies.
     assert_eq!(
-        list_len(evaluate_bytecode("range(0,100000)", 200_000).unwrap()),
+        list_len(evaluate_bytecode("range(0,100000) | toList", 300_000).unwrap()),
         100_000
     );
 }

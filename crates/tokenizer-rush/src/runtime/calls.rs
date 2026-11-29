@@ -4,9 +4,9 @@ use super::{
     Result, Runtime, RuntimeError, SequenceStage, StageKind, UserData, Value, ValueType,
     builtins::range_bounds, format_value_for_display, json, memory,
 };
+use crate::runtime::linq::{self, Engine};
 use crate::{Expr, ExprKind, Name};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use themoretheless_tokenizer_core::Span;
 
@@ -16,16 +16,6 @@ fn is_callable_value(value: &Value<'_>) -> bool {
         Value::Function(_) | Value::Builtin(_) | Value::Host(_) => true,
         #[cfg(feature = "vm")]
         Value::BytecodeFunction(_) => true,
-        _ => false,
-    }
-}
-
-#[inline]
-fn is_lazy_sequence_source(value: &Value<'_>) -> bool {
-    match value {
-        Value::Range { .. } | Value::Sequence(_) => true,
-        #[cfg(feature = "vm")]
-        Value::BytecodeSequence(_) => true,
         _ => false,
     }
 }
@@ -192,6 +182,10 @@ impl<'s> Runtime<'_, 's> {
             return Ok(result.coerce_for_type(&function.result));
         }
         if let Value::Builtin(builtin) = function {
+            let arguments = match linq::geometry_args(self, builtin, &arguments, span)? {
+                Some(v) => Cow::Owned(v),
+                None => arguments,
+            };
             for &(index, expected) in builtin.callback_arities() {
                 let valid = match arguments.get(index) {
                     Some(Value::Function(function)) => Some(function.parameters.len() == expected),
@@ -204,6 +198,9 @@ impl<'s> Runtime<'_, 's> {
                 if valid == Some(false) {
                     return self.error(span, "Callback argument count does not match operation");
                 }
+            }
+            if let Some(v) = linq::sequence_terminal(self, builtin, &arguments, span) {
+                return v;
             }
             if builtin == Builtin::Iter {
                 let [source] = arguments.as_ref() else {
@@ -243,9 +240,7 @@ impl<'s> Runtime<'_, 's> {
                 }
                 return Ok(Value::List(output));
             }
-            if matches!(builtin, Builtin::Map | Builtin::Filter | Builtin::FlatMap)
-                && arguments.first().is_some_and(is_lazy_sequence_source)
-            {
+            if matches!(builtin, Builtin::Map | Builtin::Filter) {
                 let [source, callback] = arguments.as_ref() else {
                     return self.error(span, "map/filter/flat_map require a sequence and callback");
                 };
@@ -278,6 +273,86 @@ impl<'s> Runtime<'_, 's> {
                         message: e.message("Runtime sequence allocation failed"),
                     })?;
                 return Ok(Value::Sequence(Rc::new(sequence)));
+            }
+            if let Builtin::Routine(id) = builtin {
+                return self.call_routine(id, arguments, span);
+            }
+            if builtin.is_linq() {
+                return linq::evaluate(self, builtin, arguments.as_ref(), span);
+            }
+            if let Builtin::Query(action, predicate) = builtin {
+                let Some((source, params)) = arguments.split_first() else {
+                    return self.error(span, "Query requires a source");
+                };
+                use crate::runtime::QueryInput;
+                let mut input =
+                    QueryInput::new(source, || self.sequence_cursor(source.clone(), span))?;
+                let limits = crate::runtime::QueryLimits {
+                    memory: self.memory.clone(),
+                    max_items: self.max_collection_items,
+                };
+                return crate::runtime::run_query(
+                    action,
+                    predicate,
+                    params,
+                    limits,
+                    span,
+                    self.module,
+                    || match &mut input {
+                        QueryInput::List(iter) => {
+                            self.charge(1, span)?;
+                            Ok(iter.next().map(Cow::Borrowed))
+                        }
+                        QueryInput::Sequence(cursor) => {
+                            Ok(self.sequence_next(cursor, span)?.map(Cow::Owned))
+                        }
+                    },
+                );
+            }
+            if matches!(builtin, Builtin::First | Builtin::Count) {
+                let args = arguments.as_ref();
+                if !builtin.arity().contains(&args.len()) {
+                    return self.error(span, "first/count require a source and optional predicate");
+                }
+                let predicate = args.get(1);
+                if predicate.is_some_and(|p| !is_callable_value(p)) {
+                    return self.error(span, "Predicate must be callable");
+                }
+                if let [Value::List(items)] = args {
+                    return Ok(match builtin {
+                        Builtin::Count => Value::Number(items.len() as f64),
+                        _ => match items.first() {
+                            Some(item) => Value::Variant("Some", vec![item.clone()]),
+                            None => Value::Variant("None", vec![]),
+                        },
+                    });
+                }
+                let mut cursor = self.sequence_cursor(args[0].clone(), span)?;
+                let mut count = 0usize;
+                while let Some(item) = self.sequence_next(&mut cursor, span)? {
+                    if let Some(predicate) = predicate {
+                        let Value::Bool(matched) = self.call(
+                            predicate.clone(),
+                            Cow::Borrowed(std::slice::from_ref(&item)),
+                            span,
+                        )?
+                        else {
+                            return self.error(span, "Predicate must return a boolean");
+                        };
+                        if !matched {
+                            continue;
+                        }
+                    }
+                    if builtin == Builtin::First {
+                        return Ok(Value::Variant("Some", vec![item]));
+                    }
+                    count += 1;
+                }
+                return Ok(if builtin == Builtin::First {
+                    Value::Variant("None", vec![])
+                } else {
+                    Value::Number(count as f64)
+                });
             }
             if matches!(builtin, Builtin::Any | Builtin::All) {
                 let [source, callback] = arguments.as_ref() else {
@@ -498,28 +573,6 @@ impl<'s> Runtime<'_, 's> {
                 let res = s.replace(from.as_str(), to.as_str());
                 self.string_growth(0, res.len(), span)?;
                 return Ok(Value::String(res));
-            }
-            if builtin == Builtin::Split {
-                let Value::String(s) = &arguments[0] else {
-                    return self.error(span, "split requires a string as first argument");
-                };
-                let Value::String(delimiter) = &arguments[1] else {
-                    return self.error(span, "split requires a string delimiter");
-                };
-                let raw_parts: Vec<String> = if delimiter.is_empty() {
-                    s.chars().map(|c| c.to_string()).collect()
-                } else {
-                    s.split(delimiter.as_str())
-                        .map(|part| part.to_string())
-                        .collect()
-                };
-                self.collection_growth(0, raw_parts.len(), span)?;
-                let mut parts = Vec::with_capacity(raw_parts.len());
-                for part in raw_parts {
-                    self.string_growth(0, part.len(), span)?;
-                    parts.push(Value::String(part));
-                }
-                return Ok(Value::List(parts));
             }
             if builtin == Builtin::Join {
                 let Value::List(items) = &arguments[0] else {
@@ -931,209 +984,26 @@ impl<'s> Runtime<'_, 's> {
                         message: message.into(),
                     });
             }
-            if builtin == Builtin::Zip {
-                let [Value::List(a), Value::List(b)] = arguments.as_ref() else {
-                    return self.error(span, "zip requires two lists");
-                };
-                self.collection_growth(0, a.len().min(b.len()), span)?;
-                if !a.is_empty() && !b.is_empty() {
-                    self.collection_growth(0, 2, span)?;
-                }
-                let mut values = Vec::new();
-                for (a, b) in a.iter().zip(b) {
-                    self.check(span)?;
-                    if self.remaining == 0 {
-                        return self.error(span, "Execution limit exceeded");
-                    }
-                    self.remaining -= 1;
-                    values.push(Value::Tuple(vec![a.clone(), b.clone()]));
-                }
-                return Ok(Value::List(values));
-            }
             if matches!(builtin, Builtin::Range | Builtin::RangeIter) {
-                let (start, end, step) = match range_bounds(arguments.as_ref()) {
-                    Ok(bounds) => bounds,
-                    Err(message) => return self.error(span, message),
-                };
-                if builtin == Builtin::RangeIter {
-                    return Ok(Value::Range { start, end, step });
-                }
-                let mut values = Vec::new();
-                let mut cover = memory::Cover::new(&self.memory);
-                let mut current = start;
-                while if step > 0.0 {
-                    current < end
-                } else {
-                    current > end
-                } {
-                    self.check(span)?;
-                    if self.remaining == 0 {
-                        return self.error(span, "Execution limit exceeded");
-                    }
-                    self.remaining -= 1;
-                    if values.len() >= self.max_collection_items {
-                        return self.error(span, "Collection item limit exceeded");
-                    }
-                    values.push(Value::Number(current));
-                    cover
-                        .cover_vec(&values)
-                        .map_err(|e| self.cover_error(span, e))?;
-                    let next = (values.len() as f64).mul_add(step, start);
-                    if !next.is_finite() || next == current {
-                        return self.error(span, "Range cannot advance finitely");
-                    }
-                    current = next;
-                }
-                return Ok(Value::List(values));
+                let (start, end, step) =
+                    range_bounds(arguments.as_ref()).map_err(|m| self.failure(span, m))?;
+                return Ok(Value::Range { start, end, step });
             }
-
-            if matches!(builtin, Builtin::GroupBy | Builtin::FoldBy) {
-                let mut arguments = arguments.into_owned().into_iter();
-                let source = arguments.next().unwrap();
-                let callback = arguments.next().unwrap();
-                if !is_callable_value(&callback) {
-                    return self.error(span, "Callback must be callable");
-                }
-                let initial = arguments.next().unwrap_or(Value::Null);
-                let reducer = arguments.next();
-                if reducer.as_ref().is_some_and(|f| !is_callable_value(f)) {
-                    return self.error(span, "Reducer must be callable");
-                }
-                let field = if reducer.is_some() { "value" } else { "values" };
-                let mut cursor = self.sequence_cursor(source, span)?;
-                let mut positions = BTreeMap::<String, usize>::new();
-                let mut groups = Vec::<(String, Value<'s>)>::new();
-                let mut covers = Vec::<memory::Cover>::new();
-                while let Some(item) = self.sequence_next(&mut cursor, span)? {
-                    let key = self.call(
-                        callback.clone(),
-                        Cow::Borrowed(std::slice::from_ref(&item)),
-                        span,
-                    )?;
-                    let Value::String(key) = key else {
-                        return self.error(span, "Group key must be a string");
-                    };
-                    self.string_growth(0, key.len(), span)?;
-                    let position = if let Some(position) = positions.get(&key) {
-                        *position
-                    } else {
-                        self.collection_growth(groups.len(), 1, span)?;
-                        self.collection_growth(0, 2, span)?;
-                        self.string_growth(0, field.len(), span)?;
-                        let position = groups.len();
-                        positions.insert(key.clone(), position);
-                        covers.push(memory::Cover::new(&self.memory));
-                        groups.push((
-                            key,
-                            if reducer.is_some() {
-                                initial.clone()
-                            } else {
-                                Value::List(Vec::new())
-                            },
-                        ));
-                        position
-                    };
-                    if let Some(reducer) = &reducer {
-                        let accumulator = std::mem::replace(&mut groups[position].1, Value::Null);
-                        groups[position].1 =
-                            self.call(reducer.clone(), Cow::Borrowed(&[accumulator, item]), span)?;
-                    } else if let Value::List(values) = &mut groups[position].1 {
-                        self.collection_growth(values.len(), 1, span)?;
-                        values.push(item);
-                        covers[position]
-                            .cover_vec(values)
-                            .map_err(|e| self.cover_error(span, e))?;
-                    }
-                }
-                let group_shape: RecordShape = Rc::from([String::from("key"), String::from(field)]);
-                let mut output = Vec::with_capacity(groups.len());
-                for (key, values) in groups {
-                    self.charge(1, span)?;
-                    output.push(Value::Record(RecordMap::from_shape_and_values(
-                        group_shape.clone(),
-                        vec![Value::String(key), values],
-                    )));
-                }
-                return Ok(Value::List(output));
-            }
-            if !matches!(
-                builtin,
-                Builtin::Map | Builtin::FlatMap | Builtin::Filter | Builtin::Fold
-            ) {
+            if builtin != Builtin::Fold {
                 return self.math(builtin, &arguments, span);
             }
-            let expected = if builtin == Builtin::Fold { 3 } else { 2 };
-            if arguments.len() != expected {
+            let [source, initial, callback] = arguments.as_ref() else {
                 return self.error(span, "Incorrect argument count");
-            }
-            let mut arguments = arguments.into_owned().into_iter();
-            let source = arguments.next().unwrap();
-            let mut cursor = self.sequence_cursor(source, span)?;
-            let mut accumulator = if builtin == Builtin::Fold {
-                arguments.next().unwrap()
-            } else {
-                Value::Null
             };
-            let callback = arguments.next().unwrap();
-            if !is_callable_value(&callback) {
+            if !is_callable_value(callback) {
                 return self.error(span, "Callback must be callable");
             }
-            let mut output = Vec::new();
-            let mut cover = memory::Cover::new(&self.memory);
-            while let Some(item) = self.sequence_next(&mut cursor, span)? {
-                let result = if builtin == Builtin::Fold {
-                    self.call(
-                        callback.clone(),
-                        Cow::Borrowed(&[accumulator, item.clone()]),
-                        span,
-                    )?
-                } else {
-                    self.call(
-                        callback.clone(),
-                        Cow::Borrowed(std::slice::from_ref(&item)),
-                        span,
-                    )?
-                };
-                accumulator = Value::Null;
-                match builtin {
-                    Builtin::Map => {
-                        self.collection_growth(output.len(), 1, span)?;
-                        output.push(result);
-                        cover
-                            .cover_vec(&output)
-                            .map_err(|e| self.cover_error(span, e))?;
-                    }
-                    Builtin::FlatMap => match result {
-                        Value::List(values) => {
-                            self.charge(values.len(), span)?;
-                            self.collection_growth(output.len(), values.len(), span)?;
-                            output.extend(values);
-                            cover
-                                .cover_vec(&output)
-                                .map_err(|e| self.cover_error(span, e))?;
-                        }
-                        _ => return self.error(span, "Flat map callback must return a list"),
-                    },
-                    Builtin::Filter => match result {
-                        Value::Bool(true) => {
-                            self.collection_growth(output.len(), 1, span)?;
-                            output.push(item);
-                            cover
-                                .cover_vec(&output)
-                                .map_err(|e| self.cover_error(span, e))?;
-                        }
-                        Value::Bool(false) => {}
-                        _ => return self.error(span, "Filter callback must return a boolean"),
-                    },
-                    Builtin::Fold => accumulator = result,
-                    _ => unreachable!(),
-                }
+            let mut c = self.cursor(source, span)?;
+            let mut acc = initial.clone();
+            while let Some(item) = self.next(&mut c, span)? {
+                acc = self.call(callback.clone(), Cow::Owned(vec![acc, item]), span)?;
             }
-            return if builtin == Builtin::Fold {
-                Ok(accumulator)
-            } else {
-                Ok(Value::List(output))
-            };
+            return Ok(acc);
         }
         self.error(span, "Value is not callable")
     }
@@ -1389,5 +1259,82 @@ impl<'s> Runtime<'_, 's> {
             value = value.coerce_for_type(ty);
         }
         Ok(value)
+    }
+}
+
+impl<'s> Engine<'s> for Runtime<'_, 's> {
+    type Cursor = super::SequenceCursor<'s>;
+    fn pull(&mut self, op: linq::PullOp, inputs: &[Value<'s>], span: Span) -> Result<Value<'s>> {
+        let plan = linq::PullPlan::new(op, inputs, self.max_depth)
+            .map_err(|msg| self.failure(span, msg))?;
+        let inputs = memory::Buffer::from_iter(&self.memory, inputs.iter().cloned())
+            .map_err(|e| self.failure(span, &e.message("Sequence allocation failed")))?;
+        Ok(Value::Sequence(Rc::new(super::Sequence {
+            source: super::SequenceSource::Pull(plan, inputs),
+            stages: Default::default(),
+        })))
+    }
+    fn callback_arity(&self, f: &Value<'s>, arity: usize) -> bool {
+        match f {
+            Value::Function(f) => f.parameters.len() == arity,
+            Value::Host(f) => f.parameters.len() == arity,
+            #[cfg(feature = "vm")]
+            Value::BytecodeFunction(f) => f.arity() == arity,
+            Value::Builtin(b) => b.arity().contains(&arity),
+            _ => false,
+        }
+    }
+    fn defer(
+        &mut self,
+        source: &Value<'s>,
+        op: linq::StreamOp,
+        callback: Value<'s>,
+        span: Span,
+    ) -> Result<Value<'s>> {
+        let cursor = self.sequence_cursor(source.clone(), span)?;
+        self.charge(cursor.sequence.stages.len() + 1, span)?;
+        let mut seq = (*cursor.sequence).clone();
+        seq.stages
+            .append(
+                &self.memory,
+                SequenceStage {
+                    kind: StageKind::Stream(op),
+                    callback,
+                    span,
+                    module: self.module,
+                },
+            )
+            .map_err(|e| self.failure(span, &e.message("Sequence allocation failed")))?;
+        Ok(Value::Sequence(Rc::new(seq)))
+    }
+    fn cursor(&mut self, v: &Value<'s>, s: Span) -> Result<Self::Cursor> {
+        self.sequence_cursor(v.clone(), s)
+    }
+    fn next(&mut self, c: &mut Self::Cursor, s: Span) -> Result<Option<Value<'s>>> {
+        self.sequence_next(c, s)
+    }
+    fn invoke(&mut self, f: &Value<'s>, a: &[Value<'s>], s: Span) -> Result<Value<'s>> {
+        self.call(f.clone(), Cow::Borrowed(a), s)
+    }
+    fn charge_work(&mut self, n: usize, s: Span) -> Result<()> {
+        self.charge(n, s)
+    }
+    fn failure(&self, s: Span, m: &str) -> RuntimeError {
+        RuntimeError {
+            module: self.module.map(str::to_owned),
+            span: s,
+            location: None,
+            stack: Vec::new(),
+            message: m.into(),
+        }
+    }
+    fn budget(&self) -> &crate::memory::Budget {
+        &self.memory
+    }
+    fn string_limit(&self) -> usize {
+        self.max_string_bytes
+    }
+    fn limit(&self) -> usize {
+        self.max_collection_items
     }
 }

@@ -1,4 +1,5 @@
 use super::{CancellationToken, Result, Runtime, RuntimeError, Value, ValueType, memory};
+use crate::runtime::linq::{StreamOp, StreamState};
 use std::borrow::Cow;
 use std::rc::Rc;
 use themoretheless_tokenizer_core::Span;
@@ -45,6 +46,7 @@ pub(crate) enum SequenceSource<'s> {
     Range { start: f64, end: f64, step: f64 },
     List(memory::Buffer<Value<'s>>),
     Host(HostSource),
+    Pull(super::linq::PullPlan, memory::Buffer<Value<'s>>),
 }
 
 /// How a sequence stage transforms a source item.
@@ -57,6 +59,16 @@ pub(crate) enum StageKind {
     /// Expands the item into the list returned by the callback, emitting its
     /// elements one at a time before the remaining source items.
     FlatMap,
+    Stream(StreamOp),
+}
+
+impl StageKind {
+    fn stream(self) -> Option<StreamOp> {
+        match self {
+            Self::Stream(op) => Some(op),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +131,8 @@ pub(crate) struct SequenceCursor<'s> {
     pub(crate) previous: Option<f64>,
     pub(crate) host: Option<Box<dyn HostSequenceIterator>>,
     pub(crate) finished: bool,
+    stream: StreamState,
+    pull: Option<Box<super::linq::PullCursor<'s, SequenceCursor<'s>>>>,
     /// Buffered flat_map expansions: value plus the stage index it resumes at.
     pub(crate) pending: std::collections::VecDeque<(Value<'s>, usize)>,
 }
@@ -154,6 +168,8 @@ impl<'s> Runtime<'_, 's> {
             _ => return self.error(span, "Expected a list or sequence"),
         };
         Ok(SequenceCursor {
+            pull: None,
+            stream: StreamState::new(sequence.stages.iter().map(|s| s.kind.stream())),
             sequence,
             index: 0,
             previous: None,
@@ -172,6 +188,15 @@ impl<'s> Runtime<'_, 's> {
             return Ok(None);
         }
         'candidate: loop {
+            if cursor
+                .stream
+                .finished(cursor.pending.front().map_or(0, |(_, resume)| *resume))
+            {
+                cursor.finished = true;
+                cursor.host = None;
+                cursor.pull = None;
+                return Ok(None);
+            }
             self.charge(1, span)?;
             let (mut item, mut stage_index) = if let Some((value, resume)) =
                 cursor.pending.pop_front()
@@ -179,6 +204,15 @@ impl<'s> Runtime<'_, 's> {
                 (value, resume)
             } else {
                 let item = match &cursor.sequence.source {
+                    SequenceSource::Pull(op, inputs) => {
+                        let pull = cursor.pull.get_or_insert_with(Default::default);
+                        let Some(item) = pull.next(self, op.op, inputs, span)? else {
+                            cursor.finished = true;
+                            cursor.pull = None;
+                            return Ok(None);
+                        };
+                        item
+                    }
                     SequenceSource::Host(source) => {
                         if cursor.host.is_none() {
                             cursor.host = Some(source.factory.open(self.cancellation).map_err(
@@ -250,6 +284,44 @@ impl<'s> Runtime<'_, 's> {
             };
             while stage_index < cursor.sequence.stages.len() {
                 let stage = &cursor.sequence.stages[stage_index];
+                if let StageKind::Stream(op) = stage.kind {
+                    let key;
+                    let value = if op == StreamOp::DistinctBy {
+                        let previous = self.module;
+                        self.module = stage.module;
+                        let res = self.call(
+                            stage.callback.clone(),
+                            Cow::Borrowed(std::slice::from_ref(&item)),
+                            stage.span,
+                        );
+                        self.module = previous;
+                        key = res?;
+                        &key
+                    } else {
+                        &item
+                    };
+                    if !cursor
+                        .stream
+                        .accepts(
+                            stage_index,
+                            op,
+                            value,
+                            self.max_collection_items,
+                            &self.memory,
+                        )
+                        .map_err(|message| RuntimeError {
+                            module: stage.module.map(str::to_owned),
+                            span: stage.span,
+                            stack: Vec::new(),
+                            location: None,
+                            message: message.into(),
+                        })?
+                    {
+                        continue 'candidate;
+                    }
+                    stage_index += 1;
+                    continue;
+                }
                 let previous_module = self.module;
                 self.module = stage.module;
                 let result = self.call(
@@ -258,6 +330,7 @@ impl<'s> Runtime<'_, 's> {
                     stage.span,
                 );
                 let result = match stage.kind {
+                    StageKind::Stream(_) => unreachable!(),
                     StageKind::Filter => result.and_then(|value| {
                         if matches!(value, Value::Bool(_)) {
                             Ok(value)
@@ -278,6 +351,7 @@ impl<'s> Runtime<'_, 's> {
                 let result = result?;
                 stage_index += 1;
                 match stage.kind {
+                    StageKind::Stream(_) => unreachable!(),
                     StageKind::Filter => {
                         if result == Value::Bool(false) {
                             continue 'candidate;

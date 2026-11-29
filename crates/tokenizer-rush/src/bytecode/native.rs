@@ -82,6 +82,12 @@ impl NativeClosure for BytecodeClosure {
 }
 
 impl NativeSequence for BytecodeSequence {
+    fn source_depth(&self) -> usize {
+        match &self.source {
+            BytecodeSequenceSource::Pull(plan, _) => plan.depth,
+            _ => 0,
+        }
+    }
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -109,6 +115,11 @@ impl NativeSequence for BytecodeSequence {
                 end: *end,
                 step: *step,
             },
+            BytecodeSequenceSource::Pull(op, items) => SequenceSource::Pull(
+                *op,
+                memory::Buffer::from_iter(memory, items.iter().cloned())
+                    .map_err(|e| error(e, "Runtime sequence source allocation failed"))?,
+            ),
             BytecodeSequenceSource::List(items) => SequenceSource::List(
                 memory::Buffer::from_iter(memory, items.iter().cloned())
                     .map_err(|e| error(e, "Runtime sequence source allocation failed"))?,
@@ -122,6 +133,7 @@ impl NativeSequence for BytecodeSequence {
                     crate::runtime::SequenceStage {
                         callback: stage.callback.clone(),
                         kind: match stage.kind {
+                            BytecodeStageKind::Stream(op) => StageKind::Stream(op),
                             BytecodeStageKind::Map => StageKind::Map,
                             BytecodeStageKind::Filter => StageKind::Filter,
                             BytecodeStageKind::FlatMap => StageKind::FlatMap,
@@ -160,6 +172,18 @@ impl BytecodeSequence {
                 end: *end,
                 step: *step,
             },
+            SequenceSource::Pull(op, items) => {
+                let values = items
+                    .iter()
+                    .map(|v| match v {
+                        Value::Sequence(seq) => Some(Value::BytecodeSequence(Rc::new(
+                            Self::from_runtime_sequence(seq)?,
+                        ))),
+                        value => value.to_static(),
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                BytecodeSequenceSource::Pull(*op, values.into())
+            }
             SequenceSource::List(buf) => {
                 let items: Option<Vec<Value<'static>>> =
                     buf.iter().map(|v| v.to_static()).collect();
@@ -172,6 +196,7 @@ impl BytecodeSequence {
             stages.push(BytecodeSequenceStage {
                 callback: stage.callback.to_static()?,
                 kind: match stage.kind {
+                    StageKind::Stream(op) => BytecodeStageKind::Stream(op),
                     StageKind::Map => BytecodeStageKind::Map,
                     StageKind::Filter => BytecodeStageKind::Filter,
                     StageKind::FlatMap => BytecodeStageKind::FlatMap,

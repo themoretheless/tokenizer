@@ -95,7 +95,7 @@ fn multiline_pipeline_preserves_function_dedent() {
 fn flat_map_flattens_one_level_in_source_order() {
     use themoretheless_tokenizer_rush::{Value, evaluate};
     assert_eq!(
-        evaluate("[1,2] | flat_map(x => [x, x * 10])", 200).unwrap(),
+        evaluate("[1,2] | flat_map(x => [x, x * 10]) | toList", 200).unwrap(),
         Value::List(vec![
             Value::Number(1.0),
             Value::Number(10.0),
@@ -104,15 +104,15 @@ fn flat_map_flattens_one_level_in_source_order() {
         ])
     );
     assert_eq!(
-        evaluate("[1,2] | flat_map(x => [])", 200).unwrap(),
+        evaluate("[1,2] | flat_map(x => []) | toList", 200).unwrap(),
         Value::List(vec![])
     );
     assert_eq!(
-        evaluate("[1] | flat_map(x => [[x]])", 200).unwrap(),
+        evaluate("[1] | flat_map(x => [[x]]) | toList", 200).unwrap(),
         Value::List(vec![Value::List(vec![Value::Number(1.0)])])
     );
     assert!(
-        evaluate("[1] | flat_map(x => x)", 200)
+        evaluate("[1] | flat_map(x => x) | toList", 200)
             .unwrap_err()
             .message
             .contains("must return a list")
@@ -122,14 +122,14 @@ fn flat_map_flattens_one_level_in_source_order() {
 #[test]
 fn flat_map_charges_for_expanding_existing_lists() {
     use themoretheless_tokenizer_rush::evaluate;
-    let source = "const xs = range(0, 50)\nxs | flat_map(x => xs)";
+    let source = "const xs = range(0, 50)\nxs | flat_map(x => xs) | toList";
     assert!(
         evaluate(source, 500)
             .unwrap_err()
             .message
             .contains("Execution limit")
     );
-    let themoretheless_tokenizer_rush::Value::List(values) = evaluate(source, 10000).unwrap()
+    let themoretheless_tokenizer_rush::Value::List(values) = evaluate(source, 30000).unwrap()
     else {
         panic!()
     };
@@ -231,4 +231,47 @@ fn guarded_match_uses_bindings_and_skips_unmatched_conditions() {
             .diagnostics
             .is_empty()
     );
+}
+
+#[test]
+fn first_and_count_query_lists_and_sequences() {
+    use themoretheless_tokenizer_rush::{Value, evaluate};
+    for (source, expected) in [
+        ("first([null])", Value::Variant("Some", vec![Value::Null])),
+        ("[] | first", Value::Variant("None", vec![])),
+        ("[1] | first(x => false)", Value::Variant("None", vec![])),
+        ("count([])", Value::Number(0.0)),
+        ("count([1, 2, 3])", Value::Number(3.0)),
+        ("count([1, 2, 3], x => x > 1)", Value::Number(2.0)),
+        (
+            "range_iter(0, 6) | filter(x => x % 2 == 0) | count",
+            Value::Number(3.0),
+        ),
+        (
+            "range_iter(0, 1000000000) | map(x => x * 2) | first(x => x > 5)",
+            Value::Variant("Some", vec![Value::Number(6.0)]),
+        ),
+    ] {
+        assert_eq!(evaluate(source, 500).unwrap(), expected, "{source}");
+        #[cfg(feature = "vm")]
+        assert_eq!(
+            themoretheless_tokenizer_rush::evaluate_bytecode(source, 500).unwrap(),
+            expected,
+            "{source}"
+        );
+    }
+    for source in [
+        "first(1)",
+        "count([] , 42)",
+        "first([], (x,y) => true)",
+        "count([1], x => x)",
+        "range_iter(0, 1000000000) | count",
+    ] {
+        assert!(evaluate(source, 500).is_err(), "{source}");
+        #[cfg(feature = "vm")]
+        assert!(
+            themoretheless_tokenizer_rush::evaluate_bytecode(source, 500).is_err(),
+            "{source}"
+        );
+    }
 }

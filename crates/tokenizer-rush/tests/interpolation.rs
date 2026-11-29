@@ -39,7 +39,7 @@ f"Literal {{open}} and {{close}} with {val}"
 fn test_nested_calls_and_pipelines() {
     let result = run(r#"
 let xs = [1, 2, 3, 4]
-f"Count is {len(xs)} and doubled is {xs | map(x => x * 2)}"
+f"Count is {len(xs)} and doubled is {xs | map(x => x * 2) | toList}"
 "#);
     assert_eq!(
         result,

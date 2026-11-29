@@ -142,7 +142,7 @@ fn test_closures_sharing_same_mutable_upvalue() {
 
 #[test]
 fn test_higher_order_builtins_with_closures() {
-    let code = "const nums = [1, 2, 3, 4, 5]\nconst doubled = nums | map(x => x * 2)\nconst evens = doubled | filter(x => x > 4)\nconst sum = evens | fold(0, (acc, x) => acc + x)\n[doubled, evens, sum]";
+    let code = "const nums = [1, 2, 3, 4, 5]\nconst doubled = nums | map(x => x * 2)\nconst evens = doubled | filter(x => x > 4)\nconst sum = evens | fold(0, (acc, x) => acc + x)\n[toList(doubled), toList(evens), sum]";
     let expected = evaluate(code, 3000).unwrap();
     let actual = evaluate_bytecode(code, 3000).unwrap();
     assert_eq!(actual, expected);
@@ -221,7 +221,8 @@ fn test_cross_engine_interop() {
         ValueType::Function(vec![ValueType::Number], Box::new(ValueType::Number)),
         move |_, _| Ok(bc_closure.clone()),
     );
-    let program = Program::compile("const f = get_multiplier(); [1, 2, 3] | map(f)").unwrap();
+    let program =
+        Program::compile("const f = get_multiplier(); [1, 2, 3] | map(f) | toList").unwrap();
     let token = CancellationToken::default();
     let instance = program
         .instantiate(ExecutionLimits::new(5000), &token, &[], &[], &[host], &[])

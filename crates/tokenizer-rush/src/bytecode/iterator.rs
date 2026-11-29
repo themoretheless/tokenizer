@@ -1,6 +1,6 @@
 //! Lazy sequence and iterator types for the Bytecode VM.
 use crate::bytecode::vm::Vm;
-use crate::ops::is_truthy;
+use crate::runtime::linq::{Engine, StreamOp, StreamState};
 use crate::{RuntimeError, Value};
 use std::rc::Rc;
 use themoretheless_tokenizer_core::Span;
@@ -15,6 +15,7 @@ pub struct BytecodeSequence {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BytecodeSequenceSource {
     List(Vec<Value<'static>>),
+    Pull(crate::runtime::linq::PullPlan, Rc<[Value<'static>]>),
     Range { start: f64, end: f64, step: f64 },
 }
 
@@ -35,11 +36,17 @@ pub enum BytecodeStageKind {
     /// Expands the item into the list returned by the callback, emitting its
     /// elements one at a time before the remaining source items.
     FlatMap,
+    Stream(StreamOp),
 }
 
 /// Active cursor iterating over a list, range, or sequence in bytecode VM.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BytecodeIterator {
+    Pull {
+        op: crate::runtime::linq::PullOp,
+        inputs: Rc<[Value<'static>]>,
+        state: Box<crate::runtime::linq::PullCursor<'static, BytecodeIterator>>,
+    },
     List {
         items: Vec<Value<'static>>,
         index: usize,
@@ -57,7 +64,17 @@ pub enum BytecodeIterator {
         /// Buffered flat_map expansions: value plus the stage index it resumes at.
         pending: std::collections::VecDeque<(Value<'static>, usize)>,
         finished: bool,
+        stream: StreamState,
     },
+}
+
+impl BytecodeStageKind {
+    fn stream(self) -> Option<StreamOp> {
+        match self {
+            Self::Stream(op) => Some(op),
+            _ => None,
+        }
+    }
 }
 
 impl BytecodeIterator {
@@ -97,6 +114,11 @@ impl BytecodeIterator {
             Value::BytecodeSequence(seq) => {
                 let seq = super::native::downcast_sequence(seq);
                 let source_iter = match &seq.source {
+                    BytecodeSequenceSource::Pull(op, inputs) => Self::Pull {
+                        op: op.op,
+                        inputs: inputs.clone(),
+                        state: Default::default(),
+                    },
                     BytecodeSequenceSource::List(items) => BytecodeIterator::List {
                         items: items.clone(),
                         index: 0,
@@ -114,6 +136,7 @@ impl BytecodeIterator {
                     stages: seq.stages.clone(),
                     pending: std::collections::VecDeque::new(),
                     finished: false,
+                    stream: StreamState::new(seq.stages.iter().map(|s| s.kind.stream())),
                 })
             }
             Value::Sequence(seq) => {
@@ -145,6 +168,7 @@ impl BytecodeIterator {
         span: Span,
     ) -> Result<Option<Value<'static>>, RuntimeError> {
         match self {
+            Self::Pull { op, inputs, state } => state.next(vm, *op, inputs, span),
             BytecodeIterator::List { items, index } => {
                 if *index < items.len() {
                     let item = items[*index].clone();
@@ -181,11 +205,16 @@ impl BytecodeIterator {
                 stages,
                 pending,
                 finished,
+                stream,
             } => {
                 if *finished {
                     return Ok(None);
                 }
                 'candidate: loop {
+                    if stream.finished(pending.front().map_or(0, |(_, resume)| *resume)) {
+                        *finished = true;
+                        return Ok(None);
+                    }
                     if vm.fuel == 0 {
                         return Err(vm.error(span, "Execution limit exceeded"));
                     }
@@ -204,6 +233,33 @@ impl BytecodeIterator {
 
                     while stage_index < stages.len() {
                         let stage = &stages[stage_index];
+                        if let BytecodeStageKind::Stream(op) = stage.kind {
+                            let key;
+                            let value = if op == StreamOp::DistinctBy {
+                                key = vm.invoke_callable(
+                                    &stage.callback,
+                                    std::slice::from_ref(&item),
+                                    stage.span,
+                                )?;
+                                &key
+                            } else {
+                                &item
+                            };
+                            if !stream
+                                .accepts(
+                                    stage_index,
+                                    op,
+                                    value,
+                                    vm.max_collection_items,
+                                    vm.budget(),
+                                )
+                                .map_err(|m| vm.error(stage.span, m))?
+                            {
+                                continue 'candidate;
+                            }
+                            stage_index += 1;
+                            continue;
+                        }
                         let res = vm.invoke_callable(
                             &stage.callback,
                             std::slice::from_ref(&item),
@@ -211,8 +267,15 @@ impl BytecodeIterator {
                         )?;
                         stage_index += 1;
                         match stage.kind {
+                            BytecodeStageKind::Stream(_) => unreachable!(),
                             BytecodeStageKind::Filter => {
-                                if !is_truthy(&res) {
+                                let Value::Bool(keep) = res else {
+                                    return Err(vm.error(
+                                        stage.span,
+                                        "Filter callback must return a boolean",
+                                    ));
+                                };
+                                if !keep {
                                     continue 'candidate;
                                 }
                             }
