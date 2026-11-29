@@ -1,5 +1,5 @@
 use super::pattern::extract_pattern_name;
-use super::{Compiler, LoopContext, type_annotation_has_int};
+use super::{Compiler, LoopContext, VariableResolution, type_annotation_has_int};
 use crate::bytecode::opcode::{BytecodeFunction, Chunk, Opcode, StructDescriptor};
 use crate::{ExprKind, RuntimeError, Stmt, StmtKind, StructField, Value, ValueType};
 use std::rc::Rc;
@@ -70,6 +70,7 @@ impl<'s> Compiler<'s> {
                 let (_, fn_idx) = hoisted_fns[fn_cursor];
                 fn_cursor += 1;
                 self.push_state(Some(name.text.to_string()), parameters.len());
+                self.current().self_fn_name = Some(name.text);
                 self.current().coerce_return_int =
                     result.as_ref().is_some_and(type_annotation_has_int);
                 for (p_idx, p) in parameters.iter().enumerate() {
@@ -79,11 +80,7 @@ impl<'s> Compiler<'s> {
                     if p.ty.as_ref().is_some_and(type_annotation_has_int) {
                         self.current()
                             .chunk
-                            .emit(Opcode::GetLocal(p_idx as u32), p.pattern.span);
-                        self.current().chunk.emit(Opcode::CoerceInt, p.pattern.span);
-                        self.current()
-                            .chunk
-                            .emit(Opcode::StoreLocal(p_idx as u32), p.pattern.span);
+                            .emit(Opcode::CoerceIntLocal(p_idx as u32), p.pattern.span);
                     }
                 }
                 self.compile_block(&body.stmts, false)?;
@@ -234,6 +231,61 @@ impl<'s> Compiler<'s> {
                 iterable,
                 body,
             } => {
+                if let ExprKind::Call { callee, arguments } = &iterable.kind
+                    && (arguments.len() == 2 || arguments.len() == 3)
+                    && let ExprKind::Name(callee_name) = &callee.kind
+                    && matches!(
+                        self.resolve_variable(callee_name.text),
+                        VariableResolution::Builtin(crate::Builtin::RangeIter)
+                    )
+                {
+                    for arg in arguments {
+                        self.compile_expr(arg)?;
+                    }
+                    let state_slot = self.current().declare_temp_local();
+                    let _ = self.current().declare_temp_local();
+                    let _ = self.current().declare_temp_local();
+                    let _ = self.current().declare_temp_local();
+                    self.current().chunk.emit(
+                        Opcode::ForRangeInit {
+                            state_slot,
+                            explicit_step: arguments.len() == 3,
+                        },
+                        iterable.span,
+                    );
+                    let start_ip = self.current().chunk.code.len();
+                    let scope_depth = self.current_ref().scope_depth;
+                    let region_depth = self.current_ref().region_scopes.len();
+                    self.current().loops.push(LoopContext {
+                        start_ip,
+                        break_jumps: Vec::new(),
+                        scope_depth,
+                        region_depth,
+                    });
+                    self.current().push_scope();
+                    let binding_slot = self.current().declare_local(binding.text);
+                    let exit_jump = self.current().chunk.emit(
+                        Opcode::ForRangeStep {
+                            state_slot,
+                            binding_slot,
+                            exit_jump: 0,
+                        },
+                        stmt.span,
+                    );
+                    self.compile_block(&body.stmts, false)?;
+                    self.current().pop_scope(body.span);
+                    self.current().chunk.emit(Opcode::Jump(start_ip), stmt.span);
+                    let loop_ctx = self.current().loops.pop().unwrap();
+                    let exit_target = self.current().chunk.code.len();
+                    self.current().chunk.patch_jump(exit_jump, exit_target);
+                    for brk in loop_ctx.break_jumps {
+                        self.current().chunk.patch_jump(brk, exit_target);
+                    }
+                    if keep_result {
+                        self.current().chunk.emit(Opcode::Null, stmt.span);
+                    }
+                    return Ok(());
+                }
                 self.compile_expr(iterable)?;
                 let iter_slot = self.current().declare_temp_local();
                 self.current()
@@ -308,12 +360,18 @@ impl<'s> Compiler<'s> {
                 let region_count = self.current_ref().region_scopes.len();
                 if let Some(val) = value {
                     self.compile_expr(val)?;
-                    if region_count == 0
-                        && matches!(val.kind, ExprKind::Call { .. })
-                        && let Some(Opcode::Call(argc)) = self.current().chunk.code.last().copied()
-                    {
-                        *self.current().chunk.code.last_mut().expect("present") =
-                            Opcode::TailCall(argc);
+                    if region_count == 0 && matches!(val.kind, ExprKind::Call { .. }) {
+                        match self.current().chunk.code.last().copied() {
+                            Some(Opcode::Call(argc)) => {
+                                *self.current().chunk.code.last_mut().expect("present") =
+                                    Opcode::TailCall(argc);
+                            }
+                            Some(Opcode::CallSelf(argc)) => {
+                                *self.current().chunk.code.last_mut().expect("present") =
+                                    Opcode::TailCallSelf(argc);
+                            }
+                            _ => {}
+                        }
                     }
                     if self.current().coerce_return_int {
                         self.current().chunk.emit(Opcode::CoerceInt, stmt.span);
@@ -464,14 +522,17 @@ impl<'s> Compiler<'s> {
         }
         resolved_fields.sort_by(|(a, _), (b, _)| a.cmp(b));
         let sorted_keys: Vec<String> = resolved_fields.iter().map(|(k, _)| k.clone()).collect();
-        let desc_idx = self
-            .current()
-            .chunk
-            .add_struct_descriptor(StructDescriptor {
-                type_name: type_name.to_owned(),
-                shape: Rc::from(sorted_keys),
-                fields: resolved_fields,
-            });
+        let desc = StructDescriptor {
+            type_name: type_name.to_owned(),
+            shape: Rc::from(sorted_keys),
+            fields: resolved_fields,
+        };
+        if let Some(ctor_slot) = self.current_ref().resolve_local(type_name) {
+            self.current()
+                .struct_ctors
+                .push((type_name, ctor_slot, desc.clone()));
+        }
+        let desc_idx = self.current().chunk.add_struct_descriptor(desc);
 
         let has_validator = fields.iter().any(|f| f.constraint.is_some());
         if has_validator {

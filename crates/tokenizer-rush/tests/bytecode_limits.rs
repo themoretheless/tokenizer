@@ -1,3 +1,5 @@
+#![cfg(feature = "vm")]
+
 use themoretheless_tokenizer_rush::{BytecodeProgram, ExecutionLimits, Value, evaluate_bytecode};
 
 fn list_len(value: Value<'static>) -> usize {

@@ -1,5 +1,6 @@
 use std::process::Command;
 
+#[cfg(feature = "vm")]
 #[test]
 fn default_file_runner_executes_scalar_bytecode() {
     use themoretheless_tokenizer_rush::{CancellationToken, ExecutionLimits, Program, Value};
@@ -51,6 +52,7 @@ sum";
     );
 }
 
+#[cfg(feature = "vm")]
 #[test]
 fn automatic_bytecode_leaves_interpreter_specific_semantics_to_the_interpreter() {
     use themoretheless_tokenizer_rush::Program;
@@ -72,6 +74,7 @@ fn automatic_bytecode_leaves_interpreter_specific_semantics_to_the_interpreter()
     }
 }
 
+#[cfg(feature = "vm")]
 #[test]
 fn default_file_runner_calls_scalar_functions_inside_loops() {
     use themoretheless_tokenizer_rush::{CancellationToken, Program, Value};
@@ -117,6 +120,7 @@ sum";
     std::fs::remove_file(&path).unwrap();
 }
 
+#[cfg(feature = "vm")]
 #[test]
 fn automatic_bytecode_uses_inferred_scalar_function_contracts() {
     use themoretheless_tokenizer_rush::{Program, Value};
@@ -701,4 +705,111 @@ fn cli_repl_flag_and_help() {
     assert!(help_output.status.success());
     let help_stdout = String::from_utf8_lossy(&help_output.stdout);
     assert!(help_stdout.contains("--repl"), "{help_stdout}");
+    assert!(help_stdout.contains("--no-vm"), "{help_stdout}");
+}
+
+#[test]
+fn cli_no_vm_flag_forces_ast_interpreter_before_and_after_script() {
+    let source = "mut sum = 0\nfor i in range_iter(0, 100) { sum += i }\nsum";
+    let path = std::env::temp_dir().join(format!("rush-cli-no-vm-{}.r", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+
+    let default_out = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    let before_out = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .args(["--no-vm"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let after_out = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .arg(&path)
+        .arg("--no-vm")
+        .output()
+        .unwrap();
+    let quiet_out = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .args(["--quiet", "--no-vm"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let dup_out = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .arg("--no-vm")
+        .arg(&path)
+        .arg("--no-vm")
+        .output()
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    for out in [&default_out, &before_out, &after_out, &quiet_out] {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(default_out.stdout, before_out.stdout);
+    assert_eq!(default_out.stdout, after_out.stdout);
+    assert!(quiet_out.stdout.is_empty());
+
+    assert!(!dup_out.status.success());
+    let dup_err = String::from_utf8_lossy(&dup_out.stderr);
+    assert!(dup_err.contains("Duplicate option: --no-vm"), "{dup_err}");
+}
+
+#[test]
+fn execution_limits_without_vm_toggles_run_auto_and_rejects_direct_vm() {
+    use themoretheless_tokenizer_rush::{CancellationToken, ExecutionLimits, Program, Value};
+
+    let default_limits = ExecutionLimits::new(100_000);
+    assert!(default_limits.use_vm);
+    let no_vm_limits = default_limits.without_vm();
+    assert!(!no_vm_limits.use_vm);
+    assert!(no_vm_limits.with_vm(true).use_vm);
+
+    let source = "mut sum = 0\nfor i in range_iter(0, 100) { sum += i }\nsum";
+    let prog = Program::compile(source).unwrap();
+    let token = CancellationToken::default();
+    assert_eq!(
+        prog.run_auto(default_limits, &token).unwrap(),
+        Value::Number(4950.0)
+    );
+    assert_eq!(
+        prog.run_auto(no_vm_limits, &token).unwrap(),
+        Value::Number(4950.0)
+    );
+
+    #[cfg(feature = "vm")]
+    {
+        use themoretheless_tokenizer_rush::evaluate_bytecode;
+
+        let bc = prog.scalar_bytecode().unwrap();
+        let err = bc
+            .execute_with_limits(no_vm_limits, Some(&token))
+            .unwrap_err();
+        assert!(
+            err.message.contains("Bytecode VM execution is disabled"),
+            "{}",
+            err.message
+        );
+
+        let host_prog = Program::compile("fn apply(f) { return f(3) }").unwrap();
+        let mut instance = host_prog
+            .instantiate(default_limits, &token, &[], &[], &[], &[])
+            .unwrap();
+        let Value::BytecodeFunction(closure) = evaluate_bytecode("x => x + 1", 1000).unwrap()
+        else {
+            panic!("expected bytecode closure");
+        };
+        let call_err = instance
+            .call("apply", &[Value::BytecodeFunction(closure)], no_vm_limits)
+            .unwrap_err();
+        assert!(
+            call_err
+                .message
+                .contains("Bytecode VM execution is disabled"),
+            "{}",
+            call_err.message
+        );
+    }
 }

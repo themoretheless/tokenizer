@@ -1,6 +1,7 @@
+#[cfg(feature = "vm")]
+use themoretheless_tokenizer_rush::evaluate_bytecode;
 use themoretheless_tokenizer_rush::{
-    Program, Value, analyze_calls, evaluate, evaluate_bytecode, format_source,
-    rename_project_symbol,
+    Program, Value, analyze_calls, evaluate, format_source, rename_project_symbol,
 };
 
 fn assert_both(source: &str, expected: Value<'static>) {
@@ -12,10 +13,13 @@ fn assert_both(source: &str, expected: Value<'static>) {
     );
     let ast_val =
         evaluate(source, 10_000).unwrap_or_else(|e| panic!("AST failed on:\n{source}\n{e:?}"));
-    let bc_val = evaluate_bytecode(source, 10_000)
-        .unwrap_or_else(|e| panic!("Bytecode failed on:\n{source}\n{e:?}"));
     assert_eq!(ast_val, expected, "AST mismatch for:\n{source}");
-    assert_eq!(bc_val, expected, "Bytecode mismatch for:\n{source}");
+    #[cfg(feature = "vm")]
+    {
+        let bc_val = evaluate_bytecode(source, 10_000)
+            .unwrap_or_else(|e| panic!("Bytecode failed on:\n{source}\n{e:?}"));
+        assert_eq!(bc_val, expected, "Bytecode mismatch for:\n{source}");
+    }
 }
 
 fn assert_diagnostic(source: &str, code: &str) {
@@ -112,11 +116,13 @@ fn spread_diagnostics_catch_unknown_struct_fields_bad_types_and_non_record_sprea
     // Runtime rejection when untyped
     let dyn_bad = "fn f(x) { return { ..x, a: 1 } }\nf(42)";
     assert!(evaluate(dyn_bad, 1_000).is_err());
+    #[cfg(feature = "vm")]
     assert!(evaluate_bytecode(dyn_bad, 1_000).is_err());
 
     let dyn_struct_unknown =
         "struct Point { x: f64 }\nfn f(p) { return { ..p, y: 2 } }\nf(Point({ x: 1 }))";
     assert!(evaluate(dyn_struct_unknown, 1_000).is_err());
+    #[cfg(feature = "vm")]
     assert!(evaluate_bytecode(dyn_struct_unknown, 1_000).is_err());
 }
 

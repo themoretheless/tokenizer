@@ -649,8 +649,10 @@ fn compound_assignment_keeps_expanded_expression_step_and_depth_limits() {
 
 #[test]
 fn mutual_recursion_and_forward_declarations_work_across_evaluators() {
+    #[cfg(feature = "vm")]
+    use themoretheless_tokenizer_rush::evaluate_bytecode;
     use themoretheless_tokenizer_rush::{
-        CancellationToken, CoroutineState, ExecutionLimits, Program, evaluate_bytecode,
+        CancellationToken, CoroutineState, ExecutionLimits, Program,
     };
 
     let mutual_src = "\
@@ -673,6 +675,7 @@ res";
     let prog = Program::compile_strict(mutual_src).unwrap();
     let token = CancellationToken::default();
     assert_eq!(prog.run(10_000, &token, &[]).unwrap(), expected);
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(mutual_src, 10_000).unwrap(), expected);
 
     let forward_types_and_fns = "\
@@ -695,6 +698,7 @@ struct Inner { x: number }
 result";
     let prog2 = Program::compile_strict(forward_types_and_fns).unwrap();
     assert_eq!(prog2.run(10_000, &token, &[]).unwrap(), Value::Number(42.0));
+    #[cfg(feature = "vm")]
     assert_eq!(
         evaluate_bytecode(forward_types_and_fns, 10_000).unwrap(),
         Value::Number(42.0)
@@ -739,9 +743,9 @@ fn step_b(x: number) -> number {
 
 #[test]
 fn dedicated_int_type_exact_64bit_bitwise_and_indexing() {
-    use themoretheless_tokenizer_rush::{
-        CancellationToken, Program, evaluate, evaluate_bytecode, format_source,
-    };
+    #[cfg(feature = "vm")]
+    use themoretheless_tokenizer_rush::evaluate_bytecode;
+    use themoretheless_tokenizer_rush::{CancellationToken, Program, evaluate, format_source};
 
     let token = CancellationToken::default();
 
@@ -765,6 +769,7 @@ let bases = 0xFF_00 + 0b1010_0101 + 0o77 + 1_000i
     ]);
     let prog = Program::compile_strict(exact_src).unwrap();
     assert_eq!(prog.run(10_000, &token, &[]).unwrap(), expected_exact);
+    #[cfg(feature = "vm")]
     assert_eq!(
         evaluate_bytecode(exact_src, 10_000).unwrap(),
         expected_exact
@@ -823,6 +828,7 @@ bw";
     ]);
     let prog_bw = Program::compile_strict(bitwise_src).unwrap();
     assert_eq!(prog_bw.run(10_000, &token, &[]).unwrap(), expected_bw);
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(bitwise_src, 10_000).unwrap(), expected_bw);
 
     // 3. Type annotations, conversions, structs, and indexing with int
@@ -855,6 +861,7 @@ let v = vec3(4, 5, 6)
     ]);
     let prog_typed = Program::compile_strict(typed_src).unwrap();
     assert_eq!(prog_typed.run(10_000, &token, &[]).unwrap(), expected_typed);
+    #[cfg(feature = "vm")]
     assert_eq!(
         evaluate_bytecode(typed_src, 10_000).unwrap(),
         expected_typed
@@ -875,6 +882,7 @@ let v = vec3(4, 5, 6)
             evaluate(bad, 1_000).is_err(),
             "expected AST error for {bad}"
         );
+        #[cfg(feature = "vm")]
         assert!(
             evaluate_bytecode(bad, 1_000).is_err(),
             "expected VM error for {bad}"
@@ -891,7 +899,9 @@ let v = vec3(4, 5, 6)
 
 #[test]
 fn inline_vector_fast_paths_and_constant_folding() {
-    use themoretheless_tokenizer_rush::{InlineVec, evaluate_bytecode};
+    use themoretheless_tokenizer_rush::InlineVec;
+    #[cfg(feature = "vm")]
+    use themoretheless_tokenizer_rush::evaluate_bytecode;
 
     let src = "\
 mut v2 = vec2(1, 2) + vec2(3, 4) * 2
@@ -912,6 +922,7 @@ let n = normalize(vec2(3, 4))
         Value::vec2(0.6, 0.8),
     ]);
     assert_eq!(evaluate(src, 10_000).unwrap(), expected);
+    #[cfg(feature = "vm")]
     assert_eq!(evaluate_bytecode(src, 10_000).unwrap(), expected);
 
     let inline = InlineVec::vec3(1.0, 2.0, 3.0);
@@ -924,7 +935,9 @@ let n = normalize(vec2(3, 4))
 #[test]
 fn slotted_record_map_and_shared_shapes() {
     use std::rc::Rc;
-    use themoretheless_tokenizer_rush::{RecordMap, evaluate_bytecode};
+    use themoretheless_tokenizer_rush::RecordMap;
+    #[cfg(feature = "vm")]
+    use themoretheless_tokenizer_rush::evaluate_bytecode;
 
     let src = "\
 struct Point { y: number, x: number }
@@ -939,9 +952,15 @@ let r_dyn = { b: (seq += 1), a: (seq += 10) }
 (p1, p2, eq_before, r_const, r_dyn)";
 
     let ast_val = evaluate(src, 10_000).unwrap();
+    #[cfg(feature = "vm")]
     let vm_val = evaluate_bytecode(src, 10_000).unwrap();
 
-    for (eval_idx, val) in [&ast_val, &vm_val].into_iter().enumerate() {
+    #[cfg(feature = "vm")]
+    let results = [(true, &ast_val), (false, &vm_val)];
+    #[cfg(not(feature = "vm"))]
+    let results = [(true, &ast_val)];
+
+    for (check_shared_shape, val) in results {
         let Value::Tuple(items) = val else {
             panic!("expected tuple");
         };
@@ -953,7 +972,7 @@ let r_dyn = { b: (seq += 1), a: (seq += 10) }
         else {
             panic!("expected struct payload records");
         };
-        if eval_idx == 0 {
+        if check_shared_shape {
             // In AST, struct constructor assigns the shared struct RecordShape to every instance
             assert!(Rc::ptr_eq(r1.shape(), r2.shape()));
         }
@@ -985,6 +1004,7 @@ let r_dyn = { b: (seq += 1), a: (seq += 10) }
     }
 }
 
+#[cfg(feature = "vm")]
 #[test]
 fn zero_clone_local_access_and_int_superinstructions() {
     use themoretheless_tokenizer_rush::bytecode::{BytecodeProgram, Opcode};
@@ -1012,6 +1032,26 @@ while i < 32i64 {
     // Verify zero-clone local member/index and int superinstructions are emitted in top-level chunk
     assert!(
         prog.chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::JumpIfFalseLocalLessIntImm { imm: 32, .. }))
+    );
+    assert!(
+        prog.chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::ConstructStruct { .. }))
+    );
+    assert!(
+        prog.chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::CallLocal { argc: 1, .. }))
+    );
+    let expr_prog = BytecodeProgram::compile("let x = 0i64\nx < 32i64").unwrap();
+    assert!(
+        expr_prog
+            .chunk
             .code
             .iter()
             .any(|op| matches!(op, Opcode::LocalLessIntImm(_, 32)))
@@ -1077,6 +1117,7 @@ while i < 32i64 {
     assert_eq!(ast_val, vm_val);
 }
 
+#[cfg(feature = "vm")]
 #[test]
 fn inline_cache_member_access_and_tail_call_optimization() {
     use themoretheless_tokenizer_rush::bytecode::{BytecodeProgram, Opcode};
@@ -1121,4 +1162,139 @@ obj.target + rec_sum";
     };
     let vm_val = prog.execute_with_limits(limits, None).unwrap();
     assert_eq!(vm_val, Value::Int(50 * 6 + 10100 + 100));
+}
+
+#[cfg(feature = "vm")]
+#[test]
+fn fused_branches_direct_calls_vec_structs_and_inline_range() {
+    use themoretheless_tokenizer_rush::bytecode::{BytecodeProgram, Opcode};
+    use themoretheless_tokenizer_rush::{ExecutionLimits, Value, evaluate_bytecode};
+
+    let src = "\
+struct VecState { pos: vec3, vel: vec3 }
+fn fib(n: int) -> int {
+    if n < 2i64 { return n }
+    return fib(n - 1i64) + fib(n - 2i64)
+}
+fn sum_tail(n: int, acc: int) -> int {
+    if n <= 0i64 { return acc }
+    return sum_tail(n - 1i64, acc + n)
+}
+fn short_circuit_check(cond: bool, x: int) -> int {
+    if cond && x < 10i64 { return 1i64 }
+    return 0i64
+}
+mut acc = 0.0
+for i in range_iter(0, 6) {
+    let v = vec3(i, i + 1.0, i + 2.0)
+    let st = VecState({ pos: v, vel: vec3(1.0, 0.5, 0.25) })
+    acc += dot(st.pos, st.vel)
+}
+(
+    fib(10i64),
+    sum_tail(15i64, 0i64),
+    short_circuit_check(false, 20i64),
+    short_circuit_check(true, 5i64),
+    short_circuit_check(true, 15i64),
+    acc
+)";
+
+    let prog = BytecodeProgram::compile(src).unwrap();
+    assert!(
+        prog.chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::ForRangeInit { .. }))
+    );
+    assert!(
+        prog.chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::ForRangeStep { .. }))
+    );
+    assert!(
+        prog.chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::MakeVec3))
+    );
+    assert!(
+        prog.chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::DotVec))
+    );
+    assert!(
+        prog.chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::ConstructStruct { .. }))
+    );
+
+    let fib_fn = prog
+        .chunk
+        .functions
+        .iter()
+        .find(|f| f.name.as_deref() == Some("fib"))
+        .expect("fib function");
+    assert!(
+        fib_fn
+            .chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::CoerceIntLocal(0)))
+    );
+    assert!(
+        fib_fn
+            .chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::CallSelf(1)))
+    );
+
+    let tail_fn = prog
+        .chunk
+        .functions
+        .iter()
+        .find(|f| f.name.as_deref() == Some("sum_tail"))
+        .expect("sum_tail function");
+    assert!(
+        tail_fn
+            .chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::TailCallSelf(2)))
+    );
+
+    assert_eq!(
+        evaluate(src, 100_000).unwrap(),
+        evaluate_bytecode(src, 100_000).unwrap()
+    );
+
+    let deep_tail_src = "\
+fn sum_tail(n: int, acc: int) -> int {
+    if n <= 0i64 { return acc }
+    return sum_tail(n - 1i64, acc + n)
+}
+sum_tail(150i64, 0i64)";
+    let deep_prog = BytecodeProgram::compile(deep_tail_src).unwrap();
+    let limits = ExecutionLimits {
+        max_depth: 16,
+        ..ExecutionLimits::new(100_000)
+    };
+    assert_eq!(
+        deep_prog.execute_with_limits(limits, None).unwrap(),
+        Value::Int(11325)
+    );
+
+    let stagnant_src = "\
+mut s = 0.0
+for x in range_iter(1e300, 1e308, 1e-300) {
+    s += x
+}
+s";
+    let ast_err = evaluate(stagnant_src, 100_000).unwrap_err();
+    let vm_err = evaluate_bytecode(stagnant_src, 100_000).unwrap_err();
+    assert!(ast_err.message.contains("Range cannot advance finitely"));
+    assert!(vm_err.message.contains("Range cannot advance finitely"));
 }

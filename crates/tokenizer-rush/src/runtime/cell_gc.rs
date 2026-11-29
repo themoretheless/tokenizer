@@ -313,7 +313,7 @@ impl Runtime<'_, '_> {
         }
     }
 
-    pub(super) fn collect_cell_cycles(&mut self, span: Span) -> Result<()> {
+    pub(crate) fn collect_cell_cycles(&mut self, span: Span) -> Result<()> {
         let (unreachable, remaining) = {
             let mut graph = Graph {
                 runtime: self,

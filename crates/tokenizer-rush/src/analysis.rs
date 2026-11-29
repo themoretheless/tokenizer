@@ -16,7 +16,7 @@ use self::inference::BlockExits;
 use self::shape::Shape;
 
 /// True when `statements` cannot fall through to a following statement.
-#[cfg(feature = "runtime")]
+#[cfg(feature = "vm")]
 pub(crate) fn block_diverges(statements: &[crate::Stmt<'_>]) -> bool {
     !BlockExits::inspect(statements).next
 }

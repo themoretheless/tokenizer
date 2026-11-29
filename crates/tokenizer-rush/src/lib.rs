@@ -45,6 +45,10 @@ mod quaternion;
 #[cfg(feature = "runtime")]
 pub use quaternion::Quaternion;
 #[cfg(feature = "runtime")]
+pub(crate) mod memory;
+#[cfg(feature = "runtime")]
+pub(crate) mod ops;
+#[cfg(feature = "runtime")]
 mod runtime;
 #[cfg(feature = "runtime")]
 pub use runtime::{
@@ -57,15 +61,20 @@ pub use runtime::{
 };
 #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 pub mod repl;
+#[cfg(feature = "runtime")]
+#[doc(hidden)]
+pub use memory::Budget;
 #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 pub use repl::{ReplCommand, ReplOutcome, ReplSession, is_input_complete, pretty_print_value};
-#[cfg(feature = "runtime")]
+#[cfg(feature = "vm")]
 pub mod bytecode;
-#[cfg(feature = "runtime")]
+#[cfg(feature = "vm")]
 pub use bytecode::{
     BytecodeClosure, BytecodeFunction, BytecodeIterator, BytecodeProgram, BytecodeSequence,
     evaluate_bytecode,
 };
+#[cfg(feature = "vm")]
+pub use runtime::{NativeClosure, NativeIterator, NativeSequence};
 
 use themoretheless_tokenizer_core::{
     Capabilities, Diagnostic, HostAnalysisOptions, HostDiagnostic, HostError, HostLanguage,

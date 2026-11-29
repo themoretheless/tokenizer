@@ -401,10 +401,19 @@ impl<'s> Compiler<'s> {
                 }
                 self.compile_expr(body)?;
                 if matches!(body.kind, ExprKind::Call { .. })
-                    && let Some(Opcode::Call(argc)) = self.current().chunk.code.last().copied()
+                    && let Some(last) = self.current().chunk.code.last().copied()
                 {
-                    *self.current().chunk.code.last_mut().expect("present") =
-                        Opcode::TailCall(argc);
+                    match last {
+                        Opcode::Call(argc) => {
+                            *self.current().chunk.code.last_mut().expect("present") =
+                                Opcode::TailCall(argc);
+                        }
+                        Opcode::CallSelf(argc) => {
+                            *self.current().chunk.code.last_mut().expect("present") =
+                                Opcode::TailCallSelf(argc);
+                        }
+                        _ => {}
+                    }
                 }
                 self.current().chunk.emit(Opcode::Return, span);
                 let compiled = self.pop_state();
@@ -473,7 +482,24 @@ impl<'s> Compiler<'s> {
                                 self.emit_constant_value(Value::Vector(comps), span);
                                 return Ok(());
                             }
+                            for arg in arguments {
+                                self.compile_expr(arg)?;
+                            }
+                            let op = match expected_dim {
+                                2 => Opcode::MakeVec2,
+                                3 => Opcode::MakeVec3,
+                                _ => Opcode::MakeVec4,
+                            };
+                            self.current().chunk.emit(op, span);
+                            return Ok(());
                         }
+                    }
+                    if builtin == Builtin::Dot && arguments.len() == 2 {
+                        for arg in arguments {
+                            self.compile_expr(arg)?;
+                        }
+                        self.current().chunk.emit(Opcode::DotVec, span);
+                        return Ok(());
                     }
                     for arg in arguments {
                         self.compile_expr(arg)?;
@@ -482,6 +508,101 @@ impl<'s> Compiler<'s> {
                         .chunk
                         .emit(Opcode::CallBuiltin(builtin, arguments.len()), span);
                     return Ok(());
+                }
+                if let ExprKind::Name(name) = &callee.kind {
+                    if self.current_ref().self_fn_name == Some(name.text)
+                        && self.current_ref().resolve_local(name.text).is_none()
+                        && arguments.len() <= u16::MAX as usize
+                    {
+                        for arg in arguments {
+                            self.compile_expr(arg)?;
+                        }
+                        self.current()
+                            .chunk
+                            .emit(Opcode::CallSelf(arguments.len() as u16), span);
+                        return Ok(());
+                    }
+                    if arguments.len() == 1
+                        && let ExprKind::Map(entries) = &arguments[0].kind
+                        && let Some((desc_idx, ctor_shape)) =
+                            self.resolve_immutable_struct_ctor(name.text)
+                        && entries.len() == ctor_shape.len()
+                    {
+                        let mut static_keys = Vec::with_capacity(entries.len());
+                        let mut all_static_unique = true;
+                        for (key, _) in entries {
+                            let k_opt = match &key.kind {
+                                ExprKind::Name(n) => Some(n.text.to_string()),
+                                _ => match try_eval_const(key) {
+                                    Some(Value::String(s)) => Some(s),
+                                    _ => None,
+                                },
+                            };
+                            if let Some(k) = k_opt {
+                                if static_keys.contains(&k) {
+                                    all_static_unique = false;
+                                    break;
+                                }
+                                static_keys.push(k);
+                            } else {
+                                all_static_unique = false;
+                                break;
+                            }
+                        }
+                        if all_static_unique && static_keys.len() == ctor_shape.len() {
+                            let is_sorted = static_keys.windows(2).all(|w| w[0] < w[1]);
+                            let desc = if is_sorted {
+                                RecordShapeDescriptor {
+                                    shape: Rc::from(static_keys),
+                                    source_to_slot: None,
+                                }
+                            } else {
+                                let mut indexed: Vec<(usize, String)> =
+                                    static_keys.into_iter().enumerate().collect();
+                                indexed.sort_by(|(_, a), (_, b)| a.cmp(b));
+                                let mut sorted_keys = Vec::with_capacity(indexed.len());
+                                let mut source_to_slot = vec![0usize; indexed.len()];
+                                for (slot_idx, (src_idx, key)) in indexed.into_iter().enumerate() {
+                                    sorted_keys.push(key);
+                                    source_to_slot[src_idx] = slot_idx;
+                                }
+                                RecordShapeDescriptor {
+                                    shape: Rc::from(sorted_keys),
+                                    source_to_slot: Some(source_to_slot.into_boxed_slice()),
+                                }
+                            };
+                            if desc.shape.as_ref() == &*ctor_shape {
+                                for (_, val) in entries {
+                                    self.compile_expr(val)?;
+                                }
+                                let shape_idx = self.current().chunk.add_record_shape(desc);
+                                self.current().chunk.emit(
+                                    Opcode::ConstructStruct {
+                                        desc_idx,
+                                        shape_idx,
+                                    },
+                                    span,
+                                );
+                                return Ok(());
+                            }
+                        }
+                    }
+                    if let Some(local) = self.current_ref().resolve_local_entry(name.text)
+                        && !local.mutable
+                        && arguments.len() <= u16::MAX as usize
+                    {
+                        for arg in arguments {
+                            self.compile_expr(arg)?;
+                        }
+                        self.current().chunk.emit(
+                            Opcode::CallLocal {
+                                slot: local.slot,
+                                argc: arguments.len() as u16,
+                            },
+                            span,
+                        );
+                        return Ok(());
+                    }
                 }
                 self.compile_expr(callee)?;
                 for arg in arguments {

@@ -21,13 +21,14 @@ path = "src/bin/rush.rs"
 required-features = ["runtime"]
 
 [features]
-default = ["runtime"]
+default = ["runtime", "vm"]
 runtime = [
     "dep:self_cell",
     "dep:serde",
     "dep:themoretheless-tokenizer-json",
     "dep:libc",
 ]
+vm = ["runtime"]
 
 [dependencies]
 self_cell = { version = "1", optional = true }
@@ -102,9 +103,14 @@ required-features = ["runtime"]
 [[bench]]
 name = "bytecode_vm"
 harness = false
-required-features = ["runtime"]
+required-features = ["vm"]
 
 [[bench]]
 name = "inventory"
 harness = false
 required-features = ["runtime"]
+
+[[bench]]
+name = "rush_vs_rust"
+harness = false
+required-features = ["vm"]

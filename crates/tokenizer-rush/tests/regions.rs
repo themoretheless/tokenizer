@@ -1196,6 +1196,7 @@ fn move_analysis_is_flow_sensitive() {
     }
 }
 
+#[cfg(feature = "vm")]
 mod bytecode_regions {
     use themoretheless_tokenizer_rush::{BytecodeProgram, Value, evaluate_bytecode};
 

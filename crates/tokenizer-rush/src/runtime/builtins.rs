@@ -1,9 +1,14 @@
 //! Shared builtin catalog, O(1) name lookup, and pure builtin evaluation for AST and Bytecode VM.
-use crate::runtime::ops::{check_vector_finite, format_value_for_display, is_truthy};
+use crate::runtime::ops::check_vector_finite;
+#[cfg(feature = "vm")]
+use crate::runtime::ops::{format_value_for_display, is_truthy};
 use crate::{RecordMap, Value};
+#[cfg(feature = "vm")]
 use std::rc::Rc;
 
-pub use crate::catalog::{Builtin, builtin_catalog, lookup_builtin};
+#[cfg(feature = "vm")]
+pub use crate::catalog::lookup_builtin;
+pub use crate::catalog::{Builtin, builtin_catalog};
 
 /// Evaluate mathematical, vector, matrix, quaternion, angle, and polygon builtins.
 pub(crate) fn eval_math_builtin<'s>(
@@ -397,6 +402,7 @@ pub(crate) fn range_bounds(args: &[Value<'_>]) -> Result<(f64, f64, f64), &'stat
 }
 
 /// Evaluate pure, callback-free builtins shared across Bytecode VM and AST runtime.
+#[cfg(feature = "vm")]
 pub(crate) fn eval_pure_builtin<'s>(
     builtin: Builtin,
     args: &[Value<'s>],

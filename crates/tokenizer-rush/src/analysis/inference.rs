@@ -21,93 +21,99 @@ impl BlockExits {
             if !exits.next {
                 break;
             }
-            let next = match &statement.kind {
-                StmtKind::Return(_) | StmtKind::Continue => Self::default(),
-                StmtKind::Expr(Expr {
-                    kind: ExprKind::Try(inner),
-                    ..
-                }) if matches!(
-                    &inner.kind,
-                    ExprKind::Call { callee, arguments }
-                        if matches!(
-                            (&callee.kind, arguments.len()),
-                            (ExprKind::Name(n), 0) if n.text == "None"
-                        ) || matches!(
-                            (&callee.kind, arguments.len()),
-                            (ExprKind::Name(n), 1) if n.text == "Err"
-                        )
-                ) =>
-                {
-                    Self::default()
-                }
-                StmtKind::Break => Self {
-                    next: false,
-                    breaks: true,
-                },
-                StmtKind::LetElse { else_block, .. } => Self {
-                    next: true,
-                    breaks: Self::inspect(&else_block.stmts).breaks,
-                },
-                StmtKind::If {
-                    condition,
-                    then_block,
-                    else_block,
-                } => {
-                    let left = Self::inspect(&then_block.stmts);
-                    let right = else_block.as_ref().map_or(
-                        Self {
-                            next: true,
-                            breaks: false,
-                        },
-                        |block| Self::inspect(&block.stmts),
-                    );
-                    match condition.kind {
-                        ExprKind::Bool(true) => left,
-                        ExprKind::Bool(false) => right,
-                        _ => Self {
-                            next: left.next || right.next,
-                            breaks: left.breaks || right.breaks,
-                        },
-                    }
-                }
-                StmtKind::IfLet {
-                    then_block,
-                    else_block,
-                    ..
-                } => {
-                    let left = Self::inspect(&then_block.stmts);
-                    let right = else_block.as_ref().map_or(
-                        Self {
-                            next: true,
-                            breaks: false,
-                        },
-                        |block| Self::inspect(&block.stmts),
-                    );
-                    Self {
-                        next: left.next || right.next,
-                        breaks: left.breaks || right.breaks,
-                    }
-                }
-                StmtKind::While { condition, body } => Self {
-                    next: !matches!(condition.kind, ExprKind::Bool(true))
-                        || Self::inspect(&body.stmts).breaks,
-                    breaks: false,
-                },
-                // An iterable can be empty. A break exits only this loop.
-                StmtKind::For { .. } => Self {
-                    next: true,
-                    breaks: false,
-                },
-                StmtKind::Region { body, .. } => Self::inspect(&body.stmts),
-                _ => Self {
-                    next: true,
-                    breaks: false,
-                },
-            };
+            let next = Self::step(statement);
             exits.next = next.next;
             exits.breaks |= next.breaks;
         }
         exits
+    }
+
+    /// Exits produced by a single statement: `next` is false when control
+    /// cannot reach the following statement of the same block.
+    pub(super) fn step(statement: &Stmt<'_>) -> Self {
+        match &statement.kind {
+            StmtKind::Return(_) | StmtKind::Continue => Self::default(),
+            StmtKind::Expr(Expr {
+                kind: ExprKind::Try(inner),
+                ..
+            }) if matches!(
+                &inner.kind,
+                ExprKind::Call { callee, arguments }
+                    if matches!(
+                        (&callee.kind, arguments.len()),
+                        (ExprKind::Name(n), 0) if n.text == "None"
+                    ) || matches!(
+                        (&callee.kind, arguments.len()),
+                        (ExprKind::Name(n), 1) if n.text == "Err"
+                    )
+            ) =>
+            {
+                Self::default()
+            }
+            StmtKind::Break => Self {
+                next: false,
+                breaks: true,
+            },
+            StmtKind::LetElse { else_block, .. } => Self {
+                next: true,
+                breaks: Self::inspect(&else_block.stmts).breaks,
+            },
+            StmtKind::If {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                let left = Self::inspect(&then_block.stmts);
+                let right = else_block.as_ref().map_or(
+                    Self {
+                        next: true,
+                        breaks: false,
+                    },
+                    |block| Self::inspect(&block.stmts),
+                );
+                match condition.kind {
+                    ExprKind::Bool(true) => left,
+                    ExprKind::Bool(false) => right,
+                    _ => Self {
+                        next: left.next || right.next,
+                        breaks: left.breaks || right.breaks,
+                    },
+                }
+            }
+            StmtKind::IfLet {
+                then_block,
+                else_block,
+                ..
+            } => {
+                let left = Self::inspect(&then_block.stmts);
+                let right = else_block.as_ref().map_or(
+                    Self {
+                        next: true,
+                        breaks: false,
+                    },
+                    |block| Self::inspect(&block.stmts),
+                );
+                Self {
+                    next: left.next || right.next,
+                    breaks: left.breaks || right.breaks,
+                }
+            }
+            StmtKind::While { condition, body } => Self {
+                next: !matches!(condition.kind, ExprKind::Bool(true))
+                    || Self::inspect(&body.stmts).breaks,
+                breaks: false,
+            },
+            // An iterable can be empty. A break exits only this loop.
+            StmtKind::For { .. } => Self {
+                next: true,
+                breaks: false,
+            },
+            StmtKind::Region { body, .. } => Self::inspect(&body.stmts),
+            _ => Self {
+                next: true,
+                breaks: false,
+            },
+        }
     }
 }
 

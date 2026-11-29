@@ -10,8 +10,8 @@ mod regions;
 use crate::bytecode::opcode::{
     BytecodeClosure, BytecodeFunction, Chunk, StructDescriptor, Upvalue,
 };
-use crate::runtime::memory::{Budget, CoverError};
-use crate::runtime::ops::eval_binary_values;
+use crate::memory::{Budget, CoverError};
+use crate::ops::eval_binary_values;
 use crate::{CancellationToken, ExecutionLimits, RegionStats, RuntimeError, Value};
 use regions::VmRegions;
 use std::cell::RefCell;
@@ -27,6 +27,7 @@ pub(super) struct StructVmContract {
 pub(super) struct CallFrame {
     pub(super) closure: Rc<BytecodeClosure>,
     pub(super) ip: usize,
+    pub(super) callee_base: usize,
     pub(super) stack_base: usize,
     pub(super) coerce_int: bool,
 }
@@ -186,11 +187,7 @@ impl<'c> Vm<'c> {
         if !self.open_upvalues.is_empty() {
             self.close_upvalues_range(exiting.stack_base, usize::MAX);
         }
-        if exiting.stack_base > 0 {
-            self.stack.truncate(exiting.stack_base - 1);
-        } else {
-            self.stack.clear();
-        }
+        self.stack.truncate(exiting.callee_base);
         if self.regions.has_active_or_persistent() {
             self.regions.unwind_to_frame(exiting_depth);
         }
@@ -248,6 +245,7 @@ impl<'c> Vm<'c> {
         self.frames.push(CallFrame {
             closure: closure.clone(),
             ip: 0,
+            callee_base: callee_slot,
             stack_base,
             coerce_int: false,
         });

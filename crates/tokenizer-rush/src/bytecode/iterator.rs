@@ -1,6 +1,6 @@
 //! Lazy sequence and iterator types for the Bytecode VM.
 use crate::bytecode::vm::Vm;
-use crate::runtime::ops::is_truthy;
+use crate::ops::is_truthy;
 use crate::{RuntimeError, Value};
 use std::rc::Rc;
 use themoretheless_tokenizer_core::Span;
@@ -95,6 +95,7 @@ impl BytecodeIterator {
                 })
             }
             Value::BytecodeSequence(seq) => {
+                let seq = super::native::downcast_sequence(seq);
                 let source_iter = match &seq.source {
                     BytecodeSequenceSource::List(items) => BytecodeIterator::List {
                         items: items.clone(),
@@ -116,7 +117,7 @@ impl BytecodeIterator {
                 })
             }
             Value::Sequence(seq) => {
-                if let Some(b_seq) = seq.to_bytecode_sequence() {
+                if let Some(b_seq) = BytecodeSequence::from_runtime_sequence(seq) {
                     return Self::new(&Value::BytecodeSequence(Rc::new(b_seq)), span);
                 }
                 Err(RuntimeError {

@@ -62,7 +62,7 @@ struct Ledger {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Budget(Rc<Ledger>);
+pub struct Budget(Rc<Ledger>);
 
 #[derive(Debug, PartialEq, Eq)]
 struct LimitExceeded;
@@ -245,7 +245,7 @@ impl AllocationError {
 #[cfg(test)]
 struct Transfer<'a> {
     remaining: usize,
-    cancellation: &'a super::CancellationToken,
+    cancellation: &'a crate::runtime::CancellationToken,
 }
 #[cfg(test)]
 impl Transfer<'_> {
@@ -288,7 +288,7 @@ enum Data {
 #[cfg(test)]
 impl Data {
     fn import(
-        value: &super::Value<'_>,
+        value: &crate::runtime::Value<'_>,
         budget: &Budget,
         depth: usize,
     ) -> Result<Self, AllocationError> {
@@ -298,18 +298,18 @@ impl Data {
             depth,
             &mut Transfer {
                 remaining: usize::MAX,
-                cancellation: &super::CancellationToken::default(),
+                cancellation: &crate::runtime::CancellationToken::default(),
             },
         )
     }
 
     fn import_checked(
-        value: &super::Value<'_>,
+        value: &crate::runtime::Value<'_>,
         budget: &Budget,
         depth: usize,
         transfer: &mut Transfer<'_>,
     ) -> Result<Self, AllocationError> {
-        use super::Value;
+        use crate::runtime::Value;
         transfer.charge(1)?;
         if depth > 64 {
             return Err(AllocationError::Depth);
@@ -430,8 +430,8 @@ impl Data {
         })
     }
 
-    fn matches(&self, value: &super::Value<'_>) -> bool {
-        use super::Value;
+    fn matches(&self, value: &crate::runtime::Value<'_>) -> bool {
+        use crate::runtime::Value;
         fn items_match(items: &Slots<Data>, values: &[Value<'_>]) -> bool {
             items.length == values.len()
                 && items
@@ -482,7 +482,7 @@ impl Data {
 
 #[test]
 fn managed_data_imports_runtime_results_and_releases_all_nested_storage() {
-    let value = super::evaluate(
+    let value = crate::runtime::evaluate(
         "{name:'привет',values:[vec3(1,2,3),Some(-0),degrees(90)],pair:(true,null)}",
         1000,
     )
@@ -506,7 +506,7 @@ fn managed_data_imports_runtime_results_and_releases_all_nested_storage() {
     let imported = Data::import(&value, &exact, 0).unwrap();
     assert!(imported.matches(&value));
     assert!(matches!(
-        Data::import(&super::Value::String("x".into()), &exact, 0),
+        Data::import(&crate::runtime::Value::String("x".into()), &exact, 0),
         Err(AllocationError::Limit)
     ));
     drop((data, imported));
@@ -517,15 +517,15 @@ fn managed_data_imports_runtime_results_and_releases_all_nested_storage() {
 #[test]
 fn unsupported_and_deep_data_fail_without_leaving_allocations() {
     let budget = Budget::new(1_000_000);
-    let unsupported = super::evaluate("['prefix', x=>x]", 1000).unwrap();
+    let unsupported = crate::runtime::evaluate("['prefix', x=>x]", 1000).unwrap();
     assert!(matches!(
         Data::import(&unsupported, &budget, 0),
         Err(AllocationError::Unsupported)
     ));
     assert_eq!(budget.0.live.get(), 0);
-    let mut deep = super::Value::Null;
+    let mut deep = crate::runtime::Value::Null;
     for _ in 0..66 {
-        deep = super::Value::List(vec![deep]);
+        deep = crate::runtime::Value::List(vec![deep]);
     }
     assert!(matches!(
         Data::import(&deep, &budget, 0),
@@ -551,7 +551,7 @@ fn geometry_uses_the_same_budget_and_mesh_failure_releases_vertices() {
             3 * std::mem::size_of::<[f64; 3]>() + std::mem::size_of::<[usize; 3]>(),
         ),
     ] {
-        let value = super::evaluate(source, 10_000).unwrap();
+        let value = crate::runtime::evaluate(source, 10_000).unwrap();
         let budget = Budget::new(expected);
         let data = Data::import(&value, &budget, 0).unwrap();
         assert!(data.matches(&value), "{source}");
@@ -569,12 +569,12 @@ fn geometry_uses_the_same_budget_and_mesh_failure_releases_vertices() {
 
 #[test]
 fn transfer_budget_and_cancellation_release_partial_data() {
-    let value = super::Value::List(vec![
-        super::Value::String("first".into()),
-        super::Value::String("second".into()),
+    let value = crate::runtime::Value::List(vec![
+        crate::runtime::Value::String("first".into()),
+        crate::runtime::Value::String("second".into()),
     ]);
     let budget = Budget::new(10_000);
-    let token = super::CancellationToken::default();
+    let token = crate::runtime::CancellationToken::default();
     // Three value nodes and eleven bytes of text.
     for steps in 0..14 {
         let mut transfer = Transfer {
@@ -610,11 +610,11 @@ fn transfer_budget_and_cancellation_release_partial_data() {
 
 #[test]
 fn managed_copy_preserves_source_on_failure_and_charges_destination_budget() {
-    let value = super::evaluate("{items:[Some('abc'),vec3(1,2,3),identity(),axis_angle(vec3(1,0,0),0)],pair:(true,null),angle:degrees(90),number:-0,shape:polygon([vec2(0,0),vec2(1,0),vec2(0,1)]),model:mesh([vec3(0,0,0),vec3(1,0,0),vec3(0,1,0)],[[0,1,2]])}", 10_000).unwrap();
+    let value = crate::runtime::evaluate("{items:[Some('abc'),vec3(1,2,3),identity(),axis_angle(vec3(1,0,0),0)],pair:(true,null),angle:degrees(90),number:-0,shape:polygon([vec2(0,0),vec2(1,0),vec2(0,1)]),model:mesh([vec3(0,0,0),vec3(1,0,0),vec3(0,1,0)],[[0,1,2]])}", 10_000).unwrap();
     let source_budget = Budget::new(100_000);
     let source = Data::import(&value, &source_budget, 0).unwrap();
     let bytes = source_budget.0.live.get();
-    let token = super::CancellationToken::default();
+    let token = crate::runtime::CancellationToken::default();
     for limit in [0, bytes / 2, bytes - 1] {
         let destination = Budget::new(limit);
         let mut transfer = Transfer {
@@ -1120,9 +1120,9 @@ fn allocator_failure_during_growth_preserves_storage_and_reservation() {
 
 #[test]
 fn runtime_cell_allocation_failure_is_recoverable_between_calls() {
-    let program = super::Program::compile("mut count=0; fn grow() { mut local=1; return local }; fn next() { count+=1; return count }").unwrap();
-    let token = super::CancellationToken::default();
-    let limits = super::ExecutionLimits::new(1000);
+    let program = crate::runtime::Program::compile("mut count=0; fn grow() { mut local=1; return local }; fn next() { count+=1; return count }").unwrap();
+    let token = crate::runtime::CancellationToken::default();
+    let limits = crate::runtime::ExecutionLimits::new(1000);
     for index in 0..4 {
         let mut instance = program
             .instantiate(limits, &token, &[], &[], &[], &[])
@@ -1138,21 +1138,24 @@ fn runtime_cell_allocation_failure_is_recoverable_between_calls() {
             &instance.runtime.cells.storage.reservation.ledger,
             &instance.runtime.cell_ids.storage.reservation.ledger
         ));
-        assert_eq!(instance.get("count"), Some(super::Value::Number(0.0)));
+        assert_eq!(
+            instance.get("count"),
+            Some(crate::runtime::Value::Number(0.0))
+        );
         assert_eq!(
             instance.call("next", &[], limits).unwrap(),
-            super::Value::Number(1.0)
+            crate::runtime::Value::Number(1.0)
         );
         assert_eq!(
             instance.call("grow", &[], limits).unwrap(),
-            super::Value::Number(1.0)
+            crate::runtime::Value::Number(1.0)
         );
         // Reusing and releasing an existing slot must not allocate, even when
         // the allocator would refuse every request.
         let _failure = AllocationFailure::after(0);
         let cell = instance
             .runtime
-            .allocate_cell(super::Value::Number(1.0), None, instance.span)
+            .allocate_cell(crate::runtime::Value::Number(1.0), None, instance.span)
             .unwrap();
         drop(cell);
         instance.runtime.reclaim_cells();
@@ -1178,7 +1181,7 @@ fn popping_transfers_ownership_without_releasing_the_element_early() {
 
 #[test]
 fn every_failed_nested_allocation_is_released_and_retry_succeeds() {
-    let value = super::evaluate(
+    let value = crate::runtime::evaluate(
         "{name:'scene',values:[Some('text'),vec3(1,2,3),identity()],pair:(true,null)}",
         1000,
     )
@@ -1279,10 +1282,11 @@ fn shared_allocation_outlives_budget_handle_until_its_last_owner_drops() {
 
 #[test]
 fn module_stack_allocation_failure_leaves_instance_reusable() {
-    let program = super::Program::compile("fn load() { import data; return data.answer }").unwrap();
-    let module = super::Program::compile("{answer: 42}").unwrap();
-    let token = super::CancellationToken::default();
-    let limits = super::ExecutionLimits::new(1000);
+    let program =
+        crate::runtime::Program::compile("fn load() { import data; return data.answer }").unwrap();
+    let module = crate::runtime::Program::compile("{answer: 42}").unwrap();
+    let token = crate::runtime::CancellationToken::default();
+    let limits = crate::runtime::ExecutionLimits::new(1000);
     let mut instance = program
         .instantiate(limits, &token, &[], &[], &[], &[("data", &module)])
         .unwrap();
@@ -1304,19 +1308,19 @@ fn module_stack_allocation_failure_leaves_instance_reusable() {
     ));
     assert_eq!(
         instance.call("load", &[], limits).unwrap(),
-        super::Value::Number(42.0)
+        crate::runtime::Value::Number(42.0)
     );
 }
 
 #[test]
 fn module_cache_failure_preserves_previous_exports_and_allows_retry() {
-    let program = super::Program::compile(
+    let program = crate::runtime::Program::compile(
         "fn first() { import z; return z.answer }; fn second() { import a; return a.answer }",
     )
     .unwrap();
-    let module = super::Program::compile("{answer: 42}").unwrap();
-    let token = super::CancellationToken::default();
-    let limits = super::ExecutionLimits::new(1000);
+    let module = crate::runtime::Program::compile("{answer: 42}").unwrap();
+    let token = crate::runtime::CancellationToken::default();
+    let limits = crate::runtime::ExecutionLimits::new(1000);
     let mut instance = program
         .instantiate(
             limits,
@@ -1329,7 +1333,7 @@ fn module_cache_failure_preserves_previous_exports_and_allows_retry() {
         .unwrap();
     assert_eq!(
         instance.call("first", &[], limits).unwrap(),
-        super::Value::Number(42.0)
+        crate::runtime::Value::Number(42.0)
     );
     {
         let _failure = AllocationFailure::after(0);
@@ -1345,7 +1349,7 @@ fn module_cache_failure_preserves_previous_exports_and_allows_retry() {
     assert_eq!(instance.runtime.depth, 0);
     assert_eq!(
         instance.call("second", &[], limits).unwrap(),
-        super::Value::Number(42.0)
+        crate::runtime::Value::Number(42.0)
     );
     assert_eq!(instance.runtime.module_cache[0].0, "a");
     assert_eq!(instance.runtime.module_cache[1].0, "z");
@@ -1354,23 +1358,25 @@ fn module_cache_failure_preserves_previous_exports_and_allows_retry() {
 #[test]
 fn module_cache_is_reserved_before_body_and_for_nested_ancestors() {
     let program =
-        super::Program::compile("fn load() { import outer; return outer.answer }").unwrap();
+        crate::runtime::Program::compile("fn load() { import outer; return outer.answer }")
+            .unwrap();
     let calls = Rc::new(Cell::new(0));
     let counter = calls.clone();
-    let host = super::HostRegistration::new(
+    let host = crate::runtime::HostRegistration::new(
         "initialized",
         vec![],
-        super::ValueType::Number,
+        crate::runtime::ValueType::Number,
         move |_, _| {
             counter.set(counter.get() + 1);
-            Ok(super::Value::Number(0.0))
+            Ok(crate::runtime::Value::Number(0.0))
         },
     );
     let outer =
-        super::Program::compile("initialized(); import inner; {answer: inner.answer}").unwrap();
-    let inner = super::Program::compile("{answer: 42}").unwrap();
-    let token = super::CancellationToken::default();
-    let limits = super::ExecutionLimits::new(1000);
+        crate::runtime::Program::compile("initialized(); import inner; {answer: inner.answer}")
+            .unwrap();
+    let inner = crate::runtime::Program::compile("{answer: 42}").unwrap();
+    let token = crate::runtime::CancellationToken::default();
+    let limits = crate::runtime::ExecutionLimits::new(1000);
     let mut instance = program
         .instantiate(
             limits,
@@ -1394,23 +1400,27 @@ fn module_cache_is_reserved_before_body_and_for_nested_ancestors() {
     assert!(instance.runtime.module_cache.is_empty());
     assert_eq!(
         instance.call("load", &[], limits).unwrap(),
-        super::Value::Number(42.0)
+        crate::runtime::Value::Number(42.0)
     );
     assert_eq!(instance.runtime.module_cache.len(), 2);
     assert_eq!(calls.get(), 1);
     assert_eq!(
         instance.call("load", &[], limits).unwrap(),
-        super::Value::Number(42.0)
+        crate::runtime::Value::Number(42.0)
     );
 }
 
 #[test]
 fn environment_copy_and_extension_fail_without_changing_bindings() {
     let budget = Budget::new(100_000);
-    let mut environment = super::Environment::new(&budget);
-    environment.insert("z", super::Value::Number(1.0)).unwrap();
-    let mut extra = super::Environment::new(&budget);
-    extra.insert("a", super::Value::Number(2.0)).unwrap();
+    let mut environment = crate::runtime::Environment::new(&budget);
+    environment
+        .insert("z", crate::runtime::Value::Number(1.0))
+        .unwrap();
+    let mut extra = crate::runtime::Environment::new(&budget);
+    extra
+        .insert("a", crate::runtime::Value::Number(2.0))
+        .unwrap();
     let baseline = budget.0.live.get();
     {
         let _failure = AllocationFailure::after(0);
@@ -1423,7 +1433,9 @@ fn environment_copy_and_extension_fail_without_changing_bindings() {
         assert!(!environment.contains_key("a"));
         assert!(environment.contains_key("z"));
         // Replacement of an existing binding needs no allocation.
-        environment.insert("z", super::Value::Number(3.0)).unwrap();
+        environment
+            .insert("z", crate::runtime::Value::Number(3.0))
+            .unwrap();
     }
     let copy = environment.try_clone().unwrap();
     assert_eq!(copy, environment);
@@ -1434,9 +1446,9 @@ fn environment_copy_and_extension_fail_without_changing_bindings() {
 
 #[test]
 fn every_environment_allocation_failure_preserves_instance_and_releases_storage() {
-    let program = super::Program::compile("let base=7; fn work(x) { let (a,b)=(x,base); if true { let f=v => v+a+b; return f(1) }; return 0 }").unwrap();
-    let token = super::CancellationToken::default();
-    let limits = super::ExecutionLimits::new(1000);
+    let program = crate::runtime::Program::compile("let base=7; fn work(x) { let (a,b)=(x,base); if true { let f=v => v+a+b; return f(1) }; return 0 }").unwrap();
+    let token = crate::runtime::CancellationToken::default();
+    let limits = crate::runtime::ExecutionLimits::new(1000);
     let mut completed = false;
     let mut failures = 0;
     for index in 0..64 {
@@ -1445,11 +1457,11 @@ fn every_environment_allocation_failure_preserves_instance_and_releases_storage(
             .unwrap();
         let ledger = instance.runtime.memory.0.clone();
         let failure = AllocationFailure::after(index);
-        let result = instance.call("work", &[super::Value::Number(2.0)], limits);
+        let result = instance.call("work", &[crate::runtime::Value::Number(2.0)], limits);
         drop(failure);
         match result {
             Ok(value) => {
-                assert_eq!(value, super::Value::Number(10.0));
+                assert_eq!(value, crate::runtime::Value::Number(10.0));
                 completed = true;
             }
             Err(error) => {
@@ -1462,12 +1474,15 @@ fn every_environment_allocation_failure_preserves_instance_and_releases_storage(
         }
         assert_eq!(instance.runtime.depth, 0);
         assert_eq!(instance.runtime.module, None);
-        assert_eq!(instance.get("base"), Some(super::Value::Number(7.0)));
+        assert_eq!(
+            instance.get("base"),
+            Some(crate::runtime::Value::Number(7.0))
+        );
         assert_eq!(
             instance
-                .call("work", &[super::Value::Number(2.0)], limits)
+                .call("work", &[crate::runtime::Value::Number(2.0)], limits)
                 .unwrap(),
-            super::Value::Number(10.0)
+            crate::runtime::Value::Number(10.0)
         );
         drop(instance);
         assert_eq!(ledger.live.get(), 0, "allocation {index}");
@@ -1480,13 +1495,15 @@ fn every_environment_allocation_failure_preserves_instance_and_releases_storage(
 
 #[test]
 fn environment_budget_counts_shared_parents_and_snapshot_copy_separately() {
-    let slot = std::mem::size_of::<(&str, super::Binding<'_>)>();
-    let node = std::mem::size_of::<SharedNode<super::Environment<'_>>>();
+    let slot = std::mem::size_of::<(&str, crate::runtime::Binding<'_>)>();
+    let node = std::mem::size_of::<SharedNode<crate::runtime::Environment<'_>>>();
     let budget = Budget::new(slot * 2 + node);
-    let mut parent = super::Environment::new(&budget);
-    parent.insert("x", super::Value::Number(1.0)).unwrap();
+    let mut parent = crate::runtime::Environment::new(&budget);
+    parent
+        .insert("x", crate::runtime::Value::Number(1.0))
+        .unwrap();
     let parent = Shared::new(&budget, parent).unwrap();
-    let child = super::Environment::child(parent.clone());
+    let child = crate::runtime::Environment::child(parent.clone());
     assert_eq!(budget.0.live.get(), slot + node);
     let copy = parent.try_clone().unwrap();
     assert_eq!(budget.0.live.get(), slot * 2 + node);
@@ -1502,26 +1519,36 @@ fn environment_budget_counts_shared_parents_and_snapshot_copy_separately() {
 
 #[test]
 fn environment_extension_only_reserves_new_names_and_is_atomic_at_limit() {
-    let slot = std::mem::size_of::<(&str, super::Binding<'_>)>();
+    let slot = std::mem::size_of::<(&str, crate::runtime::Binding<'_>)>();
     let budget = Budget::new(slot * 2);
-    let mut original = super::Environment::new(&budget);
-    original.insert("x", super::Value::Number(1.0)).unwrap();
-    let mut replacement = super::Environment::new(&budget);
-    replacement.insert("x", super::Value::Number(2.0)).unwrap();
+    let mut original = crate::runtime::Environment::new(&budget);
+    original
+        .insert("x", crate::runtime::Value::Number(1.0))
+        .unwrap();
+    let mut replacement = crate::runtime::Environment::new(&budget);
+    replacement
+        .insert("x", crate::runtime::Value::Number(2.0))
+        .unwrap();
     // All capacity is occupied. Replacing an existing name still succeeds.
     original.extend(replacement).unwrap();
     assert_eq!(
         original.get("x"),
-        Some(&super::Binding::Value(super::Value::Number(2.0)))
+        Some(&crate::runtime::Binding::Value(
+            crate::runtime::Value::Number(2.0)
+        ))
     );
     assert_eq!(budget.0.live.get(), slot);
-    let mut extra = super::Environment::new(&budget);
-    extra.insert("y", super::Value::Number(3.0)).unwrap();
+    let mut extra = crate::runtime::Environment::new(&budget);
+    extra
+        .insert("y", crate::runtime::Value::Number(3.0))
+        .unwrap();
     assert_eq!(original.extend(extra), Err(AllocationError::Limit));
     assert!(!original.contains_key("y"));
     assert_eq!(
         original.get("x"),
-        Some(&super::Binding::Value(super::Value::Number(2.0)))
+        Some(&crate::runtime::Binding::Value(
+            crate::runtime::Value::Number(2.0)
+        ))
     );
     assert_eq!(budget.0.live.get(), slot);
     drop(original);
@@ -1530,9 +1557,9 @@ fn environment_extension_only_reserves_new_names_and_is_atomic_at_limit() {
 
 #[test]
 fn returned_closure_keeps_capture_reservation_until_last_owner_drops() {
-    let program = super::Program::compile("let base=7; x => base+x").unwrap();
-    let token = super::CancellationToken::default();
-    let limits = super::ExecutionLimits::new(1000);
+    let program = crate::runtime::Program::compile("let base=7; x => base+x").unwrap();
+    let token = crate::runtime::CancellationToken::default();
+    let limits = crate::runtime::ExecutionLimits::new(1000);
     let instance = program
         .instantiate(limits, &token, &[], &[], &[], &[])
         .unwrap();
@@ -1541,8 +1568,8 @@ fn returned_closure_keeps_capture_reservation_until_last_owner_drops() {
     drop(instance);
     assert_eq!(
         ledger.live.get(),
-        std::mem::size_of::<(&str, super::Binding<'_>)>()
-            + std::mem::size_of::<SharedNode<super::Environment<'_>>>()
+        std::mem::size_of::<(&str, crate::runtime::Binding<'_>)>()
+            + std::mem::size_of::<SharedNode<crate::runtime::Environment<'_>>>()
     );
     let shared = exported.clone();
     drop(exported);
@@ -1607,11 +1634,13 @@ fn shared_node_releases_storage_when_payload_drop_panics() {
 #[test]
 fn nested_import_allocation_failures_restore_context_and_release_captures() {
     let program =
-        super::Program::compile("fn load() { import outer; return outer.answer() }").unwrap();
-    let inner = super::Program::compile("let n=42; {answer: () => n}").unwrap();
-    let outer = super::Program::compile("import inner; {answer: () => inner.answer()}").unwrap();
-    let token = super::CancellationToken::default();
-    let limits = super::ExecutionLimits::new(10_000);
+        crate::runtime::Program::compile("fn load() { import outer; return outer.answer() }")
+            .unwrap();
+    let inner = crate::runtime::Program::compile("let n=42; {answer: () => n}").unwrap();
+    let outer =
+        crate::runtime::Program::compile("import inner; {answer: () => inner.answer()}").unwrap();
+    let token = crate::runtime::CancellationToken::default();
+    let limits = crate::runtime::ExecutionLimits::new(10_000);
     let mut completed = false;
     let mut failures = 0;
     for index in 0..128 {
@@ -1632,7 +1661,7 @@ fn nested_import_allocation_failures_restore_context_and_release_captures() {
         drop(failure);
         match result {
             Ok(value) => {
-                assert_eq!(value, super::Value::Number(42.0));
+                assert_eq!(value, crate::runtime::Value::Number(42.0));
                 completed = true;
             }
             Err(error) => {
@@ -1652,7 +1681,7 @@ fn nested_import_allocation_failures_restore_context_and_release_captures() {
         );
         assert_eq!(
             instance.call("load", &[], limits).unwrap(),
-            super::Value::Number(42.0),
+            crate::runtime::Value::Number(42.0),
             "allocation {index}"
         );
         drop(instance);
@@ -1666,12 +1695,12 @@ fn nested_import_allocation_failures_restore_context_and_release_captures() {
 
 #[test]
 fn collection_allocation_failure_preserves_live_cells_and_releases_temporary_graph() {
-    let program = super::Program::compile(
+    let program = crate::runtime::Program::compile(
         "mut live=42; fn next() { return live }; fn garbage() { mut f=()=>1; f=()=>f; return 0 }",
     )
     .unwrap();
-    let token = super::CancellationToken::default();
-    let limits = super::ExecutionLimits::new(100_000);
+    let token = crate::runtime::CancellationToken::default();
+    let limits = crate::runtime::ExecutionLimits::new(100_000);
     let mut completed = false;
     let mut failures = 0;
     for index in 0..128 {
@@ -1699,7 +1728,7 @@ fn collection_allocation_failure_preserves_live_cells_and_releases_temporary_gra
         }
         assert_eq!(
             instance.call("next", &[], limits).unwrap(),
-            super::Value::Number(42.0)
+            crate::runtime::Value::Number(42.0)
         );
         instance.runtime.collect_cell_cycles(instance.span).unwrap();
         assert!(!instance.runtime.free_cells.is_empty());
@@ -1715,13 +1744,13 @@ fn collection_allocation_failure_preserves_live_cells_and_releases_temporary_gra
 #[test]
 fn sequence_stage_copy_failure_preserves_shared_original() {
     let budget = Budget::new(100_000);
-    let stage = super::SequenceStage {
-        callback: super::Value::Builtin(super::Builtin::Some),
-        kind: super::sequence::StageKind::Map,
+    let stage = crate::runtime::SequenceStage {
+        callback: crate::runtime::Value::Builtin(crate::runtime::Builtin::Some),
+        kind: crate::runtime::StageKind::Map,
         span: themoretheless_tokenizer_core::Span { start: 0, end: 0 },
         module: None,
     };
-    let mut original = super::SequenceStages::default();
+    let mut original = crate::runtime::SequenceStages::default();
     original.append(&budget, stage.clone()).unwrap();
     let baseline = budget.0.live.get();
     for index in 0..2 {
@@ -1956,20 +1985,23 @@ impl<T: Clone> IntoIterator for Record<T> {
 
 #[test]
 fn sequence_source_allocation_failure_releases_partial_buffer_and_allows_retry() {
-    let program = super::Program::compile("0").unwrap();
-    let token = super::CancellationToken::default();
-    let limits = super::ExecutionLimits::new(1000);
+    let program = crate::runtime::Program::compile("0").unwrap();
+    let token = crate::runtime::CancellationToken::default();
+    let limits = crate::runtime::ExecutionLimits::new(1000);
     let mut instance = program
         .instantiate(limits, &token, &[], &[], &[], &[])
         .unwrap();
     let ledger = instance.runtime.memory.0.clone();
     let baseline = ledger.live.get();
-    let items = vec![super::Value::Number(1.0), super::Value::Number(2.0)];
+    let items = vec![
+        crate::runtime::Value::Number(1.0),
+        crate::runtime::Value::Number(2.0),
+    ];
     for index in 0..2 {
         let failure = AllocationFailure::after(index);
         let result = instance
             .runtime
-            .sequence_cursor(super::Value::List(items.clone()), instance.span);
+            .sequence_cursor(crate::runtime::Value::List(items.clone()), instance.span);
         drop(failure);
         assert!(
             matches!(result, Err(error) if error.message == "Runtime sequence source allocation failed: Allocator")
@@ -1978,21 +2010,21 @@ fn sequence_source_allocation_failure_releases_partial_buffer_and_allows_retry()
     }
     let mut cursor = instance
         .runtime
-        .sequence_cursor(super::Value::List(items), instance.span)
+        .sequence_cursor(crate::runtime::Value::List(items), instance.span)
         .unwrap();
     assert_eq!(
         instance
             .runtime
             .sequence_next(&mut cursor, instance.span)
             .unwrap(),
-        Some(super::Value::Number(1.0))
+        Some(crate::runtime::Value::Number(1.0))
     );
     assert_eq!(
         instance
             .runtime
             .sequence_next(&mut cursor, instance.span)
             .unwrap(),
-        Some(super::Value::Number(2.0))
+        Some(crate::runtime::Value::Number(2.0))
     );
     assert_eq!(
         instance

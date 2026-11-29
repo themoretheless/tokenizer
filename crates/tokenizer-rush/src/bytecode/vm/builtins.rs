@@ -3,9 +3,10 @@ use crate::bytecode::iterator::{
     BytecodeIterator, BytecodeSequence, BytecodeSequenceSource, BytecodeSequenceStage,
     BytecodeStageKind,
 };
+use crate::bytecode::{downcast_closure, downcast_sequence};
+use crate::memory::Cover;
+use crate::ops::is_truthy;
 use crate::runtime::builtins::{eval_pure_builtin, range_bounds};
-use crate::runtime::memory::Cover;
-use crate::runtime::ops::is_truthy;
 use crate::{Builtin, RecordMap, RuntimeError, Value};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -42,7 +43,7 @@ impl<'c> Vm<'c> {
         span: Span,
     ) -> Result<Value<'static>, RuntimeError> {
         match callable {
-            Value::BytecodeFunction(closure) => self.run_closure(closure, args),
+            Value::BytecodeFunction(closure) => self.run_closure(&downcast_closure(closure), args),
             Value::Builtin(b) => self.call_builtin(*b, args, span),
             _ => Err(self.error(span, "Value is not callable")),
         }
@@ -77,6 +78,7 @@ impl<'c> Vm<'c> {
                         Ok(Value::BytecodeSequence(Rc::new(seq)))
                     }
                     Value::BytecodeSequence(seq) => {
+                        let seq = downcast_sequence(seq);
                         let mut stages = seq.stages.clone();
                         stages.push(BytecodeSequenceStage {
                             callback: callback.clone(),
@@ -126,6 +128,7 @@ impl<'c> Vm<'c> {
                         Ok(Value::BytecodeSequence(Rc::new(seq)))
                     }
                     Value::BytecodeSequence(seq) => {
+                        let seq = downcast_sequence(seq);
                         let mut stages = seq.stages.clone();
                         stages.push(BytecodeSequenceStage {
                             callback: callback.clone(),
@@ -182,6 +185,7 @@ impl<'c> Vm<'c> {
                         Ok(Value::BytecodeSequence(Rc::new(seq)))
                     }
                     Value::BytecodeSequence(seq) => {
+                        let seq = downcast_sequence(seq);
                         let mut stages = seq.stages.clone();
                         stages.push(BytecodeSequenceStage {
                             callback: callback.clone(),
@@ -425,7 +429,7 @@ impl<'c> Vm<'c> {
                 self.regions.bless_vm_value(val, &self.stack);
                 Ok(val.clone())
             }
-            Builtin::ArenaRun | Builtin::ArenaStats | Builtin::ArenaReset => {
+            Builtin::ArenaStats | Builtin::ArenaReset => {
                 let Some(descriptor) = args.first() else {
                     return Err(self.error(span, "an arena record from arena(...) is required"));
                 };
@@ -441,63 +445,92 @@ impl<'c> Vm<'c> {
                     }
                     return Ok(Value::Record(self.regions.arena_stats_record(name)));
                 }
-                if builtin == Builtin::ArenaReset {
-                    if args.len() != 1 {
-                        return Err(self.error(span, "arena_reset requires one argument"));
-                    }
-                    if self.regions.is_active_persistent(name) {
-                        return Err(self.error(span, "cannot reset an active persistent arena"));
-                    }
-                    self.regions.reset_persistent(name);
-                    return Ok(Value::Null);
+                if args.len() != 1 {
+                    return Err(self.error(span, "arena_reset requires one argument"));
                 }
+                if self.regions.is_active_persistent(name) {
+                    return Err(self.error(span, "cannot reset an active persistent arena"));
+                }
+                self.regions.reset_persistent(name);
+                Ok(Value::Null)
+            }
+            Builtin::ArenaRun => {
                 if args.len() != 2 {
                     return Err(self.error(span, "arena_run requires an arena and a callable"));
                 }
-                let callback = &args[1];
-                if !matches!(callback, Value::BytecodeFunction(_) | Value::Builtin(_)) {
-                    return Err(self.error(span, "arena_run requires a callable"));
-                }
-                let budget = match fields.get("budget") {
-                    None | Some(Value::Null) => None,
-                    Some(v) => match v.as_usize_index() {
-                        Some(b) => Some(b),
-                        None => {
-                            return Err(
-                                self.error(span, "arena budget must be a non-negative integer")
-                            );
-                        }
-                    },
-                };
-                let strict = matches!(fields.get("strict"), Some(Value::Bool(true)));
-                if matches!(fields.get("persistent"), Some(Value::Bool(true))) {
-                    if self.regions.is_active_persistent(name) {
-                        return Err(self.error(span, "persistent arena is already active"));
-                    }
-                    let (id, parked_set) = self.regions.enter_persistent_arena(
-                        name,
-                        budget,
-                        strict,
-                        self.frames.len(),
-                    );
-                    let result = self.invoke_callable(callback, &[], span);
-                    let exit =
-                        self.regions
-                            .exit_persistent_arena(name.clone(), id, &parked_set, strict);
-                    let value = result?;
-                    exit.map_err(|msg| self.error(span, msg))?;
-                    return Ok(value);
-                }
-                let region =
-                    self.regions
-                        .enter_region(budget, Some(name), strict, true, self.frames.len());
-                let result = self.invoke_callable(callback, &[], span);
-                let exit = self.regions.exit_region(Some(region));
-                let value = result?;
-                exit.map_err(|msg| self.error(span, msg))?;
-                Ok(value)
+                self.exec_arena_run_parts(args[0].clone(), args[1].clone(), span)
             }
             other => eval_pure_builtin(other, args).map_err(|msg| self.error(span, msg)),
         }
+    }
+
+    pub(super) fn exec_arena_run_parts(
+        &mut self,
+        descriptor: Value<'static>,
+        callback: Value<'static>,
+        span: Span,
+    ) -> Result<Value<'static>, RuntimeError> {
+        let Value::Record(fields) = &descriptor else {
+            return Err(self.error(span, "an arena record from arena(...) is required"));
+        };
+        let Some(Value::String(name)) = fields.get("name") else {
+            return Err(self.error(span, "arena record requires a name string"));
+        };
+        if !matches!(callback, Value::BytecodeFunction(_) | Value::Builtin(_)) {
+            return Err(self.error(span, "arena_run requires a callable"));
+        }
+        let budget = match fields.get("budget") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_usize_index() {
+                Some(b) => Some(b),
+                None => {
+                    return Err(self.error(span, "arena budget must be a non-negative integer"));
+                }
+            },
+        };
+        let strict = matches!(fields.get("strict"), Some(Value::Bool(true)));
+        if matches!(fields.get("persistent"), Some(Value::Bool(true))) {
+            if self.regions.is_active_persistent(name) {
+                return Err(self.error(span, "persistent arena is already active"));
+            }
+            let (id, parked_set) =
+                self.regions
+                    .enter_persistent_arena(name, budget, strict, self.frames.len());
+            let result = match &callback {
+                Value::BytecodeFunction(handle) => {
+                    let closure = downcast_closure(handle);
+                    if closure.function.arity == 0 {
+                        self.run_closure(&closure, &[])
+                    } else {
+                        self.invoke_callable(&callback, &[], span)
+                    }
+                }
+                _ => self.invoke_callable(&callback, &[], span),
+            };
+            let exit = self
+                .regions
+                .exit_persistent_arena(name.clone(), id, &parked_set, strict);
+            let value = result?;
+            exit.map_err(|msg| self.error(span, msg))?;
+            return Ok(value);
+        }
+        let region = self
+            .regions
+            .enter_region(budget, Some(name), strict, true, self.frames.len());
+        let result = match &callback {
+            Value::BytecodeFunction(handle) => {
+                let closure = downcast_closure(handle);
+                if closure.function.arity == 0 {
+                    self.run_closure(&closure, &[])
+                } else {
+                    self.invoke_callable(&callback, &[], span)
+                }
+            }
+            _ => self.invoke_callable(&callback, &[], span),
+        };
+        let exit = self.regions.exit_region(Some(region));
+        let value = result?;
+        exit.map_err(|msg| self.error(span, msg))?;
+        Ok(value)
     }
 }

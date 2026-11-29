@@ -1,6 +1,8 @@
+#[cfg(feature = "vm")]
+use themoretheless_tokenizer_rush::evaluate_bytecode;
 use themoretheless_tokenizer_rush::{
     CancellationToken, ExecutionLimits, ModelProgram, Program, Value, analyze_calls, evaluate,
-    evaluate_bytecode, format_source, parse, rename_project_symbol, tokenize,
+    format_source, parse, rename_project_symbol, tokenize,
 };
 
 const LIMITS: ExecutionLimits = ExecutionLimits::new(10_000);
@@ -14,10 +16,13 @@ fn assert_both(source: &str, expected: Value<'static>) {
     );
     let ast_val =
         evaluate(source, 10_000).unwrap_or_else(|e| panic!("AST failed on:\n{source}\n{e:?}"));
-    let bc_val = evaluate_bytecode(source, 10_000)
-        .unwrap_or_else(|e| panic!("Bytecode failed on:\n{source}\n{e:?}"));
     assert_eq!(ast_val, expected, "AST mismatch for:\n{source}");
-    assert_eq!(bc_val, expected, "Bytecode mismatch for:\n{source}");
+    #[cfg(feature = "vm")]
+    {
+        let bc_val = evaluate_bytecode(source, 10_000)
+            .unwrap_or_else(|e| panic!("Bytecode failed on:\n{source}\n{e:?}"));
+        assert_eq!(bc_val, expected, "Bytecode mismatch for:\n{source}");
+    }
 }
 
 fn assert_both_err(source: &str, msg_substr: &str) {
@@ -34,13 +39,16 @@ fn assert_both_err(source: &str, msg_substr: &str) {
         "AST error {:?} did not contain {msg_substr:?}",
         ast_err.message
     );
-    let bc_err = evaluate_bytecode(source, 10_000)
-        .expect_err(&format!("expected Bytecode error for:\n{source}"));
-    assert!(
-        bc_err.message.contains(msg_substr),
-        "Bytecode error {:?} did not contain {msg_substr:?}",
-        bc_err.message
-    );
+    #[cfg(feature = "vm")]
+    {
+        let bc_err = evaluate_bytecode(source, 10_000)
+            .expect_err(&format!("expected Bytecode error for:\n{source}"));
+        assert!(
+            bc_err.message.contains(msg_substr),
+            "Bytecode error {:?} did not contain {msg_substr:?}",
+            bc_err.message
+        );
+    }
 }
 
 #[test]

@@ -1,8 +1,9 @@
 use std::{cell::RefCell, rc::Rc};
+#[cfg(feature = "vm")]
+use themoretheless_tokenizer_rush::evaluate_bytecode;
 use themoretheless_tokenizer_rush::{
     CancellationToken, ExecutionLimits, HostFunction, HostRegistration, OwnedScriptInstance,
-    Program, StateValue, Value, ValueType, analyze_host_calls, evaluate, evaluate_bytecode,
-    format_source,
+    Program, StateValue, Value, ValueType, analyze_host_calls, evaluate, format_source,
 };
 
 #[test]
@@ -348,14 +349,17 @@ fn try_block_enforces_boundary_diagnostics_type_inference_formatter_and_bytecode
         Value::Variant("Some", vec![Value::Number(15.)])
     );
 
-    // Bytecode VM explicitly rejects `try { ... }` instead of executing non-transactionally.
-    let err = evaluate_bytecode("try { Some(1) }", 1000).unwrap_err();
-    assert!(
-        err.message
-            .contains("try blocks are not supported in bytecode compilation"),
-        "{}",
-        err.message
-    );
+    #[cfg(feature = "vm")]
+    {
+        // Bytecode VM explicitly rejects `try { ... }` instead of executing non-transactionally.
+        let err = evaluate_bytecode("try { Some(1) }", 1000).unwrap_err();
+        assert!(
+            err.message
+                .contains("try blocks are not supported in bytecode compilation"),
+            "{}",
+            err.message
+        );
+    }
 }
 
 #[test]

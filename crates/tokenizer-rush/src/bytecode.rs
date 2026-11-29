@@ -7,6 +7,7 @@
 
 pub mod compiler;
 pub mod iterator;
+mod native;
 pub mod opcode;
 mod scalar_file;
 pub mod vm;
@@ -20,6 +21,7 @@ pub use iterator::{
     BytecodeIterator, BytecodeSequence, BytecodeSequenceSource, BytecodeSequenceStage,
     BytecodeStageKind,
 };
+pub(crate) use native::{downcast_closure, downcast_closure_ref, downcast_sequence};
 pub use opcode::{BytecodeClosure, BytecodeFunction, Chunk, Opcode, Upvalue, UpvalueDescriptor};
 pub use vm::Vm;
 
@@ -110,6 +112,15 @@ impl BytecodeProgram {
         limits: ExecutionLimits,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value<'static>, RuntimeError> {
+        if !limits.use_vm {
+            return Err(RuntimeError {
+                module: None,
+                span: themoretheless_tokenizer_core::Span::new(0, 0),
+                message: "Bytecode VM execution is disabled".into(),
+                stack: Vec::new(),
+                location: None,
+            });
+        }
         let mut vm = Vm::with_limits(limits, cancel);
         vm.run_closure(&self.entry, &[])
     }
@@ -119,6 +130,16 @@ impl BytecodeProgram {
 pub fn evaluate_bytecode(source: &str, budget: usize) -> Result<Value<'static>, RuntimeError> {
     let program = BytecodeProgram::compile(source)?;
     program.execute(budget)
+}
+
+impl crate::Program<'_> {
+    /// Prepare bytecode for a standalone file that needs only scalar operations.
+    ///
+    /// A caller must use the interpreter for programs requiring host inputs,
+    /// module linking, or interpreter-specific execution limits and reporting.
+    pub fn scalar_bytecode(&self) -> Option<BytecodeProgram> {
+        BytecodeProgram::compile_scalar_file(&self.parsed.module.items, &self.contracts)
+    }
 }
 
 #[cfg(test)]

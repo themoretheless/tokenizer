@@ -1,6 +1,6 @@
-use themoretheless_tokenizer_rush::{
-    InlineVec, Value, analyze_calls, evaluate, evaluate_bytecode, format_source,
-};
+#[cfg(feature = "vm")]
+use themoretheless_tokenizer_rush::evaluate_bytecode;
+use themoretheless_tokenizer_rush::{InlineVec, Value, analyze_calls, evaluate, format_source};
 
 fn assert_both(source: &str, expected: Value<'static>) {
     assert!(
@@ -10,10 +10,13 @@ fn assert_both(source: &str, expected: Value<'static>) {
     );
     let ast_val =
         evaluate(source, 5_000).unwrap_or_else(|e| panic!("AST failed on:\n{source}\n{e:?}"));
-    let bc_val = evaluate_bytecode(source, 5_000)
-        .unwrap_or_else(|e| panic!("Bytecode failed on:\n{source}\n{e:?}"));
     assert_eq!(ast_val, expected, "AST mismatch for:\n{source}");
-    assert_eq!(bc_val, expected, "Bytecode mismatch for:\n{source}");
+    #[cfg(feature = "vm")]
+    {
+        let bc_val = evaluate_bytecode(source, 5_000)
+            .unwrap_or_else(|e| panic!("Bytecode failed on:\n{source}\n{e:?}"));
+        assert_eq!(bc_val, expected, "Bytecode mismatch for:\n{source}");
+    }
 }
 
 fn assert_diagnostic(source: &str, code: &str) {
@@ -154,10 +157,12 @@ fn invalid_swizzles_are_rejected_statically_and_at_runtime() {
     // Runtime rejection when static types are untyped / dynamic
     let dyn_dup = "fn f(x) { let mut v = x; v.xx = vec2(1, 2); return v }\nf(vec3(1, 2, 3))";
     assert!(evaluate(dyn_dup, 1_000).is_err());
+    #[cfg(feature = "vm")]
     assert!(evaluate_bytecode(dyn_dup, 1_000).is_err());
 
     let dyn_oob = "fn f(x) { return x.z }\nf(vec2(1, 2))";
     assert!(evaluate(dyn_oob, 1_000).is_err());
+    #[cfg(feature = "vm")]
     assert!(evaluate_bytecode(dyn_oob, 1_000).is_err());
 }
 

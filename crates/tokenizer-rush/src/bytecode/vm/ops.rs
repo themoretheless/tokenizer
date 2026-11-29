@@ -1,7 +1,7 @@
 //! Arithmetic, bitwise, comparison, and superinstruction opcode handlers.
 use super::Vm;
 use crate::bytecode::opcode::Opcode;
-use crate::runtime::ops::{eval_unary_value, is_truthy};
+use crate::ops::{eval_unary_value, is_truthy};
 use crate::{RuntimeError, Value};
 use themoretheless_tokenizer_core::Span;
 
@@ -17,7 +17,7 @@ impl<'c> Vm<'c> {
     pub(super) fn exec_numeric_op(
         &mut self,
         op: Opcode,
-        frame_idx: usize,
+        stack_base: usize,
         span: Span,
     ) -> Result<(), RuntimeError> {
         match op {
@@ -222,6 +222,9 @@ impl<'c> Vm<'c> {
             }
             Opcode::CoerceInt => {
                 if let Some(slot) = self.stack.last_mut() {
+                    if matches!(slot, Value::Int(_)) {
+                        return Ok(());
+                    }
                     if let Some(i) = slot.as_exact_i64() {
                         *slot = Value::Int(i);
                     } else if let Value::List(items) = slot {
@@ -395,7 +398,7 @@ impl<'c> Vm<'c> {
             Opcode::ModImm(imm) => {
                 match self.stack.last_mut() {
                     Some(Value::Number(a)) => {
-                        let r = crate::runtime::ops::exact_remainder(*a, imm);
+                        let r = crate::ops::exact_remainder(*a, imm);
                         if r.is_finite() {
                             *a = r;
                             return Ok(());
@@ -518,7 +521,7 @@ impl<'c> Vm<'c> {
                 self.stack.push(res);
             }
             Opcode::LocalAddImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Number(a)) if (*a + imm).is_finite() => {
                         self.stack.push(Value::Number(*a + imm));
@@ -538,7 +541,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalSubImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Number(a)) if (*a - imm).is_finite() => {
                         self.stack.push(Value::Number(*a - imm));
@@ -558,7 +561,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalMulImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Number(a)) if (*a * imm).is_finite() => {
                         self.stack.push(Value::Number(*a * imm));
@@ -578,10 +581,10 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalModImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Number(a)) => {
-                        let rem = crate::runtime::ops::exact_remainder(*a, imm);
+                        let rem = crate::ops::exact_remainder(*a, imm);
                         if rem.is_finite() {
                             self.stack.push(Value::Number(rem));
                         } else {
@@ -603,7 +606,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalEqualImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Number(a)) => self.stack.push(Value::Bool(*a == imm)),
                     Some(Value::Int(a)) => {
@@ -619,7 +622,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalLessImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Number(a)) => self.stack.push(Value::Bool(*a < imm)),
                     Some(Value::Int(a)) => {
@@ -634,7 +637,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalLessEqualImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Number(a)) => self.stack.push(Value::Bool(*a <= imm)),
                     Some(Value::Int(a)) => {
@@ -785,7 +788,7 @@ impl<'c> Vm<'c> {
                 self.stack.push(res);
             }
             Opcode::LocalAddIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Int(a)) => {
                         if let Some(n) = a.checked_add(imm) {
@@ -802,7 +805,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalSubIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Int(a)) => {
                         if let Some(n) = a.checked_sub(imm) {
@@ -819,7 +822,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalMulIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Int(a)) => {
                         if let Some(n) = a.checked_mul(imm) {
@@ -836,7 +839,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalModIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Int(a)) => {
                         if let Some(n) = a.checked_rem(imm) {
@@ -853,7 +856,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalBitAndIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Int(a)) => self.stack.push(Value::Int(*a & imm)),
                     Some(other) => {
@@ -864,7 +867,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalEqualIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Int(a)) => self.stack.push(Value::Bool(*a == imm)),
                     Some(other) => {
@@ -875,7 +878,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalLessIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Int(a)) => self.stack.push(Value::Bool(*a < imm)),
                     Some(other) => {
@@ -886,7 +889,7 @@ impl<'c> Vm<'c> {
                 }
             }
             Opcode::LocalLessEqualIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get(idx) {
                     Some(Value::Int(a)) => self.stack.push(Value::Bool(*a <= imm)),
                     Some(other) => {
@@ -898,7 +901,7 @@ impl<'c> Vm<'c> {
             }
             Opcode::AddAssignLocal(slot) => {
                 let right = self.stack.pop().unwrap();
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match (self.stack.get_mut(idx), &right) {
                     (Some(Value::Number(a)), Value::Number(b)) if (*a + *b).is_finite() => {
                         *a += *b;
@@ -933,7 +936,7 @@ impl<'c> Vm<'c> {
             }
             Opcode::StoreAddLocal(slot) => {
                 let right = self.stack.pop().unwrap();
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match (self.stack.get_mut(idx), &right) {
                     (Some(Value::Number(a)), Value::Number(b)) if (*a + *b).is_finite() => {
                         *a += *b;
@@ -962,7 +965,7 @@ impl<'c> Vm<'c> {
                 self.stack[idx] = res;
             }
             Opcode::AddAssignLocalImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get_mut(idx) {
                     Some(Value::Number(a)) if (*a + imm).is_finite() => {
                         *a += imm;
@@ -985,7 +988,7 @@ impl<'c> Vm<'c> {
                 self.stack.push(res);
             }
             Opcode::StoreAddLocalImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 match self.stack.get_mut(idx) {
                     Some(Value::Number(a)) if (*a + imm).is_finite() => {
                         *a += imm;
@@ -1004,7 +1007,7 @@ impl<'c> Vm<'c> {
                 self.stack[idx] = res;
             }
             Opcode::AddAssignLocalIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 if let Some(Value::Int(a)) = self.stack.get_mut(idx)
                     && let Some(updated) = a.checked_add(imm)
                 {
@@ -1018,7 +1021,7 @@ impl<'c> Vm<'c> {
                 self.stack.push(res);
             }
             Opcode::StoreAddLocalIntImm(slot, imm) => {
-                let idx = self.frames[frame_idx].stack_base + slot as usize;
+                let idx = stack_base + slot as usize;
                 if let Some(Value::Int(a)) = self.stack.get_mut(idx)
                     && let Some(updated) = a.checked_add(imm)
                 {

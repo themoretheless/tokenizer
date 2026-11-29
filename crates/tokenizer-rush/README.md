@@ -3,7 +3,8 @@
 Rush editor engine with a dedicated lossless lexer, recovering parser and
 borrowing syntax tree. It checks the grammar below and reports syntax errors,
 including in both host token layers. An optional binding analysis pass checks
-duplicate declarations and immutable bindings. The experimental evaluator below
+duplicate declarations and immutable bindings, and reports unreachable
+statements after diverging control flow (`unreachable-statement`). The experimental evaluator below
 executes a functional subset with runtime contracts and portable graphics values.
 A compact [language contract](../../docs/rush-language-spec.md) defines executable semantics.
 Whole-program Hindley-Milner type inference remains planned; `ExecutionLimits::max_heap_bytes`,
@@ -116,7 +117,7 @@ legacy spellings. `Geometry`, `Row`, `T`, `print`, `where`, `select`, `count`,
   by `CoroutineScheduler::emit_with_payload`; `emit` supplies `null`. `await`
   outside an async body is a parse error (`await-outside-async`). Bytecode
   compilation rejects `async fn`, async closures and `await`: the VM has no
-  resumable coroutine frames (see `docs/rush-async-design.md`).
+  resumable coroutine frames (see `docs/rush-language-spec.md` and `../../PLAN.md`).
 
 ## Pipelines and match
 
