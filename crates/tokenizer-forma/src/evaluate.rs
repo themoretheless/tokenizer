@@ -634,13 +634,19 @@ where
             let raw_args = e["args"]
                 .as_array()
                 .ok_or_else(|| Diagnostic::new("invalid-call", "Некорректные аргументы"))?;
+            let Some(spec) = crate::builtins::lookup_pure_function(name) else {
+                return Err(Diagnostic::new(
+                    "unknown-function",
+                    format!("Неизвестная чистая функция {name}"),
+                ));
+            };
+            if !spec.accepts_arity(raw_args.len()) {
+                return Err(Diagnostic::new(
+                    "invalid-argument-count",
+                    format!("{name}: неверное число аргументов"),
+                ));
+            }
             if name == "coalesce" {
-                if raw_args.is_empty() {
-                    return Err(Diagnostic::new(
-                        "invalid-argument-count",
-                        "coalesce: неверное число аргументов",
-                    ));
-                }
                 for raw in raw_args {
                     let val = run(raw, true, next, resolver)?;
                     if !val.is_null() {
@@ -654,28 +660,6 @@ where
                 args.push(run(v, false, next, resolver)?);
             }
             let count = args.len();
-            let valid = match name {
-                "min" | "max" => count >= 1,
-                "merge" => count >= 2,
-                "remap" => count == 5,
-                "clamp" | "replace" | "find" | "lerp" => count == 3,
-                "plural" => count == 3 || count == 4,
-                "contains" | "includes" | "indexOf" | "startsWith" | "endsWith" | "split"
-                | "take" | "skip" | "range" | "pluck" | "alpha" | "lighten" | "darken"
-                | "saturate" | "desaturate" | "contrast" | "groupBy" | "pow" | "repeat"
-                | "chunk" | "zip" | "pick" | "omit" => count == 2,
-                "slice" | "mix" | "isValid" | "padStart" | "padEnd" | "truncate" => {
-                    count == 2 || count == 3
-                }
-                "join" | "formatNumber" | "sortBy" | "unique" => count == 1 || count == 2,
-                _ => count == 1,
-            };
-            if !valid {
-                return Err(Diagnostic::new(
-                    "invalid-argument-count",
-                    format!("{name}: неверное число аргументов"),
-                ));
-            }
             match name {
                 "String" => Ok(json!(text(&args[0])?)),
                 "Bool" => Ok(json!(truth(&args[0])?)),

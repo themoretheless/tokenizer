@@ -1,4 +1,5 @@
 //! Forma language frontend, shared by native applications and Studio/WASM.
+mod builtins;
 pub mod diagnostic;
 pub mod evaluate;
 pub mod frontend;

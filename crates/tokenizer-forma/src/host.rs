@@ -63,6 +63,7 @@ const FORMA_KEYWORDS: &[&str] = &[
     "forward",
     "apply",
     "override",
+    "sealed",
     "true",
     "false",
     "null",

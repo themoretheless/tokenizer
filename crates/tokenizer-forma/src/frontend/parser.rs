@@ -1375,10 +1375,11 @@ impl<'a> Parser<'a> {
     }
     fn document(&mut self, fragment: bool) -> R<V> {
         let mut d = json!({"name":"Preview","nodes":[],"designs":[],"uses":[],"states":[],"entries":[],"designBody":null,"overrides":{},"overrideTypes":{},"defaults":{},"defaultRanges":{},"base":null,"slots":{},"propDefinitions":{},"stateDefinitions":{},"eventDefinitions":{},"enums":{},"structs":{},"structConstraints":{},"lets":{},"tokens":{},"i18n":{},"styles":{},"slotDefinitions":{},"shortcuts":[],"matches":[],"forward":[]});
-        while (self.peek() == "#" && ["use", "design"].contains(&self.next()))
+        let mut sealed_component = false;
+        while (self.peek() == "#" && ["use", "design", "sealed"].contains(&self.next()))
             || (self.peek() == "#"
                 && self.tokens.get(self.i + 1).map(|t| t.text) == Some("[")
-                && ["use", "design"]
+                && ["use", "design", "sealed"]
                     .contains(&self.tokens.get(self.i + 2).map(|t| t.text).unwrap_or("")))
             || ["tokens", "i18n", "style", "enum", "struct", "use"].contains(&self.peek())
         {
@@ -1386,6 +1387,14 @@ impl<'a> Parser<'a> {
                 self.i += 1;
                 self.take("[")?;
                 let attr = self.take("")?;
+                if attr == "sealed" {
+                    if self.peek() == "(" {
+                        return self.err("Атрибут #[sealed] не принимает аргументов");
+                    }
+                    self.take("]")?;
+                    sealed_component = true;
+                    continue;
+                }
                 if attr != "design" && attr != "use" {
                     return self.err(format!("Неизвестный атрибут #[{attr}]"));
                 }
@@ -1399,6 +1408,16 @@ impl<'a> Parser<'a> {
             } else {
                 self.declaration(&mut d)?;
             }
+        }
+        if !fragment && self.peek() == "sealed" {
+            self.i += 1;
+            if self.peek() != "component" {
+                return self.err("Модификатор sealed применяется только к component");
+            }
+            sealed_component = true;
+        }
+        if sealed_component && (fragment || self.peek() != "component") {
+            return self.err("Модификатор #[sealed] / sealed применяется только к component");
         }
         if fragment {
             push(&mut d, "nodes", self.node(None, false)?)
@@ -1414,6 +1433,9 @@ impl<'a> Parser<'a> {
         } else if self.peek() == "component" {
             self.i += 1;
             let mut c = self.node(None, true)?;
+            if sealed_component {
+                d["sealed"] = json!(true);
+            }
             if nonempty(&c["bindings"]) || nonempty(&c["events"]) {
                 return self.err(
                     "На уровне component разрешены только значения свойств и объявления event",
