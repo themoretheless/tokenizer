@@ -399,17 +399,16 @@ fn data_limits_apply_to_files_and_test_suites() {
 #[cfg(unix)]
 #[test]
 fn closed_output_reports_io_error_without_panicking() {
-    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    // A pipe with its read end gone fails every write deterministically. A
+    // socket pair is not equivalent: the peer's close can race with the
+    // child's first write, and the write then succeeds.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
     let path = std::env::temp_dir().join(format!("rush-output-error-{}.r", std::process::id()));
     std::fs::write(&path, "polygon([vec2(0,0),vec2(1,0),vec2(0,1)])").unwrap();
-    let (writer, reader) = UnixStream::pair().unwrap();
-    // Shutdown also affects descriptors briefly inherited by concurrent child launches.
-    reader.shutdown(std::net::Shutdown::Both).unwrap();
-    drop(reader);
-    let fd: OwnedFd = writer.into();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_rush"))
         .arg(&path)
-        .stdout(std::process::Stdio::from(fd))
+        .stdout(std::process::Stdio::from(writer))
         .output()
         .unwrap();
     assert!(!output.status.success());
