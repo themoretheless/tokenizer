@@ -912,7 +912,11 @@ mod tests {
         assert_eq!(codes(&VTT_ENGINE, source), ["missing-signature"]);
         assert!(codes(&ENGINE, "1\n00:00:01,000 --> 00:00:02,000\nHi\n").is_empty());
         // SubRip has no signature to miss.
-        assert!(!codes(&ENGINE, source).contains(&"missing-signature".to_string()));
+        assert!(
+            !codes(&ENGINE, source)
+                .iter()
+                .any(|code| code == "missing-signature")
+        );
     }
 
     #[test]
@@ -1294,14 +1298,18 @@ mod tests {
         // SubRip bytes under WebVTT: the signature is missing and every
         // comma-separated timestamp is malformed.
         let srt_as_vtt = codes(&VTT_ENGINE, SRT_SAMPLE);
-        assert!(srt_as_vtt.contains(&"missing-signature".to_string()));
-        assert!(srt_as_vtt.contains(&"malformed-timestamp".to_string()));
+        assert!(srt_as_vtt.iter().any(|code| code == "missing-signature"));
+        assert!(srt_as_vtt.iter().any(|code| code == "malformed-timestamp"));
         // WebVTT bytes under SubRip: the header and the block markers are
         // unfinished cues, and the dot-separated timestamps are malformed.
         let vtt_as_srt = codes(&ENGINE, VTT_SAMPLE);
-        assert!(vtt_as_srt.contains(&"missing-timing-line".to_string()));
-        assert!(vtt_as_srt.contains(&"malformed-timestamp".to_string()));
-        assert!(vtt_as_srt.contains(&"unexpected-timing-text".to_string()));
+        assert!(vtt_as_srt.iter().any(|code| code == "missing-timing-line"));
+        assert!(vtt_as_srt.iter().any(|code| code == "malformed-timestamp"));
+        assert!(
+            vtt_as_srt
+                .iter()
+                .any(|code| code == "unexpected-timing-text")
+        );
         // Neither reads the other's identity line as its own.
         assert_eq!(
             kinds(&ENGINE, "1\n00:00:01,000 --> 00:00:02,000\n", false)

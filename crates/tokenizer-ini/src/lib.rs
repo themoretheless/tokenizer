@@ -427,10 +427,16 @@ mod tests {
             "padding",
             "record-break",
         ] {
-            assert!(found.contains(&expected.to_string()), "missing {expected}");
+            assert!(
+                found.iter().any(|code| code == expected),
+                "missing {expected}"
+            );
         }
         assert_in_vocabulary(&found, &INI_FORBIDDEN);
-        assert!(!found.contains(&"error".to_string()), "the sample is clean");
+        assert!(
+            !found.iter().any(|code| code == "error"),
+            "the sample is clean"
+        );
         assert!(
             !found
                 .iter()
@@ -451,7 +457,10 @@ mod tests {
             "padding",
             "record-break",
         ] {
-            assert!(found.contains(&expected.to_string()), "missing {expected}");
+            assert!(
+                found.iter().any(|code| code == expected),
+                "missing {expected}"
+            );
         }
         assert_in_vocabulary(&found, &PROPERTIES_FORBIDDEN);
     }
@@ -672,31 +681,45 @@ mod tests {
         assert_eq!(ini("a:b"), vec!["key"]);
 
         // Continuations: indented lines in INI, backslashes in properties.
-        assert!(ini("k = 1\n  two\n").contains(&"line-continuation".to_string()));
         assert!(
-            !properties("k = 1\n  two\n").contains(&"line-continuation".to_string()),
+            ini("k = 1\n  two\n")
+                .iter()
+                .any(|code| code == "line-continuation")
+        );
+        assert!(
+            !properties("k = 1\n  two\n")
+                .iter()
+                .any(|code| code == "line-continuation"),
             "an indent is a new entry in properties"
         );
         assert!(
-            properties("k = 1\\\nnext = 2\n").contains(&"line-continuation".to_string()),
+            properties("k = 1\\\nnext = 2\n")
+                .iter()
+                .any(|code| code == "line-continuation"),
             "a backslash joins the next line only in properties"
         );
         assert!(
-            !ini("k = 1\\\nnext = 2\n").contains(&"line-continuation".to_string()),
+            !ini("k = 1\\\nnext = 2\n")
+                .iter()
+                .any(|code| code == "line-continuation"),
             "the same trailing backslash is INI value text, so `next` starts fresh"
         );
 
         // Escapes and quotes belong to opposite dialects.
         assert!(
-            properties("k = a\\tb").contains(&"escape-sequence".to_string()),
+            properties("k = a\\tb")
+                .iter()
+                .any(|code| code == "escape-sequence"),
             "properties decodes escapes into their own tokens"
         );
         assert!(
-            !ini("k = a\\tb").contains(&"escape-sequence".to_string()),
+            !ini("k = a\\tb")
+                .iter()
+                .any(|code| code == "escape-sequence"),
             "INI keeps the backslash inside the value"
         );
-        assert!(ini("k = \"a;b\"").contains(&"quote".to_string()));
-        assert!(!properties("k = \"a;b\"").contains(&"quote".to_string()));
+        assert!(ini("k = \"a;b\"").iter().any(|code| code == "quote"));
+        assert!(!properties("k = \"a;b\"").iter().any(|code| code == "quote"));
         assert_eq!(
             ini("k = \"a;b\""),
             vec![
