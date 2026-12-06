@@ -377,7 +377,11 @@ impl HostLanguage for FormaHost {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze_forma(source, opts, false)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze_forma(source, opts, false),
+            source,
+            opts.limits,
+        )
     }
 
     fn semantic_tokens(
@@ -385,7 +389,11 @@ impl HostLanguage for FormaHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze_forma(source, opts, true)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze_forma(source, opts, true),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -393,7 +401,10 @@ impl HostLanguage for FormaHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        Ok(analyze_forma(source, opts, true)?.diagnostics)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            Ok(analyze_forma(source, opts, true)?.diagnostics),
+            opts.limits,
+        )
     }
 }
 

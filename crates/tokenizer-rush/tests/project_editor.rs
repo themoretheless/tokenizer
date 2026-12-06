@@ -165,3 +165,52 @@ fn project_graph_allows_shared_dependencies_and_rejects_duplicate_registrations(
             .any(|d| d.code == "duplicate-module")
     }));
 }
+
+#[test]
+fn shorthand_renames_keep_keys_and_bindings_distinct() {
+    let source = "struct S { x: number }; let x = 1; let s = S({x}); let t = {..s, x}; fn read({x}: S) -> number { return x }; read(t)";
+    let program = Program::compile(source).unwrap();
+    let registry = [("main", &program)];
+    let apply = |offset, name| {
+        let mut edited = source.to_owned();
+        let edits = rename_project_symbol(&registry, "main", offset, name).unwrap();
+        for edit in edits.iter().rev() {
+            edited.replace_range(edit.span.range(), &edit.replacement);
+        }
+        assert_eq!(
+            themoretheless_tokenizer_rush::evaluate(&edited, 1000).unwrap(),
+            themoretheless_tokenizer_rush::Value::Number(1.)
+        );
+        edited
+    };
+    let local = apply(source.find("let x").unwrap() + 4, "value");
+    assert!(local.contains("S({x: value})"), "{local}");
+    assert!(local.contains("{..s, x: value}"), "{local}");
+    let field = apply(source.find("x: number").unwrap(), "count");
+    assert!(field.contains("S({count: x})"), "{field}");
+    assert!(field.contains("{..s, count: x}"), "{field}");
+    assert!(field.contains("fn read({count: x}"), "{field}");
+
+    let binding = apply(source.find("read({x}").unwrap() + "read({".len(), "item");
+    assert!(binding.contains("fn read({x: item}"), "{binding}");
+    assert!(binding.contains("return item"), "{binding}");
+}
+
+#[test]
+fn shorthand_fields_round_trip_through_format_and_execution() {
+    let source = "let x = 2; let y = 3; fn sum(record) { let {x, y} = record; return match {x, y} { {x, y} => x + y, _ => 0 } }; sum({x, y})";
+    let formatted = themoretheless_tokenizer_rush::format_source(source).unwrap();
+    assert!(formatted.contains("{x, y}"), "{formatted}");
+    let expected = themoretheless_tokenizer_rush::Value::Number(5.);
+    for source in [source, &formatted] {
+        assert_eq!(
+            themoretheless_tokenizer_rush::evaluate(source, 1000).unwrap(),
+            expected
+        );
+        #[cfg(feature = "vm")]
+        assert_eq!(
+            themoretheless_tokenizer_rush::evaluate_bytecode(source, 1000).unwrap(),
+            expected
+        );
+    }
+}

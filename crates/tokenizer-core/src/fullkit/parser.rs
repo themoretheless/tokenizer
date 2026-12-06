@@ -1,6 +1,6 @@
 //! Silent-recovery recursive-descent + Pratt parser over [`LexToken`] slices.
 
-use crate::Span;
+use crate::{Diagnostic, Span};
 
 use super::{
     ast::{Block, Expr, Item, LitKind, Module, Parse, Stmt, expr_span, item_span, stmt_span},
@@ -26,20 +26,33 @@ const BUILTIN_DECL_KWS: &[&str] = &[
     "let", "var", "const", "val", "mut", "final", "dim", "local", "my",
 ];
 
+/// Maximum recursion depth accepted by the shared parser. The ceiling keeps
+/// adversarial nesting from exhausting the native stack; deeper input is
+/// reported as a `depth-limit` diagnostic and parsed on a best-effort basis.
+const MAX_PARSE_DEPTH: usize = 128;
+
 struct Parser<'s, 't> {
     source: &'s str,
     tokens: &'t [LexToken],
     pos: usize,
     profile: FullProfile,
+    max_depth: usize,
+    depth: usize,
+    depth_span: Option<Span>,
 }
 
 impl<'s, 't> Parser<'s, 't> {
-    fn new(source: &'s str, lexed: &'t Lexed, profile: FullProfile) -> Self {
+    fn new(source: &'s str, lexed: &'t Lexed, profile: FullProfile, max_depth: usize) -> Self {
         let mut parser = Self {
             source,
             tokens: &lexed.tokens,
             pos: 0,
             profile,
+            // A host may tighten the ceiling that protects the native stack,
+            // never raise it past the depth the recursive descent is sized for.
+            max_depth: max_depth.clamp(1, MAX_PARSE_DEPTH),
+            depth: 0,
+            depth_span: None,
         };
         parser.skip_trivia();
         parser
@@ -145,6 +158,33 @@ impl<'s, 't> Parser<'s, 't> {
     #[inline]
     fn text_of(&self, t: LexToken) -> &'s str {
         t.span.slice(self.source).unwrap_or("")
+    }
+
+    fn note_depth_limit(&mut self) {
+        if self.depth_span.is_none() {
+            self.depth_span = Some(
+                self.peek()
+                    .map_or(Span::new(self.source.len(), self.source.len()), |t| t.span),
+            );
+        }
+    }
+
+    /// Returns the span the synthesized `Error` node must carry when the depth
+    /// ceiling is hit, or `None` while there is still room. The span is the
+    /// token about to be consumed, never `source.len()`, so an enclosing
+    /// expression cannot build a node whose start is past its end.
+    fn depth_exceeded(&mut self) -> Option<Span> {
+        if self.depth < self.max_depth {
+            return None;
+        }
+        let span = self
+            .peek()
+            .map_or(Span::new(self.source.len(), self.source.len()), |t| t.span);
+        self.note_depth_limit();
+        // Consume one token so callers that retry on the same position still
+        // make progress; the outer statement loop drains the rest.
+        self.bump();
+        Some(span)
     }
 
     fn parse_decl_body(&mut self, fallback_span: Span, eat_semi: bool) -> Block<'s> {
@@ -307,6 +347,16 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     fn parse_stmt(&mut self) -> Stmt<'s> {
+        if let Some(span) = self.depth_exceeded() {
+            return Stmt::Error { span };
+        }
+        self.depth += 1;
+        let stmt = self.parse_stmt_inner();
+        self.depth -= 1;
+        stmt
+    }
+
+    fn parse_stmt_inner(&mut self) -> Stmt<'s> {
         if self.at_kw("return") {
             let t = self.bump().unwrap();
             let value = if self.peek().is_some()
@@ -408,6 +458,16 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     fn parse_if(&mut self) -> Stmt<'s> {
+        if let Some(span) = self.depth_exceeded() {
+            return Stmt::Error { span };
+        }
+        self.depth += 1;
+        let stmt = self.parse_if_inner();
+        self.depth -= 1;
+        stmt
+    }
+
+    fn parse_if_inner(&mut self) -> Stmt<'s> {
         let t = self.bump().unwrap();
         let cond = if self.eat_text("(") {
             let c = self.parse_expr(0);
@@ -442,6 +502,16 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     fn parse_expr(&mut self, min_bp: u8) -> Expr<'s> {
+        if let Some(span) = self.depth_exceeded() {
+            return Expr::Error { span };
+        }
+        self.depth += 1;
+        let expr = self.parse_expr_inner(min_bp);
+        self.depth -= 1;
+        expr
+    }
+
+    fn parse_expr_inner(&mut self, min_bp: u8) -> Expr<'s> {
         let mut lhs = self.parse_prefix();
         while let Some(op) = self.peek() {
             let text = self.text_of(op);
@@ -515,6 +585,16 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     fn parse_prefix(&mut self) -> Expr<'s> {
+        if let Some(span) = self.depth_exceeded() {
+            return Expr::Error { span };
+        }
+        self.depth += 1;
+        let expr = self.parse_prefix_inner();
+        self.depth -= 1;
+        expr
+    }
+
+    fn parse_prefix_inner(&mut self) -> Expr<'s> {
         let Some(t) = self.peek() else {
             return Expr::Error {
                 span: Span::new(self.source.len(), self.source.len()),
@@ -692,16 +772,117 @@ pub fn parse_full_with_lookup<'s>(
     profile: &FullProfile,
     lookup: Option<&KeywordLookup>,
 ) -> Parse<'s> {
+    parse_full_with_lookup_depth(source, profile, lookup, MAX_PARSE_DEPTH)
+}
+
+/// Full lex + parse with an explicit recursion cap.
+#[must_use]
+pub fn parse_full_with_lookup_depth<'s>(
+    source: &'s str,
+    profile: &FullProfile,
+    lookup: Option<&KeywordLookup>,
+    max_depth: usize,
+) -> Parse<'s> {
     let lexed = lex_full_with_lookup(source, profile, lookup);
-    let module = {
-        let mut parser = Parser::new(source, &lexed, *profile);
-        parser.parse_module()
+    let (module, depth_span) = {
+        let mut parser = Parser::new(source, &lexed, *profile, max_depth);
+        let module = parser.parse_module();
+        (module, parser.depth_span)
     };
-    let diagnostics = lexed.diagnostics.clone();
+    let mut diagnostics = lexed.diagnostics.clone();
+    if let Some(span) = depth_span {
+        diagnostics.push(Diagnostic::new(
+            span,
+            "depth-limit",
+            "Source nesting limit exceeded",
+        ));
+    }
     Parse {
         source,
         lexed,
         module,
         diagnostics,
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+    use crate::fullkit::FullProfile;
+
+    #[test]
+    fn adversarial_nesting_is_capped_instead_of_overflowing() {
+        for source in [
+            format!("{}1{}", "(".repeat(5_000), ")".repeat(5_000)),
+            format!("{}1", "!".repeat(5_000)),
+            format!("{}1", "if 1 ".repeat(5_000)),
+            format!("{}1", "if (1) ".repeat(5_000)),
+        ] {
+            let parsed = parse_full(&source, &FullProfile::DEFAULT);
+            assert!(
+                parsed.diagnostics.iter().any(|d| d.code == "depth-limit"),
+                "no depth-limit for {} bytes",
+                source.len()
+            );
+            assert!(!parsed.is_valid());
+        }
+    }
+
+    fn assert_expr_spans(expr: &Expr<'_>, source: &str) {
+        let span = expr_span(expr);
+        assert!(
+            span.start <= span.end && span.is_valid_for(source),
+            "invalid expression span {span:?} in {source:?}"
+        );
+        match expr {
+            Expr::Paren { expr, .. } | Expr::Unary { expr, .. } => assert_expr_spans(expr, source),
+            Expr::Member { object, .. } => assert_expr_spans(object, source),
+            Expr::Binary { left, right, .. } => {
+                assert_expr_spans(left, source);
+                assert_expr_spans(right, source);
+            }
+            Expr::Call { callee, args, .. } => {
+                assert_expr_spans(callee, source);
+                for arg in args {
+                    assert_expr_spans(arg, source);
+                }
+            }
+            Expr::Index { object, index, .. } => {
+                assert_expr_spans(object, source);
+                assert_expr_spans(index, source);
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn capped_expressions_keep_spans_inside_the_source() {
+        for depth in [62, 63, 64, 128] {
+            let source = format!("{}x.y", "(".repeat(depth));
+            let parsed = parse_full(&source, &FullProfile::DEFAULT);
+            assert!(!parsed.module.items.is_empty(), "{depth}");
+            for item in &parsed.module.items {
+                if let Item::Statement(Stmt::Expr { span, expr }) = item {
+                    assert!(span.is_valid_for(&source), "{depth}: {span:?}");
+                    assert_expr_spans(expr, &source);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_host_budget_above_the_cap_cannot_defeat_the_stack_guard() {
+        let source = format!("{}1{}", "(".repeat(5_000), ")".repeat(5_000));
+        let parsed = parse_full_with_lookup_depth(&source, &FullProfile::DEFAULT, None, usize::MAX);
+        assert!(
+            parsed.diagnostics.iter().any(|d| d.code == "depth-limit"),
+            "no depth-limit for a widened host budget: {:?}",
+            parsed
+                .diagnostics
+                .iter()
+                .map(|d| d.code)
+                .collect::<Vec<_>>()
+        );
+        assert!(!parsed.is_valid());
     }
 }

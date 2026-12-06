@@ -294,3 +294,56 @@ fn duplicate_scoped_keys_use_the_last_value_without_double_charging() {
         Value::Variant("Ok", vec![Value::String(last)])
     );
 }
+#[test]
+fn timeout_holds_when_a_detached_descendant_keeps_the_pipes_open() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rush-sys-timeout-{stamp}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("escape.sh");
+    let marker = dir.join("detached");
+    // The detached sleeper leaves the process group, so killing the group cannot
+    // close the pipe, and the pipeline keeps its stdout write end for six seconds.
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nperl -MPOSIX -e 'setsid(); open(my $f, q(>), q({})); close $f; exec {{q(/bin/sleep)}} q(/bin/sleep), 6' &\nsleep 6\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let source = format!(
+        "import sys; sys.run('/bin/sh', ['{}'], '')",
+        script.display()
+    );
+    let start = std::time::Instant::now();
+    let value = run(
+        &source,
+        SysLimits {
+            timeout: Duration::from_millis(300),
+            ..Default::default()
+        },
+        &CancellationToken::default(),
+    );
+    let elapsed = start.elapsed();
+    let marker_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !marker.exists() && std::time::Instant::now() < marker_deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let detached = marker.exists();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let Value::Variant("Err", details) = value else {
+        panic!("expected a timeout error, got {value:?}");
+    };
+    assert_eq!(details[0], Value::String("Process timeout exceeded".into()));
+    assert!(
+        detached,
+        "test did not exercise the detached-descendant path; perl -MPOSIX is required"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "waited {elapsed:?} past the 300ms limit"
+    );
+}

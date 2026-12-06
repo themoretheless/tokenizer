@@ -74,8 +74,16 @@ impl<'s> Compiler<'s> {
                 self.current().coerce_return_int =
                     result.as_ref().is_some_and(type_annotation_has_int);
                 for (p_idx, p) in parameters.iter().enumerate() {
-                    if let Some(p_name) = extract_pattern_name(&p.pattern) {
-                        self.current().declare_param(p_name, p_idx as u32);
+                    match extract_pattern_name(&p.pattern) {
+                        Some(p_name) => self.current().declare_param(p_name, p_idx as u32),
+                        // A destructured parameter binds through the shared
+                        // unpacking path; without it the body failed with
+                        // `Undefined variable` while the tree-walk worked.
+                        None => self.compile_destructure_binding(
+                            &p.pattern,
+                            p_idx as u32,
+                            p.pattern.span,
+                        )?,
                     }
                     if p.ty.as_ref().is_some_and(type_annotation_has_int) {
                         self.current()
@@ -203,7 +211,12 @@ impl<'s> Compiler<'s> {
             StmtKind::While { condition, body } => {
                 let start_ip = self.current().chunk.code.len();
                 self.compile_expr(condition)?;
-                let exit_jump = self.current().chunk.emit(Opcode::JumpIfFalse(0), stmt.span);
+                // `JumpIfFalse` reports its own instruction span; use the
+                // condition so both engines point at the offending operand.
+                let exit_jump = self
+                    .current()
+                    .chunk
+                    .emit(Opcode::JumpIfFalse(0), condition.span);
                 let scope_depth = self.current_ref().scope_depth;
                 let region_depth = self.current_ref().region_scopes.len();
                 self.current().loops.push(LoopContext {

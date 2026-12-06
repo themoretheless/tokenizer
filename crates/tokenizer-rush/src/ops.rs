@@ -2,6 +2,14 @@
 use crate::Value;
 use std::fmt::Write as _;
 
+pub(crate) fn option_payload(value: Value<'_>) -> Result<Option<Value<'_>>, &'static str> {
+    match value {
+        Value::Variant("Some", mut items) if items.len() == 1 => Ok(items.pop()),
+        Value::Variant("None", items) if items.is_empty() => Ok(None),
+        _ => Err("?? requires an Option on the left"),
+    }
+}
+
 /// Integer operands within the exact f64 range avoid libm fmod.
 /// The remainder has the dividend's sign, including zero; other operands use fmod.
 #[inline]

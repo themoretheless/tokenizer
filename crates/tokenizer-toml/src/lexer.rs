@@ -445,6 +445,10 @@ impl<'source> Lexer<'source> {
                 let start = self.cursor;
                 self.cursor = self.source.len();
                 self.push(SyntaxKind::Error, start, self.cursor);
+                // The cover must read as an error so hosts (and the facade's
+                // idempotency check) can tell a truncated stream from a real
+                // error token at the same position.
+                self.mark_last_error();
                 self.problem(LexDiagnosticKind::TokenLimitExceeded, start, self.cursor);
                 self.truncated = true;
                 break;
@@ -1217,7 +1221,7 @@ impl<'source> Lexer<'source> {
                 self.cursor += 1;
             }
             if self.cursor == digits_start {
-                let end = self.cursor.max(digits_start + 1).min(self.source.len());
+                let end = self.cursor;
                 self.push(SyntaxKind::Float, start, end);
                 self.mark_last_error();
                 self.problem(

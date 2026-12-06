@@ -264,7 +264,11 @@ impl HostLanguage for Host {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, Options::INI, source, opts, false)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, Options::INI, source, opts, false),
+            source,
+            opts.limits,
+        )
     }
 
     fn semantic_tokens(
@@ -272,7 +276,11 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, Options::INI, source, opts, true)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, Options::INI, source, opts, true),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -280,7 +288,10 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        diagnose(&DESCRIPTOR, Options::INI, source, opts)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            diagnose(&DESCRIPTOR, Options::INI, source, opts),
+            opts.limits,
+        )
     }
 }
 
@@ -290,12 +301,16 @@ impl HostLanguage for PropertiesHost {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze(
-            &PROPERTIES_DESCRIPTOR,
-            Options::PROPERTIES,
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(
+                &PROPERTIES_DESCRIPTOR,
+                Options::PROPERTIES,
+                source,
+                opts,
+                false,
+            ),
             source,
-            opts,
-            false,
+            opts.limits,
         )
     }
 
@@ -304,12 +319,16 @@ impl HostLanguage for PropertiesHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze(
-            &PROPERTIES_DESCRIPTOR,
-            Options::PROPERTIES,
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(
+                &PROPERTIES_DESCRIPTOR,
+                Options::PROPERTIES,
+                source,
+                opts,
+                true,
+            ),
             source,
-            opts,
-            true,
+            opts.limits,
         )
     }
 
@@ -318,7 +337,10 @@ impl HostLanguage for PropertiesHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        diagnose(&PROPERTIES_DESCRIPTOR, Options::PROPERTIES, source, opts)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            diagnose(&PROPERTIES_DESCRIPTOR, Options::PROPERTIES, source, opts),
+            opts.limits,
+        )
     }
 }
 
@@ -427,10 +449,16 @@ mod tests {
             "padding",
             "record-break",
         ] {
-            assert!(found.contains(&expected.to_string()), "missing {expected}");
+            assert!(
+                found.iter().any(|kind| kind.as_str() == expected),
+                "missing {expected}"
+            );
         }
         assert_in_vocabulary(&found, &INI_FORBIDDEN);
-        assert!(!found.contains(&"error".to_string()), "the sample is clean");
+        assert!(
+            !found.iter().any(|kind| kind.as_str() == "error"),
+            "the sample is clean"
+        );
         assert!(
             !found
                 .iter()
@@ -451,7 +479,10 @@ mod tests {
             "padding",
             "record-break",
         ] {
-            assert!(found.contains(&expected.to_string()), "missing {expected}");
+            assert!(
+                found.iter().any(|kind| kind.as_str() == expected),
+                "missing {expected}"
+            );
         }
         assert_in_vocabulary(&found, &PROPERTIES_FORBIDDEN);
     }
@@ -672,31 +703,53 @@ mod tests {
         assert_eq!(ini("a:b"), vec!["key"]);
 
         // Continuations: indented lines in INI, backslashes in properties.
-        assert!(ini("k = 1\n  two\n").contains(&"line-continuation".to_string()));
         assert!(
-            !properties("k = 1\n  two\n").contains(&"line-continuation".to_string()),
+            ini("k = 1\n  two\n")
+                .iter()
+                .any(|kind| kind.as_str() == "line-continuation")
+        );
+        assert!(
+            !properties("k = 1\n  two\n")
+                .iter()
+                .any(|kind| kind.as_str() == "line-continuation"),
             "an indent is a new entry in properties"
         );
         assert!(
-            properties("k = 1\\\nnext = 2\n").contains(&"line-continuation".to_string()),
+            properties("k = 1\\\nnext = 2\n")
+                .iter()
+                .any(|kind| kind.as_str() == "line-continuation"),
             "a backslash joins the next line only in properties"
         );
         assert!(
-            !ini("k = 1\\\nnext = 2\n").contains(&"line-continuation".to_string()),
+            !ini("k = 1\\\nnext = 2\n")
+                .iter()
+                .any(|kind| kind.as_str() == "line-continuation"),
             "the same trailing backslash is INI value text, so `next` starts fresh"
         );
 
         // Escapes and quotes belong to opposite dialects.
         assert!(
-            properties("k = a\\tb").contains(&"escape-sequence".to_string()),
+            properties("k = a\\tb")
+                .iter()
+                .any(|kind| kind.as_str() == "escape-sequence"),
             "properties decodes escapes into their own tokens"
         );
         assert!(
-            !ini("k = a\\tb").contains(&"escape-sequence".to_string()),
+            !ini("k = a\\tb")
+                .iter()
+                .any(|kind| kind.as_str() == "escape-sequence"),
             "INI keeps the backslash inside the value"
         );
-        assert!(ini("k = \"a;b\"").contains(&"quote".to_string()));
-        assert!(!properties("k = \"a;b\"").contains(&"quote".to_string()));
+        assert!(
+            ini("k = \"a;b\"")
+                .iter()
+                .any(|kind| kind.as_str() == "quote")
+        );
+        assert!(
+            !properties("k = \"a;b\"")
+                .iter()
+                .any(|kind| kind.as_str() == "quote")
+        );
         assert_eq!(
             ini("k = \"a;b\""),
             vec![

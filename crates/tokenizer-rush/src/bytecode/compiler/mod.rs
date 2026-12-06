@@ -8,7 +8,7 @@ mod stmt;
 use crate::bytecode::opcode::{
     BytecodeFunction, Chunk, Opcode, StructDescriptor, UpvalueDescriptor,
 };
-use crate::ops::{eval_binary_values, eval_unary_value, is_truthy};
+use crate::ops::{eval_binary_values, eval_unary_value};
 use crate::runtime::builtins::lookup_builtin;
 use crate::{Builtin, Expr, ExprKind, RuntimeError, Stmt, Value};
 use std::rc::Rc;
@@ -41,7 +41,7 @@ pub(crate) fn try_eval_const(expr: &Expr<'_>) -> Option<Value<'static>> {
                 return crate::runtime::parse_neg_int_literal(text).map(Value::Int);
             }
             let inner = try_eval_const(value)?;
-            eval_unary_value(operator, inner, false).ok()
+            eval_unary_value(operator, inner, true).ok()
         }
         ExprKind::Binary {
             operator,
@@ -50,17 +50,23 @@ pub(crate) fn try_eval_const(expr: &Expr<'_>) -> Option<Value<'static>> {
         } => {
             let l = try_eval_const(left)?;
             if *operator == "&&" {
-                return if !is_truthy(&l) {
-                    Some(l)
-                } else {
-                    try_eval_const(right)
+                return match l {
+                    Value::Bool(false) => Some(Value::Bool(false)),
+                    Value::Bool(true) => match try_eval_const(right) {
+                        Some(r @ Value::Bool(_)) => Some(r),
+                        _ => None,
+                    },
+                    _ => None,
                 };
             }
             if *operator == "||" {
-                return if is_truthy(&l) {
-                    Some(l)
-                } else {
-                    try_eval_const(right)
+                return match l {
+                    Value::Bool(true) => Some(Value::Bool(true)),
+                    Value::Bool(false) => match try_eval_const(right) {
+                        Some(r @ Value::Bool(_)) => Some(r),
+                        _ => None,
+                    },
+                    _ => None,
                 };
             }
             let r = try_eval_const(right)?;
@@ -71,12 +77,10 @@ pub(crate) fn try_eval_const(expr: &Expr<'_>) -> Option<Value<'static>> {
             then_value,
             else_value,
         } => {
-            let cond = try_eval_const(condition)?;
-            if is_truthy(&cond) {
-                try_eval_const(then_value)
-            } else {
-                try_eval_const(else_value)
-            }
+            let Value::Bool(cond) = try_eval_const(condition)? else {
+                return None;
+            };
+            try_eval_const(if cond { then_value } else { else_value })
         }
         _ => None,
     }

@@ -447,7 +447,13 @@ impl Lexer<'_> {
                     (self.escape_stop(start, 4), TokenFlags::HAS_ERROR)
                 }
             }
-            _ => (start + 2, TokenFlags::HAS_ERROR),
+            _ => {
+                let mut end = start + 2;
+                while self.peek(end).is_some_and(|byte| byte & 0xc0 == 0x80) {
+                    end += 1;
+                }
+                (end, TokenFlags::HAS_ERROR)
+            }
         }
     }
 
@@ -693,10 +699,23 @@ fn char_width(byte: u8) -> usize {
     }
 }
 
+/// How deeply `${...}` may nest inside one interpolation. The scan recurses per
+/// nested interpolation, so adversarial input needs a ceiling like the other
+/// recursive readers.
+const MAX_INTERPOLATION_DEPTH: usize = 32;
+
 /// Position just past the `}` closing the interpolation whose content starts
 /// at `start`, tracking nested braces, quoted strings and inner `${...}`.
-/// `None` means the input ends first.
+/// `None` means the input ends first or nests past [`MAX_INTERPOLATION_DEPTH`];
+/// both callers turn that into a flagged interpolation token.
 fn interpolation_end(bytes: &[u8], start: usize) -> Option<usize> {
+    interpolation_end_at(bytes, start, 0)
+}
+
+fn interpolation_end_at(bytes: &[u8], start: usize, nesting: usize) -> Option<usize> {
+    if nesting > MAX_INTERPOLATION_DEPTH {
+        return None;
+    }
     let mut depth = 1usize;
     let mut i = start;
     while i < bytes.len() {
@@ -726,7 +745,7 @@ fn interpolation_end(bytes: &[u8], start: usize) -> Option<usize> {
                 i += 1;
             }
             b'$' if bytes.get(i + 1) == Some(&b'{') => {
-                let inner = interpolation_end(bytes, i + 2)?;
+                let inner = interpolation_end_at(bytes, i + 2, nesting + 1)?;
                 i = inner;
             }
             _ => i += 1,
@@ -1089,5 +1108,20 @@ mod tests {
             }
             assert_lossless(&sample[..cut]);
         }
+    }
+
+    #[test]
+    fn deeply_nested_interpolations_stay_bounded_and_lossless() {
+        let source = format!("a = \"{}\" {}", "${".repeat(10_000), "}");
+        let lexed = assert_lossless(&source);
+        assert!(
+            lexed.tokens().iter().any(|token| token.has_error()),
+            "the nesting ceiling must flag the truncated interpolation"
+        );
+        // Shallow nesting keeps working.
+        let shallow = assert_lossless("a = \"${x}\"");
+        assert!(!shallow.has_errors());
+        let nested = assert_lossless("a = \"${f(\"${y}\")}\"");
+        assert!(!nested.has_errors(), "{:?}", nested.tokens());
     }
 }

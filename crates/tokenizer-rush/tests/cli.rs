@@ -813,3 +813,46 @@ fn execution_limits_without_vm_toggles_run_auto_and_rejects_direct_vm() {
         );
     }
 }
+
+#[test]
+fn check_reports_non_fatal_lints_once_and_still_passes() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let lint = std::env::temp_dir().join(format!("rush-cli-lint-{stamp}.r"));
+    std::fs::write(
+        &lint,
+        "fn leak(x) { mut out = x\nregion r { mut tmp = x\nout = tmp }\nreturn out }\n1\n",
+    )
+    .unwrap();
+    let fatal = std::env::temp_dir().join(format!("rush-cli-fatal-{stamp}.r"));
+    std::fs::write(&fatal, "let a = undefinedname\n1\n").unwrap();
+    let lint_output = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .arg("--check")
+        .arg(&lint)
+        .output()
+        .unwrap();
+    let fatal_output = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .arg("--check")
+        .arg(&fatal)
+        .output()
+        .unwrap();
+    std::fs::remove_file(&lint).unwrap();
+    std::fs::remove_file(&fatal).unwrap();
+    let reported = format!(
+        "{}{}",
+        String::from_utf8_lossy(&lint_output.stdout),
+        String::from_utf8_lossy(&lint_output.stderr)
+    );
+    assert!(lint_output.status.success(), "{reported}");
+    assert_eq!(reported.matches("region-escape:").count(), 1, "{reported}");
+    assert!(reported.contains("checks passed"), "{reported}");
+    let fatal_report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&fatal_output.stdout),
+        String::from_utf8_lossy(&fatal_output.stderr)
+    );
+    assert!(!fatal_output.status.success(), "{fatal_report}");
+    assert!(fatal_report.contains("unknown-name"), "{fatal_report}");
+}

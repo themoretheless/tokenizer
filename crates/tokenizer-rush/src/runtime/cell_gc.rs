@@ -10,6 +10,10 @@ enum Key {
     Sequence(usize),
     List(usize),
     Stages(usize),
+    /// The shared `Rc<Vec<Closure>>` of mutually recursive functions. It owns
+    /// one strong handle per sibling environment, so counting it as its own
+    /// node keeps `incoming` equal to the real `Rc::strong_count`.
+    Siblings(usize),
 }
 struct Node {
     strong: usize,
@@ -24,6 +28,7 @@ enum Work<'a, 's> {
     Sequence(&'a Sequence<'s>),
     List(&'a [Value<'s>]),
     Stages(&'a [SequenceStage<'s>]),
+    Siblings(&'a [Closure<'s>]),
 }
 struct Graph<'a, 's> {
     runtime: &'a Runtime<'a, 's>,
@@ -186,8 +191,18 @@ impl<'a, 's> Graph<'a, 's> {
                 },
                 Work::Function(function) => {
                     self.environment(from, &function.environment)?;
-                    for sib in function.siblings.iter() {
-                        self.environment(from, &sib.environment)?;
+                    if !function.siblings.is_empty() {
+                        // Every closure sharing this `Rc` adds one edge to it,
+                        // and the vector adds one edge per sibling environment.
+                        // The previous per-function edge to each sibling
+                        // environment over-counted `incoming` and could null a
+                        // live `mut` cell.
+                        self.edge(
+                            from,
+                            Key::Siblings(Rc::as_ptr(&function.siblings) as usize),
+                            Rc::strong_count(&function.siblings),
+                            Work::Siblings(&function.siblings),
+                        )?;
                     }
                 }
                 Work::Environment(environment) => {
@@ -235,6 +250,12 @@ impl<'a, 's> Graph<'a, 's> {
                             memory::Shared::strong_count(stages),
                             Work::Stages(stages),
                         )?;
+                    }
+                }
+                Work::Siblings(siblings) => {
+                    self.charge(siblings.len())?;
+                    for sibling in siblings {
+                        self.environment(from, &sibling.environment)?;
                     }
                 }
                 Work::Stages(stages) => {

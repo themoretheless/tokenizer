@@ -3,6 +3,7 @@
 use themoretheless_tokenizer_core::{
     Capabilities, Diagnostic, HostAnalysisOptions, HostDiagnostic, HostError, HostLanguage,
     HostTokenization, LanguageDescriptor, LanguageId, MarkupFlavor, MarkupParse, parse_markup_as,
+    parse_markup_as_with_depth,
 };
 
 #[must_use]
@@ -13,6 +14,10 @@ pub fn parse(source: &str) -> MarkupParse<'_> {
 #[must_use]
 pub fn validate(source: &str) -> Vec<Diagnostic> {
     parse(source).diagnostics
+}
+
+fn parse_with_options<'s>(source: &'s str, opts: &HostAnalysisOptions) -> MarkupParse<'s> {
+    parse_markup_as_with_depth(source, MarkupFlavor::Html5, opts.limits.max_depth)
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -46,7 +51,11 @@ impl HostLanguage for Host {
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(parse(source).into_host())
+        themoretheless_tokenizer_core::capped_host_result(
+            Ok(parse_with_options(source, opts).into_host()),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -55,10 +64,14 @@ impl HostLanguage for Host {
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(validate(source)
-            .into_iter()
-            .map(HostDiagnostic::from_diagnostic)
-            .collect())
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            Ok(parse_with_options(source, opts)
+                .diagnostics
+                .into_iter()
+                .map(HostDiagnostic::from_diagnostic)
+                .collect()),
+            opts.limits,
+        )
     }
 }
 

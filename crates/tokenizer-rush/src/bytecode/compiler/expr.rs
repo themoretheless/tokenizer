@@ -1,6 +1,6 @@
 use super::pattern::extract_pattern_name;
 use super::{Compiler, MoveTarget, VariableResolution, try_eval_const};
-use crate::bytecode::opcode::{Opcode, RecordShapeDescriptor};
+use crate::bytecode::opcode::{BoolRequirement, Opcode, RecordShapeDescriptor};
 use crate::{
     Builtin, Expr, ExprKind, InterpolationPart, RecordMap, RecordUpdateEntry, RuntimeError, Value,
 };
@@ -395,8 +395,11 @@ impl<'s> Compiler<'s> {
                 }
                 self.push_state(None, parameters.len());
                 for (i, p) in parameters.iter().enumerate() {
-                    if let Some(p_name) = extract_pattern_name(p) {
-                        self.current().declare_param(p_name, i as u32);
+                    match extract_pattern_name(p) {
+                        Some(p_name) => self.current().declare_param(p_name, i as u32),
+                        // Destructured lambda parameters use the same shared
+                        // unpacking path as destructured `fn` parameters.
+                        None => self.compile_destructure_binding(p, i as u32, p.span)?,
                     }
                 }
                 self.compile_expr(body)?;
@@ -754,6 +757,26 @@ impl<'s> Compiler<'s> {
 
                     if let Some(guard) = &arm.guard {
                         self.compile_expr(guard)?;
+                        // Comparisons already leave a bool. Keeping them adjacent to
+                        // the false jump lets Chunk::emit fuse both instructions.
+                        let comparison = matches!(
+                            self.current().chunk.code.last(),
+                            Some(
+                                Opcode::LocalLessImm(..)
+                                    | Opcode::LocalLessEqualImm(..)
+                                    | Opcode::LocalEqualImm(..)
+                                    | Opcode::EqualImm(_)
+                                    | Opcode::LocalLessIntImm(..)
+                                    | Opcode::LocalLessEqualIntImm(..)
+                                    | Opcode::LocalEqualIntImm(..)
+                                    | Opcode::EqualIntImm(_)
+                            )
+                        );
+                        if !comparison {
+                            self.current()
+                                .chunk
+                                .emit(Opcode::RequireBool(BoolRequirement::Guard), guard.span);
+                        }
                         let guard_jmp = self
                             .current()
                             .chunk

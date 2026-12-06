@@ -717,13 +717,24 @@ impl<'s> Checker<'s> {
                 Shape::Record(fields)
             }
             ExprKind::Lambda { .. } => Shape::Unsupported,
-            ExprKind::Call { callee, arguments } => self.applied_result_shape(
-                callee,
-                &arguments
-                    .iter()
-                    .map(|arg| self.shape(arg))
-                    .collect::<Vec<_>>(),
-            ),
+            ExprKind::Call { callee, arguments } => {
+                // `Some(x)` has a concrete Option shape even though the generic
+                // builtin table only knows `Option[Any]`; `??` needs the payload
+                // type to reject a mismatched fallback statically.
+                if self.known_builtin(callee) == Some(Builtin::Some)
+                    && arguments.len() == 1
+                    && let Shape::Typed(inner) = self.shape(&arguments[0])
+                {
+                    return Shape::Typed(ValueType::Option(Box::new(inner)));
+                }
+                self.applied_result_shape(
+                    callee,
+                    &arguments
+                        .iter()
+                        .map(|arg| self.shape(arg))
+                        .collect::<Vec<_>>(),
+                )
+            }
             ExprKind::Index { object, index } => {
                 let position = Self::literal_number(index)
                     .filter(|n| {
@@ -820,6 +831,19 @@ impl<'s> Checker<'s> {
                     _ => Shape::Unknown,
                 }
             }
+            ExprKind::Binary {
+                left,
+                right,
+                operator: "??",
+            } => match self.shape(left) {
+                Shape::Typed(ValueType::Option(inner)) => Shape::Typed(*inner),
+                _ if matches!(&left.kind, ExprKind::Call { callee, arguments }
+                        if arguments.is_empty() && self.known_builtin(callee) == Some(Builtin::None)) =>
+                {
+                    self.shape(right)
+                }
+                _ => Shape::Unknown,
+            },
             ExprKind::Binary {
                 operator: "==" | "!=" | "<" | ">" | "<=" | ">=" | "and" | "or" | "&&" | "||",
                 ..

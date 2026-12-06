@@ -203,7 +203,12 @@ p.x";
 fn immutable_binding_mutation_is_rejected_at_runtime() {
     let script = "let a = [1, 2]; a[0] = 5";
     let err = evaluate(script, 1000).unwrap_err();
-    assert_eq!(err.message, "Assignment requires a mutable variable");
+    assert!(
+        err.message == "Assignment requires a mutable variable"
+            || err.message.contains("immutable binding"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]

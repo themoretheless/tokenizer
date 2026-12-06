@@ -8,6 +8,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Rush Bytecode `match` guards keep comparison-immediate instructions adjacent
+  to `JumpIfFalse`, restoring fused jumps instead of executing a separate
+  boolean check. Non-comparison guards still require an actual boolean.
 - **Breaking (Rush, feature `vm`):** the `Value::BytecodeFunction`,
   `Value::BytecodeSequence` and `Value::BytecodeIterator` variants now hold
   engine-agnostic trait objects (`Rc<dyn NativeClosure>`,
@@ -30,6 +33,201 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   chains where every branch diverges. Hoisted `fn` / `struct` / `enum` /
   `import` declarations stay exempt because they still bind their names; the
   lint never rejects the program.
+- Rush `??` coalescing operator: right-associative, binds looser than `||`,
+  yields the payload of `Some` and evaluates the fallback only for `None`.
+  A non-`Option` left operand is rejected by analysis (`coalesce-option-type`)
+  and at runtime, an incompatible fallback is rejected as
+  `coalesce-fallback-type`, and a known `Option[T] ?? T` narrows to `T`. The
+  bytecode engine compiles it to a single `CoalesceSome` jump.
+- Rush record field punning: `{ x, y }` in record literals and `{ ..base, x }`
+  updates means `{ x: x, y: y }`, and `{ x, y }` in a destructuring pattern
+  binds the matching fields. The formatter keeps the short form, and
+  `rename_project_symbol` expands it to `key: new_name` or `new_name: value`
+  depending on whether the renamed symbol is the record field or the local
+  binding.
+- Rush persistent state keeps `i64` precision: integral values exported by
+  `export_state` deserialize back as `StateValue::Int` instead of widening to
+  `Number`, so save/restore through the JSON bridge no longer loses large
+  integer ids.
+- Forma `#[sealed]` components (`sealed component` modifier or `#[sealed]`
+  attribute): a property with a validated non-null default reads as non-null
+  inside the component, and passing an explicit `null` from another checked
+  component is an error. Open components keep the declared nullable type and
+  the host null-override model.
+- Forma built-in pure functions now come from one declarative table: the
+  `PureFunction` enum makes the parser, the type checker and the evaluator
+  share a single source for names and arities, and a consistency test runs
+  every catalog entry through all three stages.
+- Playground language cases live in `tests/fixtures/playground-cases.json`,
+  shared by the Node suite and a new native bridge test that checks
+  `expectValid`, expected token kinds, diagnostic budgets and lossless token
+  rebuild through the real WASM entry point. The differential property sweep
+  now covers every format engine in both token layers.
+- Nesting ceilings hold against adversarial input, and the host budget is what
+  enforces them. The shared full-kit parser stops recursing at the depth it is
+  given (128 by default) and reports a single `depth-limit` diagnostic instead
+  of growing the native stack; the markup tree parser does the same for HTML and
+  XML. The HTML, XML and YAML host adapters now pass the caller's
+  `InputLimits::max_depth` into the parser the way the JSON engine already did,
+  so a host can tighten nesting for every language it loads. A host cannot widen
+  it past the engine's own ceiling: the markup parser (HTML, XML) and the shared
+  full-kit parser clamp the requested depth, so `max_depth(usize::MAX)` still
+  stops at 128 levels with `depth-limit` instead of exhausting the native stack.
+  Rush caps nested
+  format-string interpolation with `format-depth-limit`, Forma bounds
+  `if`/`for`/`match` nesting inside a node body as well as type annotations
+  (a type nested more than 30 constructors deep is rejected), and the HCL
+  lexer stops following nested `${...}` interpolations at 32 levels. Each
+  ceiling is covered by a test on 2,000- to 5,000-deep input.
+
+### Fixed
+
+- Incremental Rush evaluation keys cached lambda and function bodies by source
+  identity as well as module and offset. REPL chunks restart spans at zero, so
+  an older closure can no longer reuse a body from a different chunk.
+- Every language adapter now applies the caller's token and diagnostic budgets
+  in its raw `lex`, `semantic_tokens` and `diagnose` methods as well as through
+  `tokenize_layer`: the format crates, URL, Rush, Forma and the shared full-kit
+  engine share `capped_host_result`/`capped_host_diagnostics`. A host can no
+  longer bypass `InputLimits` by calling the engine method directly, and a
+  truncated token stream keeps its lossless cover.
+- A persistent Rush arena counts a slot that was freed and reused inside one
+  run once. `frame.cells` accumulated one stamp per allocation, so the final
+  `live` and budget check could report two live cells for one survivor.
+- The host layer dispatcher (`HostLanguage::tokenize_layer`, used by `Source`,
+  `analyze_host*` and the playground bridge) applies `max_tokens` and
+  `max_diagnostics` to every registered engine, including the format engines
+  that build their `HostTokenization` directly. A truncated stream keeps its
+  lossless cover through one trailing `error` token. JSON Lines also sizes its
+  initial token vector from the output budget instead of the full
+  pre-truncation count.
+- Rush analysis accepts the runtime's list concatenation (`[1] + [2]`,
+  `rows += [[i, j]]`) and unannotated functions that propagate `?`, and the
+  tree-walk now executes list concatenation the shared evaluator and the
+  Bytecode VM already supported. Both engines also bind destructured `fn` and
+  lambda parameters, charge record keys and constant record literals, and check
+  `collect`'s requested maximum before opening its source, so the same script
+  now produces the same result or the same error on either engine. The
+  `BytecodeProgram`/`evaluate_bytecode` entries still skip the call-pass
+  analysis (only `Program::compile` runs it), so analysis-only rejections are
+  narrower there; aligning them stays on the roadmap (PLAN.md §1.4). A
+  mismatched fallback still reports `arithmetic-operands` for genuinely numeric
+  operations.
+- Rush analysis now applies the mutability rule to the whole lvalue path:
+  `const record.x = 1`, `let list[0] = 1`, vector swizzles and parameter
+  members report `immutable-binding` like the runtime and spec §3 do, instead
+  of accepting the program in `--check` and trapping at run time.
+- `??` uses the payload shape of `Some(x)` for static checking, so
+  `Some("s") ?? 2` and `x ?? Some(1)` on `Option[T]` report
+  `coalesce-fallback-type` instead of passing analysis and failing on the
+  runtime annotation.
+- Forma `forward` checks the parent prop's type against the child's expected
+  type in the flowing direction (a wider child contract stays valid), and a
+  sealed component's own instance props use the
+  narrowed non-null type. A nullable parent prop can no longer feed a sealed
+  child that reads it as non-null, and an explicit `null` on a sealed
+  self-instance is rejected.
+- `Source::errors` honours `InputLimits::max_diagnostics` and ends a truncated
+  list with `too-many-diagnostics`, matching the `syntax`/`highlight` paths.
+- The Bytecode VM charges builtin results to the cumulative allocation budget.
+  `check_value_limits` only compared string and collection lengths, so
+  `json_parse`, `json_stringify`, `split` and friends could allocate a payload
+  past `ExecutionLimits::max_allocated_bytes` in the VM while the tree-walk
+  runtime rejected the same script. The VM now charges the same fresh-storage
+  amounts the tree-walk does and reports the shared `Host value nesting limit
+  exceeded` text above the 128-level ceiling.
+- A record literal with a duplicate key fails in both engines. The tree-walk
+  runtime rejected `{a: 1, a: 2}` with `Duplicate record field`, while the VM
+  built the record through `RecordMap::from_iter`, which silently kept the last
+  value. `BuildRecord` now rejects the duplicate instead.
+- `json_parse` measures object bodies against the caller's nesting ceiling. The
+  recursive size check re-entered `host_value_size` for record fields, which
+  reset the ceiling to the 64-level host budget, so an object-nested document
+  between 65 and 128 levels failed where the equally deep array-nested one
+  passed. Both now reach the depth the call site asks for.
+- JSON Lines host tokenization stays lossless under a budget. The record loop
+  stops at the line budget and drops records once the diagnostic budget is spent,
+  which left source bytes covered by no token at all whenever the resulting
+  stream still fitted in `max_tokens` — the facade cover token was only added on
+  overflow. Every hole, interior or trailing, now becomes one `error` token, and
+  the line-budget marker rounds its span up to a character boundary instead of
+  splitting a multi-byte first character of the truncated line.
+- The host facade now applies `InputLimits::max_tokens` and
+  `max_diagnostics` to every registered engine, including the format engines
+  that cannot bound their own output. A truncated stream keeps its lossless
+  cover by ending in one `error` token, and a zero token budget is still
+  distinguishable from an empty document.
+- JSON Lines treats the input byte budget as a document budget, stops
+  retaining invalid empty records once the diagnostic budget is exhausted and
+  caps *retained* records/line breaks at the token budget. A one-megabyte
+  stream of newlines still parses one line at a time — the scan stays linear,
+  measured at about 150 ms — but no longer keeps one `Parse` per byte, and the
+  host output is capped by the same token/diagnostic limits. A record whose
+  messages do not fit the remaining budget now also ends the list with a
+  `too-many-diagnostics` marker instead of dropping them silently.
+- JSON5 strings now decode single quotes, `\xHH`, `\u{...}` and escaped line
+  breaks instead of reporting `valid=true` with `decoded() == None`; the lexer
+  accepts `\xHH` and `\0` in JSON5 mode. Single-quoted object keys are
+  reachable through `Object::get`.
+- Rush charges `json_parse`, `json_stringify` and bytecode-built values against
+  `max_collection_items`, `max_string_bytes` and `max_allocated_bytes`, and
+  `collect` respects the collection ceiling. Record literals detect duplicate
+  keys with a hash set instead of a per-field linear scan.
+- `InputLimits::max_input_bytes` saturates its derived AST budget, exact-zero
+  numbers such as `0e5` convert to `Ok(0.0)` instead of `Underflow`, and JSON
+  Lines no longer inherits the JSON5 BOM allowance through caller options.
+- The JSON/JSON5, HCL, INI and TOML lexers no longer cut error-recovery spans
+  through the middle of a multi-byte character, and the SRT lexer starts an
+  unsigned cue identifier token at the identifier instead of the line head.
+  Token streams stay lossless and diagnostic spans stay valid for the inputs
+  the new cross-format property test generates.
+- The Rush language specification and the Rush crate README no longer list
+  mutual recursion, forward declarations and the `int` type as unsupported;
+  all three are implemented in both evaluators and covered by tests.
+- An unclosed HTML/XML comment that ends in the middle of a multi-byte
+  character no longer splits the code point: the comment scanner advances by
+  `char` length, so the following text token and its span stay valid and the
+  stream stays lossless.
+- Forma's hex-colour built-ins reject a non-ASCII argument as `invalid-color`
+  instead of slicing the string at a byte length computed from it.
+- YAML no longer spins on a mismatched flow closer. `{]`, `[}` and `{a: 1]`
+  now report `expected-sequence-end` / `expected-mapping-end` and terminate,
+  where the recovery loop could re-enter `skip_flow_junk` without consuming a
+  token.
+- A YAML block scalar with an explicit indentation indicator now counts from its
+  parent node's column instead of the `|`/`>` header column, so `a: |2` and
+  `- |2` both yield two-space content, as the specification requires.
+- The bytecode VM requires `bool` wherever the tree-walk runtime does. Its
+  branch opcodes and its shared `assert` builtin tested operands with truthiness,
+  so `assert(1)`, `if 1 { … }`, `while 1 { … }`, `1 && true`, `true || 1`,
+  `not 1` and a non-boolean match guard all executed there while the tree-walk
+  rejected the same script with `Assertion condition must be a boolean`,
+  `Condition must be boolean`, `Boolean operand required`,
+  `Invalid unary operand` or `Match guard must be boolean`. Branching now checks
+  the value type, `and`/`or` validate both operands and constant folding refuses
+  a non-boolean operand instead of guessing, so the engines agree on the runtime
+  result and wording. Sources with statically known conditions were already
+  rejected before execution by the analyzer's `condition-type` diagnostic, which
+  the runtime wording now matches.
+- `sys.run` and `sys.pipeline` report the process timeout, the cancellation and
+  the output byte limit as soon as one of them triggers. The wait loop joined the
+  stdout, stderr and stdin helpers before returning the failure, and a descendant
+  that left the process group keeps those pipes open, so the call returned only
+  after that unrelated process finished: a pipeline with a detached sleeper that
+  lives six seconds took six seconds under a 300 ms timeout. The helpers are left
+  to finish on their own now.
+- A non-fatal lint in an imported module no longer blocks the run. The module gate
+  treated every recorded diagnostic as fatal, so `region-escape` — documented as a
+  lint that leaves the program valid — rejected `import` of a module that the same
+  program could run inline. Module interface diagnostics now carry fatal findings
+  only.
+- `rush --check` exits successfully for a program whose only findings are non-fatal
+  lints, and the CLI prints each rendered diagnostic once per run. The command
+  gathered the diagnostics of the name, call and host-call passes, failed on a
+  non-empty list, and its output followed the lints the loader had already shown,
+  so a documented `region-escape` lint looked like four errors. Failure now
+  follows the analyser's validity, and every printer shares one set of rendered
+  diagnostics.
 
 ## [0.8.0] - 2026-10-16
 

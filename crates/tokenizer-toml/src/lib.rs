@@ -155,6 +155,18 @@ pub static DESCRIPTOR: LanguageDescriptor = language_descriptor(
     CAPABILITIES,
 );
 
+/// Parse under the host's token, diagnostic, depth and byte budgets.
+fn parse_with_options<'s>(source: &'s str, opts: &HostAnalysisOptions) -> Parse<'s> {
+    parse_with(
+        source,
+        ParseOptions::new()
+            .max_depth(opts.limits.max_depth)
+            .max_diagnostics(opts.limits.max_diagnostics)
+            .max_tokens(opts.limits.max_tokens)
+            .max_input_bytes(opts.limits.max_input_bytes),
+    )
+}
+
 impl HostLanguage for Host {
     fn descriptor(&self) -> &'static LanguageDescriptor {
         &DESCRIPTOR
@@ -162,7 +174,14 @@ impl HostLanguage for Host {
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(host_tokenization(&parse(source)))
+        // TOML chunks its own lexer output, but the facade still applies the
+        // budget so a direct `lex` call honours the same contract as the
+        // other engines.
+        themoretheless_tokenizer_core::capped_host_result(
+            Ok(host_tokenization(&parse_with_options(source, opts))),
+            source,
+            opts.limits,
+        )
     }
 }
 
@@ -214,6 +233,27 @@ mod tests {
         assert!(kinds.contains(&"integer"), "{kinds:?}");
         assert!(kinds.contains(&"left-bracket"), "{kinds:?}");
         assert!(kinds.contains(&"newline"), "{kinds:?}");
+    }
+
+    #[test]
+    fn host_lex_honours_depth_and_diagnostic_budgets() {
+        let source = format!("a = {}1{}\n", "[".repeat(8), "]".repeat(8));
+        let tight = HostAnalysisOptions {
+            limits: themoretheless_tokenizer_core::InputLimits::conservative()
+                .max_depth(2)
+                .max_diagnostics(2),
+            ..HostAnalysisOptions::default()
+        };
+        let host = ENGINE.lex(&source, &tight).unwrap();
+        assert!(!host.valid, "{host:?}");
+        assert!(host.diagnostics.len() <= 3, "{:?}", host.diagnostics);
+        assert!(
+            host.diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "nesting-limit-exceeded"),
+            "{:?}",
+            host.diagnostics
+        );
     }
 
     #[test]

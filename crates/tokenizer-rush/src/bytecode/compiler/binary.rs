@@ -1,5 +1,5 @@
 use super::{Compiler, VariableResolution, try_eval_const};
-use crate::bytecode::opcode::{Opcode, PathTarget};
+use crate::bytecode::opcode::{BoolRequirement, Opcode, PathTarget};
 use crate::{Expr, ExprKind, Name, RuntimeError, Value};
 use themoretheless_tokenizer_core::Span;
 
@@ -35,22 +35,42 @@ impl<'s> Compiler<'s> {
         right: &Expr<'s>,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        if operator == "??" {
+            self.compile_expr(left)?;
+            let jump = self.current().chunk.emit(Opcode::CoalesceSome(0), span);
+            self.compile_expr(right)?;
+            let end = self.current().chunk.code.len();
+            self.current().chunk.patch_jump(jump, end);
+            return Ok(());
+        }
         if operator == "&&" || operator == "and" {
             self.compile_expr(left)?;
+            self.current()
+                .chunk
+                .emit(Opcode::RequireBool(BoolRequirement::Operand), span);
             self.current().chunk.emit(Opcode::Dup, span);
             let false_jump = self.current().chunk.emit(Opcode::JumpIfFalse(0), span);
             self.current().chunk.emit(Opcode::Pop, span);
             self.compile_expr(right)?;
+            self.current()
+                .chunk
+                .emit(Opcode::RequireBool(BoolRequirement::Operand), span);
             let len = self.current().chunk.code.len();
             self.current().chunk.patch_jump(false_jump, len);
             return Ok(());
         }
         if operator == "||" || operator == "or" {
             self.compile_expr(left)?;
+            self.current()
+                .chunk
+                .emit(Opcode::RequireBool(BoolRequirement::Operand), span);
             self.current().chunk.emit(Opcode::Dup, span);
             let true_jump = self.current().chunk.emit(Opcode::JumpIfTrue(0), span);
             self.current().chunk.emit(Opcode::Pop, span);
             self.compile_expr(right)?;
+            self.current()
+                .chunk
+                .emit(Opcode::RequireBool(BoolRequirement::Operand), span);
             let len = self.current().chunk.code.len();
             self.current().chunk.patch_jump(true_jump, len);
             return Ok(());

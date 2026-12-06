@@ -57,6 +57,54 @@ fn precedence_and_associativity_preserve_execution() {
 }
 
 #[test]
+fn coalescing_keeps_precedence_and_right_associativity() {
+    // `??` is right-associative and binds looser than `||`, so the redundant
+    // right grouping is dropped while the left one keeps the tree unambiguous.
+    assert_eq!(stable("None() ?? None() ?? 7"), "None() ?? None() ?? 7;\n");
+    assert_eq!(
+        stable("None() ?? (None() ?? 7)"),
+        "None() ?? None() ?? 7;\n"
+    );
+    assert_eq!(
+        stable("(None() ?? None()) ?? 7"),
+        "(None() ?? None()) ?? 7;\n"
+    );
+    // A `??` subtree inside a tighter operator keeps its parentheses.
+    assert_eq!(
+        stable("false || (Some(2) ?? 3)"),
+        "false || (Some(2) ?? 3);\n"
+    );
+    // The opposite grouping needs none, so printing removes them.
+    assert_eq!(
+        stable("(false || Some(2)) ?? 3"),
+        "false || Some(2) ?? 3;\n"
+    );
+    // Arithmetic binds tighter than `??`; a `??` subtree under arithmetic does not.
+    assert_eq!(stable("Some(1) ?? 2 + 3"), "Some(1) ?? 2 + 3;\n");
+    assert_eq!(stable("Some(1) ?? (2 + 3)"), "Some(1) ?? 2 + 3;\n");
+    assert_eq!(stable("(Some(1) ?? 2) + 3"), "(Some(1) ?? 2) + 3;\n");
+    assert_eq!(
+        stable("Some(1) ?? (if true { 2 } else { 3 })"),
+        "Some(1) ?? (if true { 2 } else { 3 });\n"
+    );
+    for source in [
+        "None() ?? None() ?? 7",
+        "(None() ?? None()) ?? 7",
+        "Some(1) ?? 2 + 3",
+        "(Some(1) ?? 2) + 3",
+        "let pick = o => o ?? -1\npick(None())",
+        "Some(1) ?? (if true { 2 } else { 3 })",
+    ] {
+        let formatted = stable(source);
+        assert_eq!(
+            evaluate(source, 2000).unwrap(),
+            evaluate(&formatted, 2000).unwrap(),
+            "{source}\n{formatted}"
+        );
+    }
+}
+
+#[test]
 fn comments_and_literal_spellings_survive() {
     for source in [
         "// leading\nconst x=1 // trailing\nx",

@@ -253,7 +253,11 @@ pub(crate) fn resolved_interface(
             interface: Some(&mut interface),
         },
     );
-    interface.diagnostics = parsed.diagnostics.clone();
+    // The module-load gate treats any recorded diagnostic as fatal, so non-fatal
+    // lints stay out of the interface and cannot block an otherwise valid module.
+    if !parsed.is_valid() {
+        interface.diagnostics = parsed.diagnostics.clone();
+    }
     interface
 }
 
@@ -519,7 +523,9 @@ pub(crate) fn module_interfaces(modules: &[(&str, &crate::Program<'_>)]) -> Modu
                     interface: Some(&mut interface),
                 },
             );
-            interface.diagnostics = parsed.diagnostics.clone();
+            if !parsed.is_valid() {
+                interface.diagnostics = parsed.diagnostics.clone();
+            }
             output.insert(name.to_string(), Rc::new(interface));
             progress = true;
         }

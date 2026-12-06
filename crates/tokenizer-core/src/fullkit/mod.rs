@@ -21,7 +21,7 @@ pub use ast::{Block, Expr, Item, LitKind, Module, Parse, Stmt};
 pub use engine::{FULL_ENGINE_CAPS, FullEngine};
 pub use lexer::{LexToken, Lexed, SyntaxKind, lex_full, lex_full_with_lookup, lex_to_host};
 pub use lookup::KeywordLookup;
-pub use parser::{parse_full, parse_full_with_lookup};
+pub use parser::{parse_full, parse_full_with_lookup, parse_full_with_lookup_depth};
 pub use profile::FullProfile;
 pub use semantic::{SemanticToken, SemanticTokenization, analyze_full_host, semantic_full};
 

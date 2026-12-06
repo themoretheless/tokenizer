@@ -1,7 +1,7 @@
 //! Shared builtin catalog, O(1) name lookup, and pure builtin evaluation for AST and Bytecode VM.
 use crate::runtime::ops::check_vector_finite;
 #[cfg(feature = "vm")]
-use crate::runtime::ops::{format_value_for_display, is_truthy};
+use crate::runtime::ops::format_value_for_display;
 use crate::{RecordMap, Value};
 #[cfg(feature = "vm")]
 use std::rc::Rc;
@@ -575,10 +575,11 @@ pub(crate) fn eval_pure_builtin<'s>(
                 Some(Value::String(s)) => s.as_str(),
                 _ => return Err("Assertion message must be a string".into()),
             };
-            if !is_truthy(&args[0]) {
-                return Err(msg.into());
+            match args[0] {
+                Value::Bool(true) => Ok(Value::Null),
+                Value::Bool(false) => Err(msg.into()),
+                _ => Err("Assertion condition must be a boolean".into()),
             }
-            Ok(Value::Null)
         }
         Builtin::JsonParse => {
             let [Value::String(text)] = args else {

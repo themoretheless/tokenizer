@@ -176,6 +176,9 @@ impl<'a, 's> ScriptInstance<'a, 's> {
         if parsed.module.items.is_empty() {
             return Ok(None);
         }
+        // Every chunk restarts spans at zero, so cached bodies from an earlier
+        // chunk can belong to a different expression at the same offset.
+        self.runtime.function_bodies.clear();
         let mut capture_refs: Vec<_> = references
             .into_iter()
             .map(|reference| CaptureReference {
@@ -196,6 +199,7 @@ impl<'a, 's> ScriptInstance<'a, 's> {
             }
         }
         self.runtime.sources.insert(None, source);
+        self.runtime.current_source = source;
         self.runtime.remaining = 1_000_000;
         self.runtime.check(parsed.module.span)?;
 
@@ -837,6 +841,7 @@ impl<'s> Program<'s> {
             use_vm: limits.use_vm,
             depth: 0,
             sources: HashMap::from([(None, self.parsed.source)]),
+            current_source: self.parsed.source,
             memory_limit: usize::MAX,
             initial_data_bytes: 0,
             instance_roots: None,
@@ -952,6 +957,7 @@ struct TransactionFrame<'s> {
 /// Compiled runtime contract for `where` refinements on struct fields.
 struct StructConstraint<'s> {
     module: Option<&'s str>,
+    source: &'s str,
     environment: memory::Shared<Environment<'s>>,
     field_names: Vec<&'s str>,
     checks: Vec<(String, Expr<'s>)>,
@@ -987,13 +993,13 @@ pub(crate) struct Runtime<'a, 's> {
     #[cfg_attr(not(feature = "vm"), allow(dead_code))]
     use_vm: bool,
     sources: HashMap<Option<&'s str>, &'s str>,
+    current_source: &'s str,
     memory_limit: usize,
     initial_data_bytes: usize,
     instance_roots: Option<Environment<'s>>,
     environment_pool: Vec<Environment<'s>>,
-    /// Shared function bodies keyed by (module, expression start), built once
-    /// per program point instead of deep-cloning AST on every evaluation.
-    function_bodies: HashMap<(Option<&'s str>, usize), Rc<FunctionBody<'s>>>,
+    /// Shared function bodies keyed by module, source identity and expression start.
+    function_bodies: HashMap<(Option<&'s str>, usize, usize), Rc<FunctionBody<'s>>>,
     /// Active region (arena) frames, innermost last. Region id 0 is the
     /// global arena and has no frame.
     region_stack: Vec<RegionFrame>,
@@ -1018,11 +1024,24 @@ pub(crate) struct Runtime<'a, 's> {
 
 impl<'s> Runtime<'_, 's> {
     fn host_value_size(&mut self, value: &Value<'s>, span: Span, depth: usize) -> Result<()> {
-        if self.max_collection_items == usize::MAX && self.max_string_bytes == usize::MAX {
+        self.value_size_limited(value, span, depth, crate::MAX_HOST_VALUE_DEPTH)
+    }
+
+    fn value_size_limited(
+        &mut self,
+        value: &Value<'s>,
+        span: Span,
+        depth: usize,
+        max_depth: usize,
+    ) -> Result<()> {
+        if self.max_collection_items == usize::MAX
+            && self.max_string_bytes == usize::MAX
+            && self.memory.allocated_limit() == usize::MAX
+        {
             return Ok(());
         }
         self.charge(1, span)?;
-        if depth > 64 {
+        if depth > max_depth {
             return self.error(span, "Host value nesting limit exceeded");
         }
         match value {
@@ -1030,26 +1049,26 @@ impl<'s> Runtime<'_, 's> {
             Value::List(items) | Value::Tuple(items) => {
                 self.collection_growth(0, items.len(), span)?;
                 for item in items {
-                    self.host_value_size(item, span, depth + 1)?;
+                    self.value_size_limited(item, span, depth + 1, max_depth)?;
                 }
             }
             // Option/Result payloads have fixed arity, not collection length.
             // Their nested data still needs validation.
             Value::UserData(data) => {
                 for item in &data.values {
-                    self.host_value_size(item, span, depth + 1)?;
+                    self.value_size_limited(item, span, depth + 1, max_depth)?;
                 }
             }
             Value::Variant(_, items) => {
                 for item in items {
-                    self.host_value_size(item, span, depth + 1)?;
+                    self.value_size_limited(item, span, depth + 1, max_depth)?;
                 }
             }
             Value::Record(fields) => {
                 self.collection_growth(0, fields.len(), span)?;
                 for (key, value) in fields {
                     self.string_growth(0, key.len(), span)?;
-                    self.host_value_size(value, span, depth + 1)?;
+                    self.value_size_limited(value, span, depth + 1, max_depth)?;
                 }
             }
             Value::Polygon(polygon) => self.collection_growth(0, polygon.points().len(), span)?,

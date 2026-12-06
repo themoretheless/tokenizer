@@ -85,8 +85,16 @@ legacy spellings. `Geometry`, `Row`, `T`, `print`, `where`, `select`, `count`,
   Contextual `HostRegistration` callbacks default to non-transactional (`non-transactional-host`
   at compile time and runtime inside transactions); opt pure/read-only callbacks in
   with `HostRegistration::with_transactional(true)`.
+- `value ?? fallback` yields the payload of `Some(value)`, evaluates `fallback`
+  only for `None()`, and binds looser than `or`/`||`. A left operand that is
+  statically known not to be an `Option` is rejected as `coalesce-option-type`,
+  an incompatible fallback as `coalesce-fallback-type`, and a known
+  `Option[T] ?? T` narrows to `T`. The bytecode engine compiles it to one
+  `CoalesceSome` jump.
 - Names, decimal numbers, strings, `true`, `false`, `null`, lists, maps,
-  functional record/struct spread updates (`{ ..base, key: value }`),
+  functional record/struct spread updates (`{ ..base, key: value }`) and record
+  field shorthand (`{ x, y }` means `{ x: x, y: y }` in a literal, in an update
+  and in a destructuring pattern),
   calls, member access, vector swizzles, and indexing. A map uses `{key: value, ...}`;
   when one or more `..expr` spread entries appear, `{ ..base, a: 1 }` evaluates left-to-right
   without mutating `base` (preserving nominal identity, field types, and `where` constraints
@@ -97,9 +105,9 @@ legacy spellings. `Geometry`, `Row`, `T`, `print`, `where`, `select`, `count`,
   swizzles reject duplicate lanes (`swizzle-assignment`) at compile time and runtime.
   Assignment is a syntax node; const mutation and type compatibility require a
   later semantic pass.
-- Precedence from low to high: assignment; pipeline; `or`/`||`; `and`/`&&`;
+- Precedence from low to high: assignment; pipeline; `??`; `or`/`||`; `and`/`&&`;
   comparisons; `+ -`; `* / %`; unary `+ - ! not`; `**`; calls/member/index.
-  Assignment and exponentiation associate right; other binary operators left.
+  Assignment, exponentiation and `??` associate right; other binary operators left.
 - Parenthesized calls use comma-separated arguments. Command-style calls such
   as `echo "hello"` use whitespace-separated arguments on the same line,
   beginning with a name or scalar literal. Use parenthesized calls for list,
@@ -483,7 +491,8 @@ Named functions now execute local constants, nested functions, boolean `if`
 statements and explicit `return` (including returns inside nested branches).
 Falling through a named function returns `null`. Self-recursion uses the same
 execution and depth limits. Functions capture lexical values at declaration time;
-mutual recursion and forward references are not supported yet.
+`fn`, `struct`, `enum` and `import` declarations are hoisted, so mutual recursion
+and forward references work in both evaluators.
 `match` evaluates only the selected arm, with arm-local bindings; a missing match
 is a runtime error. Function type annotations are checked at runtime.
 
@@ -868,12 +877,14 @@ cargo run -p themoretheless-tokenizer-rush --bin rush -- \
 ### Core execution contract
 
 - `x` and `$x` are distinct names; `$` alone is invalid.
-- Declarations are visible in source order. Named functions can call themselves;
-  mutual recursion and references to later bindings are not supported.
+- `let`/`const` bindings resolve in source order; `fn`, `struct`, `enum` and
+  `import` declarations are hoisted, so named functions can call themselves,
+  each other, and later declarations.
 - `let` and `const` are immutable. Explicit `mut` enables reassignment and
   member/index mutation; captured mutable bindings are shared within a run.
-- Numbers are finite IEEE 754 f64 values. There is no separate integer type;
-  integer precision above 2^53 is not guaranteed. Non-finite results are errors.
+- Numbers are finite IEEE 754 `f64` values unless suffixed `i`/`i64` or annotated
+  `int`, which are exact `i64` and keep precision through persistent state.
+  Non-finite results are errors.
 - Missing names, fields and indices produce errors. A function without an explicit
   return produces `null`; a module produces its final statement value.
 - A pipeline evaluates its input once and inserts it as the next call's first argument.

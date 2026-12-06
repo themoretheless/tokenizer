@@ -836,3 +836,210 @@ fn allocation_limit_coexists_with_retained_budget_and_cancellation() {
         .expect("cancelled run must fail");
     assert_eq!(error.message, "Execution cancelled");
 }
+
+#[test]
+fn json_builtins_respect_collection_and_string_budgets() {
+    let parse = Program::compile(r#"json_parse("[1,2,3,4,5]")"#).unwrap();
+    let cancellation = CancellationToken::default();
+    let error = parse
+        .run_with_limits(
+            ExecutionLimits {
+                max_collection_items: 2,
+                ..ExecutionLimits::new(1_000)
+            },
+            &cancellation,
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("Collection item limit"),
+        "{}",
+        error.message
+    );
+
+    let stringify = Program::compile("json_stringify([1,2,3])").unwrap();
+    let error = stringify
+        .run_with_limits(
+            ExecutionLimits {
+                max_string_bytes: 4,
+                ..ExecutionLimits::new(1_000)
+            },
+            &cancellation,
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("String byte limit"),
+        "{}",
+        error.message
+    );
+}
+
+#[cfg(feature = "vm")]
+#[test]
+fn bytecode_vm_respects_string_collection_and_json_budgets() {
+    use themoretheless_tokenizer_rush::BytecodeProgram;
+
+    let concat = BytecodeProgram::compile("let a = \"a\"\nlet b = \"b\"\na + b").unwrap();
+    let error = concat
+        .execute_with_limits(
+            ExecutionLimits {
+                max_string_bytes: 1,
+                ..ExecutionLimits::new(1_000)
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("String byte limit"),
+        "{}",
+        error.message
+    );
+
+    let list = BytecodeProgram::compile("[1,2,3,4]").unwrap();
+    let error = list
+        .execute_with_limits(
+            ExecutionLimits {
+                max_collection_items: 2,
+                ..ExecutionLimits::new(1_000)
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("Collection item limit"),
+        "{}",
+        error.message
+    );
+
+    let parsed = BytecodeProgram::compile(r#"json_parse("[1,2,3]")"#).unwrap();
+    let error = parsed
+        .execute_with_limits(
+            ExecutionLimits {
+                max_collection_items: 2,
+                ..ExecutionLimits::new(1_000)
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("Collection item limit"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn json_parse_charges_the_cumulative_allocation_budget() {
+    let payload = format!(
+        "[{}]",
+        (0..500)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    // Enough collection headroom but not enough cumulative bytes.
+    let source = format!("json_parse({payload:?})");
+    let program = Program::compile(&source).unwrap();
+    let error = program
+        .run_with_limits(
+            ExecutionLimits {
+                max_allocated_bytes: payload.len() + 100,
+                ..ExecutionLimits::new(10_000)
+            },
+            &CancellationToken::default(),
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("Allocation limit"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn bytecode_vm_json_parse_charges_the_cumulative_allocation_budget() {
+    use themoretheless_tokenizer_rush::BytecodeProgram;
+
+    let payload = format!(
+        "[{}]",
+        (0..500)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let program = BytecodeProgram::compile(&format!("json_parse({payload:?})")).unwrap();
+    let error = program
+        .execute_with_limits(
+            ExecutionLimits {
+                max_allocated_bytes: payload.len() + 100,
+                ..ExecutionLimits::new(10_000)
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("Allocation limit"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn bytecode_vm_rejects_duplicate_record_fields() {
+    use themoretheless_tokenizer_rush::BytecodeProgram;
+
+    for source in ["{a: 1, a: 2}", "{a: 1, \"a\": 2}"] {
+        let program = BytecodeProgram::compile(source).unwrap();
+        let error = program
+            .execute_with_limits(ExecutionLimits::new(10_000), None)
+            .unwrap_err();
+        assert!(
+            error.message.contains("Duplicate record field"),
+            "{source}: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn both_engines_allow_the_same_json_parse_nesting() {
+    use themoretheless_tokenizer_rush::BytecodeProgram;
+
+    let outcomes = |depth: usize| {
+        let payload = format!("{}1{}", "{\"a\":".repeat(depth), "}".repeat(depth));
+        let source = format!("json_parse({payload:?})");
+        let limits = ExecutionLimits {
+            max_collection_items: 4,
+            // Wide enough that only the parsed nesting, not the literal, can
+            // trip a budget.
+            max_string_bytes: 8 * 1024,
+            max_allocated_bytes: usize::MAX,
+            ..ExecutionLimits::new(20_000)
+        };
+        let tree_walk = Program::compile(&source)
+            .unwrap()
+            .run_with_limits(limits, &CancellationToken::default(), &[], &[], &[])
+            .map(|value| format!("{value:?}"))
+            .unwrap_or_else(|error| error.message);
+        let bytecode = BytecodeProgram::compile(&source)
+            .unwrap()
+            .execute_with_limits(limits, None)
+            .map(|value| format!("{value:?}"))
+            .unwrap_or_else(|error| error.message);
+        (tree_walk, bytecode)
+    };
+
+    for depth in [70, 120] {
+        let (tree_walk, bytecode) = outcomes(depth);
+        assert_eq!(tree_walk, bytecode, "{depth} levels must agree");
+        assert!(!tree_walk.contains("limit"), "{depth} levels: {tree_walk}");
+    }
+}

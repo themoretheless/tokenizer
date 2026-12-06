@@ -9,7 +9,7 @@ use super::{
     ast::Parse,
     lexer::{Lexed, lex_full_with_lookup, lex_to_host},
     lookup::KeywordLookup,
-    parser::parse_full_with_lookup,
+    parser::{parse_full_with_lookup, parse_full_with_lookup_depth},
     profile::FullProfile,
     semantic::{SemanticTokenization, semantic_full_owned},
 };
@@ -58,9 +58,21 @@ impl FullEngine {
         parse_full_with_lookup(source, self.profile, Some(self.lookup))
     }
 
+    /// Parse with a host-supplied nesting budget.
+    #[must_use]
+    pub fn parse_raw_with_depth<'s>(&self, source: &'s str, max_depth: usize) -> Parse<'s> {
+        parse_full_with_lookup_depth(source, self.profile, Some(self.lookup), max_depth)
+    }
+
     #[must_use]
     pub fn tokenize_raw(&self, source: &str) -> SemanticTokenization {
         semantic_full_owned(self.parse_raw(source))
+    }
+
+    /// Semantic tokens with a host-supplied nesting budget.
+    #[must_use]
+    pub fn tokenize_raw_with_depth(&self, source: &str, max_depth: usize) -> SemanticTokenization {
+        semantic_full_owned(self.parse_raw_with_depth(source, max_depth))
     }
 
     #[must_use]
@@ -76,7 +88,9 @@ impl HostLanguage for FullEngine {
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(lex_to_host(self.lex_raw(source)))
+        let mut result = lex_to_host(self.lex_raw(source));
+        crate::host::enforce_host_output_limits(source, &mut result, opts.limits);
+        Ok(result)
     }
 
     fn semantic_tokens(
@@ -85,7 +99,11 @@ impl HostLanguage for FullEngine {
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(self.tokenize_raw(source).to_host())
+        let mut result = self
+            .tokenize_raw_with_depth(source, opts.limits.max_depth)
+            .to_host();
+        crate::host::enforce_host_output_limits(source, &mut result, opts.limits);
+        Ok(result)
     }
 
     fn diagnose(
@@ -94,11 +112,13 @@ impl HostLanguage for FullEngine {
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(self
+        let mut diagnostics: Vec<HostDiagnostic> = self
             .validate_raw(source)
             .into_iter()
             .map(HostDiagnostic::from_diagnostic)
-            .collect())
+            .collect();
+        crate::host::enforce_host_diagnostic_limits(&mut diagnostics, opts.limits);
+        Ok(diagnostics)
     }
 }
 
@@ -180,10 +200,12 @@ macro_rules! define_full_engine {
 
             #[test]
             fn host_enforces_limits_on_all_layers() {
-                let mut opts = HostAnalysisOptions::default();
-                opts.limits = InputLimits {
-                    max_input_bytes: 4,
-                    ..InputLimits::default()
+                let opts = HostAnalysisOptions {
+                    limits: InputLimits {
+                        max_input_bytes: 4,
+                        ..InputLimits::default()
+                    },
+                    ..HostAnalysisOptions::default()
                 };
                 let sample = "12345";
                 assert!(matches!(

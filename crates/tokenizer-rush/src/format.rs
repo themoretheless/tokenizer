@@ -437,8 +437,10 @@ impl<'s> Writer<'s> {
                         self.text(", ");
                     }
                     self.pattern(key);
-                    self.text(": ");
-                    self.pattern(value);
+                    if key.span != value.span {
+                        self.text(": ");
+                        self.pattern(value);
+                    }
                 }
                 self.text("}");
             }
@@ -583,8 +585,10 @@ impl<'s> Writer<'s> {
                         self.text(", ");
                     }
                     self.expr(key, 0);
-                    self.text(": ");
-                    self.expr(value, 0);
+                    if key.span != value.span {
+                        self.text(": ");
+                        self.expr(value, 0);
+                    }
                 }
                 self.text("}");
             }
@@ -601,8 +605,10 @@ impl<'s> Writer<'s> {
                         }
                         RecordUpdateEntry::Field(key, value) => {
                             self.expr(key, 0);
-                            self.text(": ");
-                            self.expr(value, 0);
+                            if key.span != value.span {
+                                self.text(": ");
+                                self.expr(value, 0);
+                            }
                         }
                     }
                 }

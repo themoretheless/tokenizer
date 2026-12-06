@@ -217,7 +217,11 @@ impl HostLanguage for Host {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, source, opts, false)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, source, opts, false),
+            source,
+            opts.limits,
+        )
     }
 
     fn semantic_tokens(
@@ -225,7 +229,11 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, source, opts, true)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, source, opts, true),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -233,7 +241,10 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        diagnose(&DESCRIPTOR, source, opts)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            diagnose(&DESCRIPTOR, source, opts),
+            opts.limits,
+        )
     }
 }
 

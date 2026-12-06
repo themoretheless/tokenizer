@@ -132,13 +132,127 @@ impl<'c> Vm<'c> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         let bytes = match value {
-            Value::String(s) => s.len(),
+            Value::String(s) => {
+                if s.len() > self.max_string_bytes {
+                    return Err(self.error(span, "String byte limit exceeded"));
+                }
+                s.len()
+            }
             Value::List(items) | Value::Tuple(items) => {
+                if items.len() > self.max_collection_items {
+                    return Err(self.error(span, "Collection item limit exceeded"));
+                }
                 items.len().saturating_mul(std::mem::size_of::<Value>())
             }
-            Value::Record(fields) => fields.len().saturating_mul(std::mem::size_of::<Value>()),
+            Value::Record(fields) => {
+                if fields.len() > self.max_collection_items {
+                    return Err(self.error(span, "Collection item limit exceeded"));
+                }
+                // Record keys are fresh storage in the tree-walk
+                // (`string_growth` per name), so the VM charges them too.
+                let mut bytes = fields.len().saturating_mul(std::mem::size_of::<Value>());
+                for (key, _) in fields {
+                    if key.len() > self.max_string_bytes {
+                        return Err(self.error(span, "String byte limit exceeded"));
+                    }
+                    bytes = bytes.saturating_add(key.len());
+                }
+                bytes
+            }
             _ => 0,
         };
+        if bytes > 0 && self.memory.charge_allocated(bytes).is_err() {
+            return Err(self.error(span, "Allocation limit exceeded"));
+        }
+        Ok(())
+    }
+
+    /// Evaluates a pure builtin and validates its produced value against the
+    /// VM's string/collection budgets.
+    pub(super) fn eval_pure_builtin_checked(
+        &self,
+        builtin: crate::runtime::Builtin,
+        args: &[Value<'static>],
+        span: Span,
+    ) -> Result<Value<'static>, RuntimeError> {
+        let value = crate::runtime::builtins::eval_pure_builtin(builtin, args)
+            .map_err(|message| self.error(span, message))?;
+        // The variant constructors only wrap an existing argument; the
+        // tree-walk charges nothing for them, so charging here would reject
+        // `Some(1)` under an allocation budget the interpreter accepts.
+        if !matches!(
+            builtin,
+            crate::runtime::Builtin::Some
+                | crate::runtime::Builtin::None
+                | crate::runtime::Builtin::Ok
+                | crate::runtime::Builtin::Err
+        ) {
+            self.check_value_limits(&value, span, 0)?;
+        }
+        Ok(value)
+    }
+
+    /// Rejects a produced value that exceeds the string/collection budgets and
+    /// charges its fresh storage to the cumulative work budget. Used for builtin
+    /// results (`json_parse` returns `Variant("Ok", [..])`) whose nested payloads
+    /// are not visible to `charge_produced`.
+    pub(super) fn check_value_limits(
+        &self,
+        value: &Value<'static>,
+        span: Span,
+        depth: usize,
+    ) -> Result<(), RuntimeError> {
+        if depth > crate::MAX_BUILTIN_VALUE_DEPTH {
+            return Err(self.error(span, "Host value nesting limit exceeded"));
+        }
+        let slot = std::mem::size_of::<Value>();
+        match value {
+            Value::String(s) => {
+                if s.len() > self.max_string_bytes {
+                    return Err(self.error(span, "String byte limit exceeded"));
+                }
+                self.charge_storage(s.len(), span)?;
+                Ok(())
+            }
+            Value::List(items) | Value::Tuple(items) => {
+                if items.len() > self.max_collection_items {
+                    return Err(self.error(span, "Collection item limit exceeded"));
+                }
+                self.charge_storage(items.len().saturating_mul(slot), span)?;
+                for item in items {
+                    self.check_value_limits(item, span, depth + 1)?;
+                }
+                Ok(())
+            }
+            Value::Record(fields) => {
+                if fields.len() > self.max_collection_items {
+                    return Err(self.error(span, "Collection item limit exceeded"));
+                }
+                self.charge_storage(fields.len().saturating_mul(slot), span)?;
+                for (key, value) in fields {
+                    if key.len() > self.max_string_bytes {
+                        return Err(self.error(span, "String byte limit exceeded"));
+                    }
+                    self.charge_storage(key.len(), span)?;
+                    self.check_value_limits(value, span, depth + 1)?;
+                }
+                Ok(())
+            }
+            // `Some`/`None`/`Ok`/`Err` are fixed-arity wrappers: the tree-walk
+            // does not charge their payload slots and does not count the
+            // wrapper as a nesting level, so neither does the VM. `json_parse`
+            // checks its payload at depth 0 in both engines.
+            Value::Variant(_, items) => {
+                for item in items {
+                    self.check_value_limits(item, span, depth)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn charge_storage(&self, bytes: usize, span: Span) -> Result<(), RuntimeError> {
         if bytes > 0 && self.memory.charge_allocated(bytes).is_err() {
             return Err(self.error(span, "Allocation limit exceeded"));
         }

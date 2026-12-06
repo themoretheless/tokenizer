@@ -1,7 +1,7 @@
 //! Arithmetic, bitwise, comparison, and superinstruction opcode handlers.
 use super::Vm;
 use crate::bytecode::opcode::Opcode;
-use crate::ops::{eval_unary_value, is_truthy};
+use crate::ops::eval_unary_value;
 use crate::{RuntimeError, Value};
 use themoretheless_tokenizer_core::Span;
 
@@ -240,11 +240,15 @@ impl<'c> Vm<'c> {
                     }
                 }
             }
-            Opcode::Not => {
-                if let Some(slot) = self.stack.last_mut() {
-                    *slot = Value::Bool(!is_truthy(slot));
+            Opcode::Not => match self.stack.last() {
+                Some(Value::Bool(flag)) => {
+                    let flag = !*flag;
+                    if let Some(slot) = self.stack.last_mut() {
+                        *slot = Value::Bool(flag);
+                    }
                 }
-            }
+                _ => return Err(self.error(span, "Invalid unary operand")),
+            },
             Opcode::Equal => {
                 let right = self.stack.pop().unwrap();
                 let left = self.stack.pop().unwrap();

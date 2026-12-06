@@ -211,7 +211,11 @@ impl HostLanguage for Host {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, Options::CSV, source, opts, false)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, Options::CSV, source, opts, false),
+            source,
+            opts.limits,
+        )
     }
 
     fn semantic_tokens(
@@ -219,7 +223,11 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, Options::CSV, source, opts, true)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, Options::CSV, source, opts, true),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -227,7 +235,10 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        diagnose(&DESCRIPTOR, Options::CSV, source, opts)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            diagnose(&DESCRIPTOR, Options::CSV, source, opts),
+            opts.limits,
+        )
     }
 }
 
@@ -237,7 +248,11 @@ impl HostLanguage for TsvHost {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze(&TSV_DESCRIPTOR, Options::TSV, source, opts, false)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&TSV_DESCRIPTOR, Options::TSV, source, opts, false),
+            source,
+            opts.limits,
+        )
     }
 
     fn semantic_tokens(
@@ -245,7 +260,11 @@ impl HostLanguage for TsvHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze(&TSV_DESCRIPTOR, Options::TSV, source, opts, true)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&TSV_DESCRIPTOR, Options::TSV, source, opts, true),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -253,7 +272,10 @@ impl HostLanguage for TsvHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        diagnose(&TSV_DESCRIPTOR, Options::TSV, source, opts)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            diagnose(&TSV_DESCRIPTOR, Options::TSV, source, opts),
+            opts.limits,
+        )
     }
 }
 

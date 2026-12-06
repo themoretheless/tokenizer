@@ -1,5 +1,6 @@
 #![cfg(feature = "vm")]
 
+use themoretheless_tokenizer_rush::bytecode::Opcode;
 use themoretheless_tokenizer_rush::{BytecodeProgram, Value, evaluate, evaluate_bytecode};
 
 #[test]
@@ -178,4 +179,94 @@ fn test_bytecode_differential_with_ast() {
             .unwrap_or_else(|e| panic!("VM failed on '{case}': {e:?}"));
         assert_eq!(ast, vm, "Differential mismatch on: {case}");
     }
+}
+
+#[test]
+fn comparison_guards_fuse_but_other_guards_keep_the_boolean_check() {
+    fn assert_fused_paths(matching: &str, falling_through: &str, opcode: fn(&Opcode) -> bool) {
+        for (source, expected) in [(matching, 2.0), (falling_through, 3.0)] {
+            let program = BytecodeProgram::compile(source).expect("comparison guard compiles");
+            assert!(
+                program.chunk.code.iter().any(opcode),
+                "missing fused opcode for {source}:\n{:#?}",
+                program.chunk.code
+            );
+            assert!(
+                !program
+                    .chunk
+                    .code
+                    .iter()
+                    .any(|op| matches!(op, Opcode::RequireBool(_)))
+            );
+            assert_eq!(
+                program.execute(100).expect("comparison guard runs"),
+                Value::Number(expected),
+                "wrong guard result for {source}"
+            );
+        }
+    }
+
+    assert_fused_paths(
+        "match 1 { x if (x < 2) => 2, _ => 3 }",
+        "match 1 { x if (x < 1) => 2, _ => 3 }",
+        |op| matches!(op, Opcode::JumpIfFalseLocalLessImm { .. }),
+    );
+    assert_fused_paths(
+        "match 1 { x if (x <= 1) => 2, _ => 3 }",
+        "match 1 { x if (x <= 0) => 2, _ => 3 }",
+        |op| matches!(op, Opcode::JumpIfFalseLocalLessEqualImm { .. }),
+    );
+    assert_fused_paths(
+        "match 1 { x if (x == 1) => 2, _ => 3 }",
+        "match 1 { x if (x == 2) => 2, _ => 3 }",
+        |op| matches!(op, Opcode::JumpIfFalseLocalEqualImm { .. }),
+    );
+    assert_fused_paths(
+        "match 1 { x if ((x + 1) == 2) => 2, _ => 3 }",
+        "match 1 { x if ((x + 1) == 1) => 2, _ => 3 }",
+        |op| matches!(op, Opcode::JumpIfFalseEqualImm { .. }),
+    );
+    assert_fused_paths(
+        "match 1i64 { x if (x < 2i64) => 2, _ => 3 }",
+        "match 1i64 { x if (x < 1i64) => 2, _ => 3 }",
+        |op| matches!(op, Opcode::JumpIfFalseLocalLessIntImm { .. }),
+    );
+    assert_fused_paths(
+        "match 1i64 { x if (x <= 1i64) => 2, _ => 3 }",
+        "match 1i64 { x if (x <= 0i64) => 2, _ => 3 }",
+        |op| matches!(op, Opcode::JumpIfFalseLocalLessEqualIntImm { .. }),
+    );
+    assert_fused_paths(
+        "match 1i64 { x if (x == 1i64) => 2, _ => 3 }",
+        "match 1i64 { x if (x == 2i64) => 2, _ => 3 }",
+        |op| matches!(op, Opcode::JumpIfFalseLocalEqualIntImm { .. }),
+    );
+    assert_fused_paths(
+        "match 1i64 { x if ((x + 1i64) == 2i64) => 2, _ => 3 }",
+        "match 1i64 { x if ((x + 1i64) == 1i64) => 2, _ => 3 }",
+        |op| matches!(op, Opcode::JumpIfFalseEqualIntImm { .. }),
+    );
+
+    let opaque = BytecodeProgram::compile("match 1 { x if (x) => 2, _ => 3 }")
+        .expect("opaque guard compiles");
+    assert!(
+        opaque
+            .chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Opcode::RequireBool(_)))
+    );
+    let error = opaque.execute(100).expect_err("non-boolean guard fails");
+    assert_eq!(error.message, "Match guard must be boolean");
+}
+
+#[test]
+fn assignment_paths_deeper_than_the_member_mask_are_rejected() {
+    let tail: String = (0..33).map(|index| format!(".f{index}")).collect();
+    let error = BytecodeProgram::compile(&format!("mut a = 0\na{tail} = 1\n"))
+        .expect_err("33 member steps do not fit the 32-bit mask")
+        .message;
+    assert_eq!(error, "Assignment path is too deep");
+    let fits: String = (0..32).map(|index| format!(".f{index}")).collect();
+    BytecodeProgram::compile(&format!("mut a = 0\na{fits} = 1\n")).expect("32 member steps fit");
 }

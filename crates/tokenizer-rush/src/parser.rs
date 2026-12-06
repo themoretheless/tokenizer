@@ -209,7 +209,13 @@ fn stmt_bytes(stmt: &Stmt<'_>) -> usize {
     std::mem::size_of::<Stmt>() + kind
 }
 
-pub(crate) fn run(source: &str, lexed: Lexed, valid: bool, limits: InputLimits) -> Parse<'_> {
+pub(crate) fn run(
+    source: &str,
+    lexed: Lexed,
+    valid: bool,
+    limits: InputLimits,
+    format_depth: usize,
+) -> Parse<'_> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::with_capacity(lexed.tokens.len());
     let mut line_indent = 0usize;
@@ -264,15 +270,18 @@ pub(crate) fn run(source: &str, lexed: Lexed, valid: bool, limits: InputLimits) 
         async_fns: 0,
         loops: 0,
         roles: Vec::new(),
+        shorthand_fields: Vec::new(),
         ast_bytes: lexed.tokens.len() * std::mem::size_of::<LexToken>(),
         sequence_depth: 0,
         stop_at_where: false,
+        format_depth,
     };
     let items = parser.sequence(None, Some(0));
     // The top-level statement vector and roles are retained alongside the
     // parse output and grow with the source.
     parser.ast_bytes += items.capacity() * std::mem::size_of::<Stmt>();
     parser.ast_bytes += parser.roles.capacity() * std::mem::size_of::<(Span, &'static str)>();
+    parser.ast_bytes += parser.shorthand_fields.capacity() * std::mem::size_of::<Span>();
     if parser.valid && parser.ast_bytes > parser.limits.max_ast_bytes {
         parser.valid = false;
         if parser.diagnostics.len() < parser.limits.max_diagnostics {
@@ -306,6 +315,7 @@ pub(crate) fn run(source: &str, lexed: Lexed, valid: bool, limits: InputLimits) 
         diagnostics: parser.diagnostics,
         valid: parser.valid,
         roles: parser.roles,
+        shorthand_fields: parser.shorthand_fields,
     }
 }
 
@@ -324,6 +334,7 @@ struct Parser<'s> {
     async_fns: usize,
     loops: usize,
     roles: Vec<(Span, &'static str)>,
+    shorthand_fields: Vec<Span>,
     /// Running requested-bytes estimate of the retained parse output
     /// (tokens, statements, roles), checked against `limits.max_ast_bytes`.
     ast_bytes: usize,
@@ -332,6 +343,8 @@ struct Parser<'s> {
     sequence_depth: usize,
     /// Suppresses command-style argument consumption of a trailing `where` clause on `param`.
     stop_at_where: bool,
+    /// Nesting of format-string interpolations already being parsed.
+    format_depth: usize,
 }
 
 impl<'s> Parser<'s> {
@@ -1550,8 +1563,15 @@ impl<'s> Parser<'s> {
                     list.push(RecordUpdateEntry::Spread(spread));
                 } else {
                     let key = self.expr(0, true, false);
-                    self.expect(":");
-                    let value = self.required_expr(true);
+                    let value = if matches!(&key.kind, ExprKind::Name(name) if name.span == key.span)
+                        && matches!(self.text(), "," | "}")
+                    {
+                        self.shorthand_fields.push(key.span);
+                        key.clone()
+                    } else {
+                        self.expect(":");
+                        self.required_expr(true)
+                    };
                     if let Some(list) = &mut update_entries {
                         list.push(RecordUpdateEntry::Field(key, value));
                     } else {
@@ -1710,15 +1730,18 @@ impl<'s> Parser<'s> {
                         "Record pattern field is repeated",
                     );
                 }
-                self.expect(":");
-                let value = self.match_pattern();
-                entries.push((
-                    Expr {
-                        span: name.span,
-                        kind: ExprKind::Name(name),
-                    },
-                    value,
-                ));
+                let key = Expr {
+                    span: name.span,
+                    kind: ExprKind::Name(name),
+                };
+                let value = if matches!(self.text(), "," | "}") {
+                    self.shorthand_fields.push(key.span);
+                    key.clone()
+                } else {
+                    self.expect(":");
+                    self.match_pattern()
+                };
+                entries.push((key, value));
                 if self.pos == before || !self.eat(",") {
                     break;
                 }
@@ -2009,7 +2032,18 @@ impl<'s> Parser<'s> {
                             "Interpolated expression cannot be empty",
                         );
                     } else {
-                        let parsed_expr = crate::parse_with(expr_source, self.limits);
+                        let parsed_expr = crate::parse_with_depth(
+                            expr_source,
+                            self.limits,
+                            self.format_depth + 1,
+                        );
+                        if !parsed_expr.is_valid() {
+                            // Nested grammars report into their own `Parse`; a
+                            // diagnostic inside `f"{...}"` must invalidate the
+                            // outer program too (even when diagnostics are
+                            // suppressed by a zero budget).
+                            self.valid = false;
+                        }
                         for d in &parsed_expr.diagnostics {
                             self.diagnostics.push(Diagnostic::new(
                                 Span::new(
@@ -2020,6 +2054,10 @@ impl<'s> Parser<'s> {
                                 d.message,
                             ));
                         }
+                        self.shorthand_fields
+                            .extend(parsed_expr.shorthand_fields.iter().map(|span| {
+                                Span::new(expr_abs_start + span.start, expr_abs_start + span.end)
+                            }));
                         if let Some(stmt) = parsed_expr.module.items.into_iter().next() {
                             if let StmtKind::Expr(mut e) = stmt.kind {
                                 offset_expr_spans(&mut e, expr_abs_start);
@@ -2221,6 +2259,7 @@ pub(crate) fn binding(op: &str) -> Option<(u8, u8)> {
     Some(match op {
         "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "^=" => (0, 0),
         "|" => (1, 2),
+        "??" => (2, 2),
         "or" | "||" => (3, 4),
         "and" | "&&" => (5, 6),
         "==" | "!=" | "<" | ">" | "<=" | ">=" => (7, 8),

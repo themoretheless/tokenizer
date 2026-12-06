@@ -22,7 +22,9 @@ pub use iterator::{
     BytecodeStageKind,
 };
 pub(crate) use native::{downcast_closure, downcast_closure_ref, downcast_sequence};
-pub use opcode::{BytecodeClosure, BytecodeFunction, Chunk, Opcode, Upvalue, UpvalueDescriptor};
+pub use opcode::{
+    BoolRequirement, BytecodeClosure, BytecodeFunction, Chunk, Opcode, Upvalue, UpvalueDescriptor,
+};
 pub use vm::Vm;
 
 /// Compiled bytecode program ready for execution.

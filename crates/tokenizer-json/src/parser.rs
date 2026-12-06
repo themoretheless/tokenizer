@@ -58,9 +58,10 @@ impl ParseOptions {
     }
 
     /// Turns the JSON5 grammar on or off without touching resource limits.
-    /// Turning it off also drops the comments and byte-order marks that
-    /// [`LexerOptions::json5_mode`] implies, leaving trailing commas alone
-    /// because those are a parser option, not a lexer mode.
+    /// Turning it off does not take back the comments and byte-order marks that
+    /// [`LexerOptions::json5_mode`] enabled — that setter is monotone — so clear
+    /// them explicitly when a strict grammar is required. Trailing commas are a
+    /// parser option, not a lexer mode, and stay untouched either way.
     #[must_use]
     pub const fn json5_mode(mut self, yes: bool) -> Self {
         self.lexer = self.lexer.json5_mode(yes);
@@ -701,7 +702,7 @@ impl<'source> Parser<'source, '_> {
 
     fn string_value(&mut self, token: LexToken) -> StringValue<'source> {
         let raw = &self.source[token.span.range()];
-        let value = match decode_string(raw, token.span.start) {
+        let value = match decode_string(raw, token.span.start, self.options.lexer.json5_enabled()) {
             Ok(value) => Some(value),
             Err(DecodeError::Invalid) => {
                 self.invalid_value_spans.push(token.span);
@@ -885,8 +886,16 @@ enum DecodeError {
 fn decode_string<'source>(
     raw: &'source str,
     absolute_start: usize,
+    json5: bool,
 ) -> Result<Cow<'source, str>, DecodeError> {
-    if raw.len() < 2 || !raw.starts_with('"') || !raw.ends_with('"') {
+    if raw.len() < 2 {
+        return Err(DecodeError::Invalid);
+    }
+    let quote = raw.as_bytes()[0];
+    if !matches!(quote, b'"' | b'\'') || raw.as_bytes()[raw.len() - 1] != quote {
+        return Err(DecodeError::Invalid);
+    }
+    if quote == b'\'' && !json5 {
         return Err(DecodeError::Invalid);
     }
     let inner = &raw[1..raw.len() - 1];
@@ -921,11 +930,65 @@ fn decode_string<'source>(
             b'"' => output.push('"'),
             b'\\' => output.push('\\'),
             b'/' => output.push('/'),
+            b'\'' if json5 => output.push('\''),
             b'b' => output.push('\u{0008}'),
             b'f' => output.push('\u{000c}'),
             b'n' => output.push('\n'),
             b'r' => output.push('\r'),
             b't' => output.push('\t'),
+            b'v' if json5 => output.push('\u{000b}'),
+            b'0' if json5 => {
+                // `\0` followed by a decimal digit is not a JSON5 escape.
+                if bytes.get(cursor).is_some_and(|byte| byte.is_ascii_digit()) {
+                    return Err(DecodeError::Invalid);
+                }
+                output.push('\u{0000}');
+            }
+            b'x' if json5 => {
+                let Some(high) = bytes.get(cursor).and_then(|byte| hex_value(*byte)) else {
+                    return Err(DecodeError::Invalid);
+                };
+                let Some(low) = bytes.get(cursor + 1).and_then(|byte| hex_value(*byte)) else {
+                    return Err(DecodeError::Invalid);
+                };
+                cursor += 2;
+                output.push(
+                    char::from_u32(u32::from(high) * 16 + u32::from(low))
+                        .ok_or(DecodeError::Invalid)?,
+                );
+            }
+            b'\n' if json5 => {}
+            b'\r' if json5 => {
+                if bytes.get(cursor) == Some(&b'\n') {
+                    cursor += 1;
+                }
+            }
+            b'u' if json5 && bytes.get(cursor) == Some(&b'{') => {
+                cursor += 1;
+                let digits_start = cursor;
+                let mut scalar = 0_u32;
+                while let Some(&byte) = bytes.get(cursor) {
+                    let Some(digit) = hex_value(byte) else {
+                        break;
+                    };
+                    scalar = scalar
+                        .checked_mul(16)
+                        .and_then(|value| value.checked_add(u32::from(digit)))
+                        .ok_or(DecodeError::Invalid)?;
+                    cursor += 1;
+                }
+                let digits = cursor - digits_start;
+                if digits == 0
+                    || digits > 6
+                    || bytes.get(cursor) != Some(&b'}')
+                    || scalar > 0x10_ffff
+                    || (0xd800..=0xdfff).contains(&scalar)
+                {
+                    return Err(DecodeError::Invalid);
+                }
+                cursor += 1;
+                output.push(char::from_u32(scalar).ok_or(DecodeError::Invalid)?);
+            }
             b'u' => {
                 let Some(first) = read_hex_quad(bytes, cursor) else {
                     return Err(DecodeError::Invalid);
@@ -996,6 +1059,44 @@ mod tests {
             .iter()
             .map(|diagnostic| diagnostic.kind.code())
             .collect()
+    }
+
+    #[test]
+    fn json5_decodes_single_quoted_strings_keys_and_extended_escapes() {
+        let parsed = parse_with(
+            r#"{'k': 'it\'s', "braced": "\u{1F600}", "hex": "\x41", "line": "a\
+b"}"#,
+            ParseOptions::json5(),
+        );
+        assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
+        let object = parsed.value().and_then(Value::as_object).unwrap();
+        assert_eq!(object.get("k").and_then(Value::as_str), Some("it's"));
+        assert_eq!(object.get("braced").and_then(Value::as_str), Some("😀"));
+        assert_eq!(object.get("hex").and_then(Value::as_str), Some("A"));
+        assert_eq!(object.get("line").and_then(Value::as_str), Some("ab"));
+        assert_eq!(
+            parse_with("'abc'", ParseOptions::json5())
+                .value()
+                .and_then(Value::as_str),
+            Some("abc")
+        );
+        // Strict JSON still rejects the single-quoted form.
+        assert!(!parse_with("'abc'", ParseOptions::strict()).is_valid());
+        // `\0` is only valid when no decimal digit follows it.
+        assert_eq!(
+            parse_with("\"\\0\"", ParseOptions::json5())
+                .value()
+                .and_then(Value::as_str),
+            Some("\0"),
+            "{:?}",
+            parse_with("\"\\0\"", ParseOptions::json5()).diagnostics()
+        );
+        for source in ["\"\\01\"", "'\\01'", "\"a\\02b\""] {
+            assert!(
+                !parse_with(source, ParseOptions::json5()).is_valid(),
+                "{source} must be rejected"
+            );
+        }
     }
 
     #[test]

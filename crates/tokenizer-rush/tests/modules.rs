@@ -274,3 +274,51 @@ fn editor_uses_explicit_module_interfaces_for_completion_and_diagnostics() {
             .any(|d| d.code == "unknown-record-field")
     );
 }
+
+#[test]
+fn non_fatal_lints_in_imported_modules_do_not_block_the_run() {
+    let library = Program::compile(
+        r#"fn leak(x) { mut out = x
+region r { mut tmp = x
+out = tmp }
+return out }
+{leak: leak}"#,
+    )
+    .unwrap();
+    let lint = themoretheless_tokenizer_rush::analyze(
+        r#"fn leak(x) { mut out = x
+region r { mut tmp = x
+out = tmp }
+return out }"#,
+    );
+    assert!(lint.is_valid());
+    assert!(lint.diagnostics.iter().any(|d| d.code == "region-escape"));
+    let main = Program::compile("import m\nlet v = m.leak(7)\nv").unwrap();
+    assert_eq!(
+        main.run_with_modules(
+            500,
+            &CancellationToken::default(),
+            &[],
+            &[],
+            &[("m", &library)]
+        )
+        .unwrap(),
+        Value::Number(7.)
+    );
+}
+
+#[test]
+fn cross_module_type_errors_stay_fatal() {
+    let library = Program::compile("fn add(a: number, b: number) { a + b }\n{add: add}").unwrap();
+    let main = Program::compile("import m\nm.add('x', 1)").unwrap();
+    assert!(
+        main.run_with_modules(
+            500,
+            &CancellationToken::default(),
+            &[],
+            &[],
+            &[("m", &library)]
+        )
+        .is_err()
+    );
+}

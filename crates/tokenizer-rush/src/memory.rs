@@ -91,6 +91,10 @@ impl Budget {
         }))
     }
 
+    pub(crate) fn allocated_limit(&self) -> usize {
+        self.0.allocated_limit.get()
+    }
+
     pub(crate) fn allocated_bytes(&self) -> usize {
         self.0.allocated.get()
     }

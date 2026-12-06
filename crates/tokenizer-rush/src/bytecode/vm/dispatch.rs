@@ -5,7 +5,7 @@ use crate::bytecode::downcast_closure;
 use crate::bytecode::iterator::BytecodeIterator;
 use crate::bytecode::opcode::{BytecodeClosure, Opcode, PathTarget, Upvalue};
 use crate::ops::{format_value_for_display, is_truthy};
-use crate::runtime::builtins::{eval_pure_builtin, lookup_builtin, range_bounds};
+use crate::runtime::builtins::{lookup_builtin, range_bounds};
 use crate::runtime::{int_f64_cmp, int_f64_eq};
 use crate::{InlineVec, RecordMap, RuntimeError, UserData, Value, ValueType};
 use std::cell::RefCell;
@@ -104,6 +104,12 @@ impl<'c> Vm<'c> {
                 match op {
                     Opcode::Constant(idx) => {
                         let val = chunk.constants[idx as usize].clone();
+                        // A constant-folded record literal is still evaluated on
+                        // every hit, so charge it like the tree-walk literal
+                        // instead of letting it bypass the collection budgets.
+                        if matches!(val, Value::Record(_)) {
+                            self.charge_produced(&val, chunk.spans[instr_ip])?;
+                        }
                         self.stack.push(val);
                     }
                     Opcode::Null => self.stack.push(Value::Null),
@@ -166,8 +172,11 @@ impl<'c> Vm<'c> {
                         } else {
                             let arg_start = self.stack.len() - arg_count;
                             if !is_higher_order_builtin(builtin) {
-                                let res = eval_pure_builtin(builtin, &self.stack[arg_start..])
-                                    .map_err(|msg| self.error(span, msg))?;
+                                let res = self.eval_pure_builtin_checked(
+                                    builtin,
+                                    &self.stack[arg_start..],
+                                    span,
+                                )?;
                                 self.stack.truncate(arg_start);
                                 self.stack.push(res);
                             } else {
@@ -632,9 +641,18 @@ impl<'c> Vm<'c> {
                         ip = target;
                     }
                     Opcode::JumpIfFalse(target) => {
-                        let cond = self.stack.pop().unwrap_or(Value::Null);
-                        if !is_truthy(&cond) {
-                            ip = target;
+                        let span = chunk.spans[instr_ip];
+                        match self.stack.pop() {
+                            Some(Value::Bool(false)) => ip = target,
+                            Some(Value::Bool(true)) => {}
+                            _ => {
+                                return Err(self.error(span, "Condition must be boolean"));
+                            }
+                        }
+                    }
+                    Opcode::RequireBool(kind) => {
+                        if !matches!(self.stack.last(), Some(Value::Bool(_))) {
+                            return Err(self.error(chunk.spans[instr_ip], kind.message()));
                         }
                     }
                     Opcode::JumpIfFalseLocalLessImm { slot, imm, target } => {
@@ -816,9 +834,13 @@ impl<'c> Vm<'c> {
                         }
                     }
                     Opcode::JumpIfTrue(target) => {
-                        let cond = self.stack.pop().unwrap_or(Value::Null);
-                        if is_truthy(&cond) {
-                            ip = target;
+                        let span = chunk.spans[instr_ip];
+                        match self.stack.pop() {
+                            Some(Value::Bool(true)) => ip = target,
+                            Some(Value::Bool(false)) => {}
+                            _ => {
+                                return Err(self.error(span, "Condition must be boolean"));
+                            }
                         }
                     }
                     Opcode::MakeVec2 => {
@@ -893,16 +915,21 @@ impl<'c> Vm<'c> {
                         let span = chunk.spans[instr_ip];
                         let start = self.stack.len() - (count * 2);
                         let mut pairs = Vec::with_capacity(count);
+                        let mut seen = std::collections::HashSet::with_capacity(count);
                         let mut iter = self.stack.drain(start..);
                         while let (Some(k), Some(v)) = (iter.next(), iter.next()) {
                             let Value::String(key) = k else {
                                 drop(iter);
                                 return Err(self.error(span, "Record key must be a string"));
                             };
+                            if !seen.insert(key.clone()) {
+                                drop(iter);
+                                return Err(self.error(span, "Duplicate record field"));
+                            }
                             pairs.push((key, v));
                         }
                         drop(iter);
-                        let value = Value::Record(RecordMap::from_iter(pairs));
+                        let value = Value::Record(RecordMap::from_unique_entries(pairs));
                         self.charge_produced(&value, span)?;
                         self.stack.push(value);
                     }
@@ -1161,8 +1188,11 @@ impl<'c> Vm<'c> {
                             Value::Builtin(b) => {
                                 let arg_start = callee_idx + 1;
                                 if !is_higher_order_builtin(b) {
-                                    let res = eval_pure_builtin(b, &self.stack[arg_start..])
-                                        .map_err(|msg| self.error(span, msg))?;
+                                    let res = self.eval_pure_builtin_checked(
+                                        b,
+                                        &self.stack[arg_start..],
+                                        span,
+                                    )?;
                                     self.stack.truncate(callee_idx);
                                     self.stack.push(res);
                                 } else {
@@ -1254,8 +1284,11 @@ impl<'c> Vm<'c> {
                                 let b = *b;
                                 let arg_start = self.stack.len() - argc;
                                 if !is_higher_order_builtin(b) {
-                                    let res = eval_pure_builtin(b, &self.stack[arg_start..])
-                                        .map_err(|msg| self.error(span, msg))?;
+                                    let res = self.eval_pure_builtin_checked(
+                                        b,
+                                        &self.stack[arg_start..],
+                                        span,
+                                    )?;
                                     self.stack.truncate(arg_start);
                                     self.stack.push(res);
                                 } else {
@@ -1310,8 +1343,11 @@ impl<'c> Vm<'c> {
                             Value::Builtin(b) => {
                                 let arg_start = callee_idx + 1;
                                 if !is_higher_order_builtin(b) {
-                                    let res = eval_pure_builtin(b, &self.stack[arg_start..])
-                                        .map_err(|msg| self.error(span, msg))?;
+                                    let res = self.eval_pure_builtin_checked(
+                                        b,
+                                        &self.stack[arg_start..],
+                                        span,
+                                    )?;
                                     self.stack.truncate(callee_idx);
                                     self.stack.push(res);
                                 } else {
@@ -1988,6 +2024,15 @@ impl<'c> Vm<'c> {
                                 }
                             }
                             _ => return Err(self.error(span, "Expected iterator in loop")),
+                        }
+                    }
+                    Opcode::CoalesceSome(target) => {
+                        let option = self.stack.pop().unwrap();
+                        let payload = crate::ops::option_payload(option)
+                            .map_err(|message| self.error(chunk.spans[instr_ip], message))?;
+                        if let Some(value) = payload {
+                            self.stack.push(value);
+                            ip = target;
                         }
                     }
                     Opcode::TryPropagate => {

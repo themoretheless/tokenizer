@@ -11,8 +11,17 @@ pub struct InputLimits {
     /// plus syntax tree). The default derives from `max_input_bytes` and the
     /// measured parse-output density of 33-58 bytes per source byte
     /// (docs/benchmarks/rush-memory-inventory-2026-10-24.txt, section 4).
+    ///
+    /// Only engines that account their retained output apply it (today: Rush);
+    /// the host facade bounds what it can measure instead, namely the token and
+    /// diagnostic counts, so a caller setting this alone does not cap the
+    /// engines that keep no per-document byte accounting.
     pub max_ast_bytes: usize,
     pub max_diagnostics: usize,
+    /// Recursion ceiling for nested structures. Engines treat it as a request
+    /// they may tighten: a host can lower nesting below the engine's own cap,
+    /// but a value above the cap (including `usize::MAX`) still stops there,
+    /// because the ceiling is what keeps the recursive descent on the stack.
     pub max_depth: usize,
 }
 
@@ -35,7 +44,7 @@ impl InputLimits {
     #[must_use]
     pub const fn max_input_bytes(mut self, n: usize) -> Self {
         self.max_input_bytes = n;
-        self.max_ast_bytes = 64 * n;
+        self.max_ast_bytes = n.saturating_mul(64);
         self
     }
 
@@ -102,3 +111,15 @@ impl core::fmt::Display for LimitExceeded {
 }
 
 impl std::error::Error for LimitExceeded {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derived_ast_budget_saturates_instead_of_overflowing() {
+        let limits = InputLimits::conservative().max_input_bytes(usize::MAX);
+        assert_eq!(limits.max_input_bytes, usize::MAX);
+        assert_eq!(limits.max_ast_bytes, usize::MAX);
+    }
+}

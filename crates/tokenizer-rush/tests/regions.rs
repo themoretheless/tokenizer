@@ -1360,3 +1360,21 @@ mod bytecode_regions {
         );
     }
 }
+
+#[test]
+fn persistent_arena_counts_a_reused_slot_once() {
+    assert_eq!(
+        evaluate(
+            "const a = arena(\"cache\", null, true)\nfn body() {\n    if true:\n        mut first = 1\n    mut second = 2\n    return () => second\n}\nconst keep = arena_run(a, body)\nconst s = arena_stats(a)\n(s.live, s.peak_live, s.allocated, s.reused_slots, keep())",
+            10_000
+        )
+        .unwrap(),
+        Value::Tuple(vec![
+            Value::Number(1.),
+            Value::Number(1.),
+            Value::Number(2.),
+            Value::Number(1.),
+            Value::Number(2.),
+        ])
+    );
+}

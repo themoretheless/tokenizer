@@ -758,7 +758,11 @@ impl Lexer<'_> {
                     next,
                     b't' | b'r' | b'n' | b'f' | b'\\' | b'=' | b':' | b'!' | b'#' | b' '
                 );
-                start + 2
+                let mut end = start + 2;
+                while self.bytes.get(end).is_some_and(|byte| byte & 0xc0 == 0x80) {
+                    end += 1;
+                }
+                end
             }
         };
         let flags = if invalid {

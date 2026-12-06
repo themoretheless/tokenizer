@@ -141,3 +141,24 @@ fn test_builtin_type_errors() {
     assert!(evaluate("join('not a list', ',')", 1000).is_err());
     assert!(evaluate("replace('abc', 1, 2)", 1000).is_err());
 }
+
+#[test]
+fn deeply_nested_format_strings_hit_a_diagnostic_instead_of_the_native_stack() {
+    let source = format!("{}1{}", "f\"{".repeat(2_000), "}\"".repeat(2_000));
+    let parsed = themoretheless_tokenizer_rush::parse(&source);
+    assert!(!parsed.is_valid());
+    assert!(
+        parsed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "format-depth-limit"),
+        "{:?}",
+        parsed
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>()
+    );
+    let shallow = r#"f"{1}""#;
+    assert!(themoretheless_tokenizer_rush::parse(shallow).is_valid());
+}

@@ -60,6 +60,29 @@ fn compare(a: &V, b: &V) -> Option<std::cmp::Ordering> {
         _ => None,
     }
 }
+/// A total order for `sortBy`. [`compare`] is partial (`None` for mixed types
+/// and for missing keys), and `Vec::sort_by` panics when its comparator is not
+/// a total order, so the sorting path falls back to a deterministic type rank
+/// and canonical text. Comparable pairs keep exactly the [`compare`] order.
+fn total_compare(a: &V, b: &V) -> std::cmp::Ordering {
+    if let Some(ordering) = compare(a, b) {
+        return ordering;
+    }
+    fn rank(value: &V) -> u8 {
+        match value {
+            V::Null => 0,
+            V::Bool(_) => 1,
+            V::Number(_) => 2,
+            V::String(_) => 3,
+            V::Array(_) => 4,
+            V::Object(_) => 5,
+        }
+    }
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| a.to_string().cmp(&b.to_string()))
+}
+
 fn parse_hex_color(v: &V) -> R<(u8, u8, u8, u8)> {
     let owned;
     let raw = if let Some(s) = v.as_str().or_else(|| v["expr"].as_str()) {
@@ -74,6 +97,14 @@ fn parse_hex_color(v: &V) -> R<(u8, u8, u8, u8)> {
             "Функция цвета ожидает hex-цвет (#rgb, #rgba, #rrggbb или #rrggbbaa)",
         )
     })?;
+    // The match below slices by byte length; reject non-ASCII input before
+    // touching it so an emoji or accented character cannot split a code point.
+    if !s.is_ascii() {
+        return Err(Diagnostic::new(
+            "invalid-color",
+            "Hex-цвет должен состоять из ASCII-цифр",
+        ));
+    }
     let hex = |slice: &str| {
         u8::from_str_radix(slice, 16)
             .map_err(|_| Diagnostic::new("invalid-color", "Некорректный hex-цвет"))
@@ -660,10 +691,11 @@ where
                 args.push(run(v, false, next, resolver)?);
             }
             let count = args.len();
-            match name {
-                "String" => Ok(json!(text(&args[0])?)),
-                "Bool" => Ok(json!(truth(&args[0])?)),
-                "Number" => {
+            use crate::builtins::PureFunction::*;
+            match spec.function {
+                ToString => Ok(json!(text(&args[0])?)),
+                ToBool => Ok(json!(truth(&args[0])?)),
+                ToNumber => {
                     let n = if args[0].is_number() {
                         number(&args[0])?
                     } else if let Some(s) = args[0].as_str() {
@@ -688,7 +720,7 @@ where
                     };
                     numeric(n)
                 }
-                "len" => {
+                Len => {
                     if let Some(s) = args[0].as_str() {
                         Ok(json!(s.encode_utf16().count()))
                     } else if let Some(a) = args[0].as_array() {
@@ -704,7 +736,7 @@ where
                         ))
                     }
                 }
-                "isEmpty" => {
+                IsEmpty => {
                     let empty = match &args[0] {
                         V::Null => true,
                         V::String(s) => s.trim().is_empty(),
@@ -714,13 +746,13 @@ where
                     };
                     Ok(json!(empty))
                 }
-                "count" => {
+                Count => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "count ожидает массив")
                     })?;
                     Ok(json!(a.len()))
                 }
-                "any" => {
+                Any => {
                     let a = args[0]
                         .as_array()
                         .ok_or_else(|| Diagnostic::new("invalid-argument", "any ожидает массив"))?;
@@ -733,7 +765,7 @@ where
                     }
                     Ok(json!(res))
                 }
-                "all" => {
+                All => {
                     let a = args[0]
                         .as_array()
                         .ok_or_else(|| Diagnostic::new("invalid-argument", "all ожидает массив"))?;
@@ -746,7 +778,7 @@ where
                     }
                     Ok(json!(res))
                 }
-                "pluck" => {
+                Pluck => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "pluck ожидает массив")
                     })?;
@@ -759,7 +791,7 @@ where
                     }
                     Ok(V::Array(out))
                 }
-                "sortBy" => {
+                SortBy => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "sortBy ожидает массив")
                     })?;
@@ -774,16 +806,16 @@ where
                     v.sort_by(|x, y| {
                         let kx = key.map_or(x, |k| x.get(k).unwrap_or(&V::Null));
                         let ky = key.map_or(y, |k| y.get(k).unwrap_or(&V::Null));
-                        compare(kx, ky).unwrap_or(std::cmp::Ordering::Equal)
+                        total_compare(kx, ky)
                     });
                     Ok(V::Array(v))
                 }
-                "alpha" => {
+                Alpha => {
                     let (r, g, b, _) = parse_hex_color(&args[0])?;
                     let a = (number(&args[1])?.clamp(0.0, 1.0) * 255.0).round() as u8;
                     Ok(format_hex_color(r, g, b, a, args[0].get("expr").is_some()))
                 }
-                "lighten" | "darken" => {
+                Lighten | Darken => {
                     let (r, g, b, a) = parse_hex_color(&args[0])?;
                     let amt = number(&args[1])?.clamp(0.0, 1.0);
                     let shift = |c: u8| -> u8 {
@@ -801,7 +833,7 @@ where
                         args[0].get("expr").is_some(),
                     ))
                 }
-                "saturate" | "desaturate" => {
+                Saturate | Desaturate => {
                     let (r, g, b, a) = parse_hex_color(&args[0])?;
                     let amt = number(&args[1])?.clamp(0.0, 1.0);
                     let (rf, gf, bf) = (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
@@ -834,7 +866,7 @@ where
                         ))
                     }
                 }
-                "invert" => {
+                Invert => {
                     let (r, g, b, a) = parse_hex_color(&args[0])?;
                     Ok(format_hex_color(
                         255 - r,
@@ -844,7 +876,7 @@ where
                         args[0].get("expr").is_some(),
                     ))
                 }
-                "contrast" => {
+                Contrast => {
                     let (r1, g1, b1, _) = parse_hex_color(&args[0])?;
                     let (r2, g2, b2, _) = parse_hex_color(&args[1])?;
                     let lum = |r: u8, g: u8, b: u8| -> f64 {
@@ -863,7 +895,7 @@ where
                     let ratio = (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05);
                     numeric((ratio * 100.0).round() / 100.0)
                 }
-                "mix" => {
+                Mix => {
                     let (r1, g1, b1, a1) = parse_hex_color(&args[0])?;
                     let (r2, g2, b2, a2) = parse_hex_color(&args[1])?;
                     let w = if count == 3 {
@@ -882,7 +914,7 @@ where
                         args[0].get("expr").is_some() || args[1].get("expr").is_some(),
                     ))
                 }
-                "min" | "max" => {
+                Min | Max => {
                     let mut acc = number(&args[0])?;
                     for arg in &args[1..] {
                         let n = number(arg)?;
@@ -894,7 +926,7 @@ where
                     }
                     numeric(acc)
                 }
-                "clamp" => {
+                Clamp => {
                     let a = number(&args[0])?;
                     let lo = number(&args[1])?;
                     let hi = number(&args[2])?;
@@ -906,8 +938,8 @@ where
                     }
                     numeric(a.max(lo).min(hi))
                 }
-                "pow" => numeric(number(&args[0])?.powf(number(&args[1])?)),
-                "sqrt" => {
+                Pow => numeric(number(&args[0])?.powf(number(&args[1])?)),
+                Sqrt => {
                     let n = number(&args[0])?;
                     if n < 0.0 {
                         return Err(Diagnostic::new(
@@ -917,17 +949,17 @@ where
                     }
                     numeric(n.sqrt())
                 }
-                "sign" => {
+                Sign => {
                     let n = number(&args[0])?;
                     numeric(if n == 0.0 { 0.0 } else { n.signum() })
                 }
-                "lerp" => {
+                Lerp => {
                     let a = number(&args[0])?;
                     let b = number(&args[1])?;
                     let t = number(&args[2])?;
                     numeric(a + (b - a) * t)
                 }
-                "remap" => {
+                Remap => {
                     let v = number(&args[0])?;
                     let i0 = number(&args[1])?;
                     let i1 = number(&args[2])?;
@@ -941,7 +973,7 @@ where
                     }
                     numeric(o0 + ((v - i0) / (i1 - i0)) * (o1 - o0))
                 }
-                "avg" => {
+                Avg => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "avg ожидает массив чисел")
                     })?;
@@ -954,7 +986,7 @@ where
                     }
                     numeric(total / a.len() as f64)
                 }
-                "abs" | "round" | "floor" | "ceil" => {
+                Abs | Round | Floor | Ceil => {
                     let n = number(&args[0])?;
                     numeric(match name {
                         "abs" => n.abs(),
@@ -963,25 +995,25 @@ where
                         _ => n.ceil(),
                     })
                 }
-                "trim" => {
+                Trim => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "trim ожидает строку")
                     })?;
                     Ok(json!(s.trim()))
                 }
-                "upper" => {
+                Upper => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "upper ожидает строку")
                     })?;
                     Ok(json!(s.to_uppercase()))
                 }
-                "lower" => {
+                Lower => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "lower ожидает строку")
                     })?;
                     Ok(json!(s.to_lowercase()))
                 }
-                "capitalize" => {
+                Capitalize => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "capitalize ожидает строку")
                     })?;
@@ -995,7 +1027,7 @@ where
                     };
                     Ok(json!(out))
                 }
-                "padStart" | "padEnd" => {
+                PadStart | PadEnd => {
                     let s = args[0]
                         .as_str()
                         .ok_or_else(|| Diagnostic::new("invalid-argument", "pad ожидает строку"))?;
@@ -1022,7 +1054,7 @@ where
                         format!("{s}{fill}")
                     }))
                 }
-                "truncate" => {
+                Truncate => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "truncate ожидает строку")
                     })?;
@@ -1047,7 +1079,7 @@ where
                         Ok(json!(format!("{prefix}{suffix}")))
                     }
                 }
-                "repeat" => {
+                Repeat => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "repeat ожидает строку")
                     })?;
@@ -1060,7 +1092,7 @@ where
                     }
                     Ok(json!(s.repeat(n)))
                 }
-                "contains" | "includes" => {
+                Contains | Includes => {
                     if let Some(s) = args[0].as_str() {
                         let sub = args[1].as_str().ok_or_else(|| {
                             Diagnostic::new("invalid-argument", "contains ожидает подстроку")
@@ -1075,7 +1107,7 @@ where
                         ))
                     }
                 }
-                "indexOf" => {
+                IndexOf => {
                     if let Some(s) = args[0].as_str() {
                         let sub = args[1].as_str().ok_or_else(|| {
                             Diagnostic::new("invalid-argument", "indexOf ожидает подстроку")
@@ -1099,7 +1131,7 @@ where
                         ))
                     }
                 }
-                "startsWith" => {
+                StartsWith => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "startsWith ожидает строку")
                     })?;
@@ -1108,7 +1140,7 @@ where
                     })?;
                     Ok(json!(s.starts_with(p)))
                 }
-                "endsWith" => {
+                EndsWith => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "endsWith ожидает строку")
                     })?;
@@ -1117,7 +1149,7 @@ where
                     })?;
                     Ok(json!(s.ends_with(sfx)))
                 }
-                "replace" => {
+                Replace => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "replace ожидает строку")
                     })?;
@@ -1129,7 +1161,7 @@ where
                     })?;
                     Ok(json!(s.replace(from, to)))
                 }
-                "slice" => {
+                Slice => {
                     let start = number(&args[1])? as isize;
                     let end = if count == 3 {
                         Some(number(&args[2])? as isize)
@@ -1161,7 +1193,7 @@ where
                         ))
                     }
                 }
-                "split" => {
+                Split => {
                     let s = args[0].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "split ожидает строку")
                     })?;
@@ -1170,7 +1202,7 @@ where
                     })?;
                     Ok(json!(s.split(sep).collect::<Vec<_>>()))
                 }
-                "join" => {
+                Join => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "join ожидает массив")
                     })?;
@@ -1187,7 +1219,7 @@ where
                     }
                     Ok(json!(parts.join(sep)))
                 }
-                "reverse" => {
+                Reverse => {
                     if let Some(a) = args[0].as_array() {
                         let mut v = a.clone();
                         v.reverse();
@@ -1201,21 +1233,21 @@ where
                         ))
                     }
                 }
-                "take" => {
+                Take => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "take ожидает массив")
                     })?;
                     let n = number(&args[1])?.max(0.) as usize;
                     Ok(V::Array(a.iter().take(n).cloned().collect()))
                 }
-                "skip" => {
+                Skip => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "skip ожидает массив")
                     })?;
                     let n = number(&args[1])?.max(0.) as usize;
                     Ok(V::Array(a.iter().skip(n).cloned().collect()))
                 }
-                "sum" => {
+                Sum => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "sum ожидает массив чисел")
                     })?;
@@ -1225,13 +1257,13 @@ where
                     }
                     numeric(total)
                 }
-                "range" => {
+                Range => {
                     let st = number(&args[0])? as i128;
                     let en = number(&args[1])? as i128;
                     if en <= st {
                         return Ok(json!([]));
                     }
-                    if en - st > 4096 {
+                    if en.saturating_sub(st) > 4096 {
                         return Err(Diagnostic::new(
                             "size-limit",
                             "Превышен предел размера диапазона (макс. 4096)",
@@ -1247,7 +1279,7 @@ where
                             .collect(),
                     ))
                 }
-                "formatNumber" => {
+                FormatNumber => {
                     let n = number(&args[0])?;
                     if count == 2 {
                         let dec = (number(&args[1])?.max(0.) as usize).min(12);
@@ -1260,7 +1292,7 @@ where
                         }))
                     }
                 }
-                "unique" => {
+                Unique => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "unique ожидает массив")
                     })?;
@@ -1284,7 +1316,7 @@ where
                     }
                     Ok(V::Array(out))
                 }
-                "find" => {
+                Find => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "find ожидает массив")
                     })?;
@@ -1299,7 +1331,7 @@ where
                         .unwrap_or(V::Null);
                     Ok(found)
                 }
-                "compact" => {
+                Compact => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "compact ожидает массив")
                     })?;
@@ -1310,7 +1342,7 @@ where
                         .collect();
                     Ok(V::Array(out))
                 }
-                "flatten" => {
+                Flatten => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "flatten ожидает массив")
                     })?;
@@ -1324,7 +1356,7 @@ where
                     }
                     Ok(V::Array(out))
                 }
-                "chunk" => {
+                Chunk => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "chunk ожидает массив")
                     })?;
@@ -1339,7 +1371,7 @@ where
                         a.chunks(sz).map(|c| V::Array(c.to_vec())).collect(),
                     ))
                 }
-                "zip" => {
+                Zip => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "zip ожидает два массива")
                     })?;
@@ -1350,19 +1382,19 @@ where
                         a.iter().zip(b.iter()).map(|(x, y)| json!([x, y])).collect(),
                     ))
                 }
-                "first" => {
+                First => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "first ожидает массив")
                     })?;
                     Ok(a.first().cloned().unwrap_or(V::Null))
                 }
-                "last" => {
+                Last => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "last ожидает массив")
                     })?;
                     Ok(a.last().cloned().unwrap_or(V::Null))
                 }
-                "groupBy" => {
+                GroupBy => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "groupBy ожидает массив")
                     })?;
@@ -1385,25 +1417,25 @@ where
                             .collect(),
                     ))
                 }
-                "keys" => {
+                Keys => {
                     let o = args[0].as_object().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "keys ожидает объект")
                     })?;
                     Ok(V::Array(o.keys().map(|k| json!(k)).collect()))
                 }
-                "values" => {
+                Values => {
                     let o = args[0].as_object().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "values ожидает объект")
                     })?;
                     Ok(V::Array(o.values().cloned().collect()))
                 }
-                "entries" => {
+                Entries => {
                     let o = args[0].as_object().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "entries ожидает объект")
                     })?;
                     Ok(V::Array(o.iter().map(|(k, v)| json!([k, v])).collect()))
                 }
-                "fromEntries" => {
+                FromEntries => {
                     let a = args[0].as_array().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "fromEntries ожидает массив пар")
                     })?;
@@ -1426,7 +1458,7 @@ where
                     }
                     Ok(V::Object(out))
                 }
-                "merge" => {
+                Merge => {
                     let mut out = serde_json::Map::new();
                     for arg in &args {
                         let o = arg.as_object().ok_or_else(|| {
@@ -1438,7 +1470,7 @@ where
                     }
                     Ok(V::Object(out))
                 }
-                "pick" | "omit" => {
+                Pick | Omit => {
                     let o = args[0]
                         .as_object()
                         .ok_or_else(|| Diagnostic::new("invalid-argument", "ожидается объект"))?;
@@ -1460,7 +1492,7 @@ where
                     }
                     Ok(V::Object(out))
                 }
-                "plural" => {
+                Plural => {
                     let n = number(&args[0])?;
                     if count == 3 {
                         let idx = if n.abs() == 1.0 { 1 } else { 2 };
@@ -1482,7 +1514,7 @@ where
                         Ok(json!(text(&args[idx])?))
                     }
                 }
-                "isValid" => {
+                IsValid => {
                     if count == 3 {
                         let min = number(&args[1])?;
                         let max = number(&args[2])?;
@@ -1509,10 +1541,7 @@ where
                         Ok(json!(matches_constraint_pattern(&s, pat)?))
                     }
                 }
-                _ => Err(Diagnostic::new(
-                    "unknown-function",
-                    format!("Неизвестная чистая функция {name}"),
-                )),
+                Coalesce => unreachable!("coalesce is evaluated lazily"),
             }
         }
         "binary" => {
@@ -1568,7 +1597,11 @@ where
                     let st = number(&a)? as i128;
                     let en = number(&b)? as i128;
                     let inclusive = op == "..=";
-                    let count = if inclusive { en - st + 1 } else { en - st };
+                    let count = if inclusive {
+                        en.saturating_sub(st).saturating_add(1)
+                    } else {
+                        en.saturating_sub(st)
+                    };
                     if count <= 0 {
                         return Ok(json!([]));
                     }

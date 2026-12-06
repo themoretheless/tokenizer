@@ -469,6 +469,13 @@ impl<'s> Checker<'s> {
                                 Shape::Unknown,
                                 Some(ValueType::Option(_) | ValueType::Result(_, _)),
                             ) => {}
+                            (
+                                Shape::Unknown
+                                | Shape::Typed(
+                                    ValueType::Option(_) | ValueType::Result(_, _),
+                                ),
+                                None,
+                            ) => {}
                             _ => self.error(
                                 expr.span,
                                 "try-type",
@@ -712,19 +719,21 @@ impl<'s> Checker<'s> {
                         "Assigned value type does not match binding type",
                     );
                 }
-                if let ExprKind::Name(name) = &target.kind
+                // Member/index/swizzle mutation is allowed only through a
+                // mutable root binding, matching the runtime and spec §3.
+                if let Some(root) = lvalue_root(target)
                     && self
                         .scopes
                         .iter()
                         .rev()
-                        .find_map(|scope| scope.get(name.text))
+                        .find_map(|scope| scope.get(root.text))
                         .map(|binding| binding.0)
                         == Some(true)
                 {
                     self.error(
-                        name.span,
+                        root.span,
                         "immutable-binding",
-                        "Cannot assign to an immutable binding",
+                        "Cannot assign through an immutable binding",
                     );
                 }
                 if self.calls
@@ -918,6 +927,35 @@ impl<'s> Checker<'s> {
             ExprKind::Binary {
                 left,
                 right,
+                operator: "??",
+            } => {
+                if self.calls {
+                    match self.try_family(left) {
+                        Ok(Some(true)) => {
+                            if let Shape::Typed(ValueType::Option(inner)) = self.shape(left)
+                                && self.shape(right).rejects(&inner)
+                            {
+                                self.error(
+                                    right.span,
+                                    "coalesce-fallback-type",
+                                    "?? fallback must match the Option payload type",
+                                );
+                            }
+                        }
+                        Ok(None) => {}
+                        _ => self.error(
+                            left.span,
+                            "coalesce-option-type",
+                            "?? requires an Option on the left",
+                        ),
+                    }
+                }
+                self.expr(left);
+                self.expr(right);
+            }
+            ExprKind::Binary {
+                left,
+                right,
                 operator: "and" | "or" | "&&" | "||",
             } => {
                 self.condition(left);
@@ -965,11 +1003,21 @@ impl<'s> Checker<'s> {
                         )
                     };
                     if !specialized(&a) && !specialized(&b) {
+                        let is_list = |shape: &Shape| {
+                            matches!(shape, Shape::List(_) | Shape::Typed(ValueType::List(_)))
+                        };
+                        // A binding the checker cannot shape yet (for example
+                        // `mut rows = []` grown through `rows += [[i, j]]`) may
+                        // still hold the list the runtime concatenates, so the
+                        // unknown side of `+` is not a rejection.
+                        let maybe_list =
+                            |shape: &Shape| is_list(shape) || matches!(shape, Shape::Unknown);
                         let valid = !a.rejects(&ValueType::Number)
                             && !b.rejects(&ValueType::Number)
                             || (*operator == "+"
                                 && !a.rejects(&ValueType::String)
-                                && !b.rejects(&ValueType::String));
+                                && !b.rejects(&ValueType::String))
+                            || (*operator == "+" && maybe_list(&a) && maybe_list(&b));
                         if !valid {
                             self.error(
                                 expr.span,

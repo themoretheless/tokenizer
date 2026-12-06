@@ -78,6 +78,12 @@ fn host_kind(kind: SyntaxKind) -> &'static str {
     }
 }
 
+/// Parse under the host's nesting budget. `ParseOptions::max_depth` clamps to
+/// [`MAX_SUPPORTED_DEPTH`], so the host can only tighten the engine ceiling.
+fn parse_with_options<'s>(source: &'s str, opts: &HostAnalysisOptions) -> Parse<'s> {
+    parse_with(source, ParseOptions::new().max_depth(opts.limits.max_depth))
+}
+
 fn host_tokenization(parse: &Parse<'_>) -> HostTokenization {
     let lex_tokens = parse.lexed().tokens();
     let mut tokens = Vec::with_capacity(lex_tokens.len());
@@ -134,7 +140,11 @@ impl HostLanguage for Host {
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(host_tokenization(&parse(source)))
+        themoretheless_tokenizer_core::capped_host_result(
+            Ok(host_tokenization(&parse_with_options(source, opts))),
+            source,
+            opts.limits,
+        )
     }
 }
 
@@ -152,6 +162,28 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn host_lex_honours_the_nesting_budget() {
+        let source = format!("{}1{}", "[".repeat(40), "]".repeat(40));
+        let tight = HostAnalysisOptions {
+            limits: themoretheless_tokenizer_core::InputLimits::conservative().max_depth(16),
+            ..HostAnalysisOptions::default()
+        };
+        let host = ENGINE.lex(&source, &tight).unwrap();
+        assert!(!host.valid, "{host:?}");
+        assert!(
+            host.diagnostics
+                .iter()
+                .any(|d| d.code == "nesting-limit-exceeded"),
+            "{:?}",
+            host.diagnostics
+        );
+        let roomy = ENGINE
+            .lex(&source, &HostAnalysisOptions::default())
+            .unwrap();
+        assert!(roomy.valid, "{:?}", roomy.diagnostics);
     }
 
     #[test]
