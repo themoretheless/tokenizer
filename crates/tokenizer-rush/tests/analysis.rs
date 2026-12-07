@@ -325,3 +325,59 @@ fn destructuring_preserves_function_signatures_from_literal_values() {
         assert!(result.is_valid(), "{source}: {:?}", result.diagnostics);
     }
 }
+
+#[test]
+fn deeply_chained_member_access_terminates() {
+    // `shape()` used to re-evaluate the object expression four times per
+    // member, so N chained accesses cost O(4^N): twelve levels spent 52 s in
+    // `rush --check`. Forty levels must return immediately.
+    let source = format!("let p = {{a: 1}}\nlet x = p{}\nx", ".a".repeat(40));
+    let first = analyze_calls(&source);
+    let second = analyze_calls(&source);
+    assert_eq!(
+        first.is_valid(),
+        second.is_valid(),
+        "analysis must be deterministic"
+    );
+    assert!(
+        first.diagnostics.len() <= 8,
+        "{:?}",
+        first
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn coalesce_rejects_mismatched_container_payloads() {
+    for source in [
+        "let v = Some([1]) ?? 2\nv",
+        "let v = Some([1]) ?? \"s\"\nv",
+        "let v = Some({a: 1}) ?? [1]\nv",
+        "let v = Some((1, 2)) ?? [1]\nv",
+    ] {
+        let result = analyze_calls(source);
+        assert!(!result.is_valid(), "accepted: {source}");
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "coalesce-fallback-type"),
+            "{source}: {:?}",
+            result
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code)
+                .collect::<Vec<_>>()
+        );
+    }
+    for source in [
+        "let v = Some([1]) ?? [2]\nv",
+        "let v = Some({a: 1}) ?? {a: 2}\nv",
+        "let v = Some([1]) ?? other\nother",
+    ] {
+        assert!(analyze_calls(source).is_valid(), "{source}");
+    }
+}

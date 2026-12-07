@@ -932,9 +932,21 @@ impl<'s> Checker<'s> {
                 if self.calls {
                     match self.try_family(left) {
                         Ok(Some(true)) => {
+                            let fallback = self.shape(right);
                             if let Shape::Typed(ValueType::Option(inner)) = self.shape(left)
-                                && self.shape(right).rejects(&inner)
+                                && fallback.rejects(&inner)
                             {
+                                self.error(
+                                    right.span,
+                                    "coalesce-fallback-type",
+                                    "?? fallback must match the Option payload type",
+                                );
+                            } else if let Some(payload) = self.some_payload(left)
+                                && coalesce_container_conflict(&self.shape(payload), &fallback)
+                            {
+                                // `Some([1])` has no concrete `Option[T]` type,
+                                // so the typed path above cannot see it; the
+                                // container kind is the provable part.
                                 self.error(
                                     right.span,
                                     "coalesce-fallback-type",
@@ -1414,5 +1426,56 @@ impl<'s> Checker<'s> {
             | ExprKind::Null
             | ExprKind::Error => {}
         }
+    }
+}
+
+/// The payload expression of a `Some(x)` call, when the callee is that builtin.
+impl<'s> Checker<'s> {
+    pub(super) fn some_payload<'a>(&self, expression: &'a Expr<'s>) -> Option<&'a Expr<'s>> {
+        if let ExprKind::Call { callee, arguments } = &expression.kind
+            && self.known_builtin(callee) == Some(Builtin::Some)
+            && let [payload] = arguments.as_slice()
+        {
+            return Some(payload);
+        }
+        None
+    }
+}
+
+/// Whether a `??` fallback provably cannot be the payload of `Some(x)`.
+///
+/// Only container kinds are compared: `Some([..])`, `Some((..))` and
+/// `Some({..})` carry no `Option[T]` the typed path could check, so the
+/// fallback must at least be the same kind of container. Scalars are compared
+/// only against a container payload; unknown/unsupported shapes never conflict.
+pub(super) fn coalesce_container_conflict(payload: &Shape, fallback: &Shape) -> bool {
+    fn container_kind(shape: &Shape) -> Option<u8> {
+        match shape {
+            Shape::List(_) | Shape::Typed(ValueType::List(_)) => Some(0),
+            Shape::Tuple(_) | Shape::Typed(ValueType::Tuple(_)) => Some(1),
+            Shape::Record(_) => Some(2),
+            _ => None,
+        }
+    }
+    let Some(payload_kind) = container_kind(payload) else {
+        return false;
+    };
+    match container_kind(fallback) {
+        Some(fallback_kind) => fallback_kind != payload_kind,
+        // A scalar fallback can never be a list, tuple or record.
+        None => matches!(
+            fallback,
+            Shape::Typed(
+                ValueType::Number
+                    | ValueType::Int
+                    | ValueType::Bool
+                    | ValueType::String
+                    | ValueType::Angle
+                    | ValueType::Vector(_)
+                    | ValueType::Matrix4
+                    | ValueType::Quaternion
+                    | ValueType::Null
+            )
+        ),
     }
 }

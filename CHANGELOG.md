@@ -82,6 +82,22 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Rush analysis shapes a chained member access in linear time. `shape()` for
+  `ExprKind::Member` re-evaluated its object in four branches and `Call`
+  re-shaped the first argument for `Some(x)`, so `p.a.a…` cost O(4^n): twelve
+  levels took 52 s in `rush --check` and fourteen would have taken minutes.
+  Each sub-expression is now shaped once; forty levels finish in about 20 ms
+  and a regression test runs a forty-level chain through `analyze_calls`.
+- `??` rejects a mismatched container fallback. `Some([1]) ?? 2`,
+  `Some([1]) ?? "s"` and `Some({a: 1}) ?? [1]` passed analysis because a
+  container payload has no concrete `Option[T]` for the typed check; the
+  checker now compares the container kind and keeps widening fallbacks valid
+  (`Some([1]) ?? [2]`, `Some({a: 1}) ?? {a: 2}`, unknown fallbacks).
+- `packages/forma/LANGUAGE.md` no longer promises a static `unknown-forward`
+  code the checker does not emit, and describes `forward props` as one-way:
+  the parent type must fit the child, while a wider child contract is valid.
+  A missing forwarded name is reported by component expansion as
+  `unknown-property`.
 - Incremental Rush evaluation keys cached lambda and function bodies by source
   identity as well as module and offset. REPL chunks restart spans at zero, so
   an older closure can no longer reuse a body from a different chunk.
