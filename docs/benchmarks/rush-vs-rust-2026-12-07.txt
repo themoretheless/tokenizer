@@ -1,0 +1,127 @@
+Rush, AST и Native Rust в одном стенде — 2026-12-07
+
+Условия: macOS 27.3, arm64 (Apple Silicon). Bench profile: opt-level=3,
+lto=fat, codegen-units=1. Время — CPU-время потока (RUSH_BENCH_CPU_TIME=1),
+поэтому ожидание планировщика в результат не входит. Машина была под
+нагрузкой других сборок; три прогона ниже показывают фактический разброс.
+Инициализация runtime входит во время исполнения, компиляция исходника
+измеряется отдельными колонками и в него не входит.
+
+Стенд: crates/tokenizer-rush/benches/rush_vs_rust.rs
+
+    RUSH_BENCH_CPU_TIME=1 cargo bench --locked -p themoretheless-tokenizer-rush --bench rush_vs_rust
+
+Каждый сценарий: 5 прогревов, 7 сэмплов, медиана. Перед замером результат
+сверяется с независимым вычислением на Rust; расхождение больше 1e-9
+останавливает benchmark.
+
+Сценарии:
+1. fib(18) — рекурсия и вызовы;
+2. branch_loop (2000 итераций range_iter) — цикл, ветвления, арифметика;
+3. math_locals (1000 итераций) — плавающая арифметика с локальными;
+4. lazy_pipeline (2000 элементов) — map/filter/fold, ленивые источники;
+5. closures_upvalue (1000 вызовов) — замыкание с захваченной изменяемой ячейкой;
+6. structs_vec3 (500 шагов) — создание struct/vec3 и dot;
+7. arena_scratch (500 кадров) — арена, arena_run, mut-локальные на кадр.
+
+Медиана трёх прогонов:
+
+scenario	Rust (us)	VM (us)	AST (us)	VM/Rust	AST/Rust	AST/VM	VM compile (us)	AST compile (us)
+1. fib(18)	4.6169	296.294	2289.408	64.2x	496.4x	7.74x	2.62	13.35
+2. branch_loop (2000 iters)	2.6335	67.433	620.790	25.6x	235.0x	9.09x	2.24	3.27
+3. math_locals (1000 iters)	5.2149	46.998	314.575	9.2x	61.3x	6.69x	2.24	4.06
+4. lazy_pipeline (2000 items)	13.7755	219.477	541.267	15.9x	39.8x	2.47x	2.95	3.70
+5. closures_upvalue (1000 calls)	0.6054	50.627	347.475	83.6x	576.1x	6.73x	3.34	10.89
+6. structs_vec3 (500 steps)	1.9021	108.730	821.110	57.5x	431.5x	7.56x	4.24	28.65
+7. arena_scratch (500 frames)	0.4134	120.553	456.285	295.6x	1103.6x	3.76x	3.92	10.92
+
+Разброс трёх прогонов: VM/Rust 9.2–295.6x, AST/Rust 39.8–1103.6x,
+AST/VM 2.47–9.09x; компиляция VM 2.24–4.24 us, AST 3.27–28.65 us на программу.
+
+Независимая проверка вторым стендом (benches/bytecode_vm.rs, один прогон,
+AST против VM без Rust):
+
+scenario	AST prepare (µs)	VM prepare (µs)	AST execute (µs)	VM execute (µs)	AST total (µs)	VM total (µs)
+Addition	0.417	0.522	6.067	0.077	6.542	0.611
+Cold branch (256 expressions)	42.381	47.516	5.669	0.110	48.185	46.510
+1. Recursive Fibonacci (fib(18))	14.796	2.294	2390.371	236.752	2225.477	242.856
+2. For-loop range_iter (2000 items)	2.050	1.297	327.439	36.483	318.129	38.533
+3. Lazy pipeline map/filter/fold	3.728	2.782	565.594	213.901	565.669	221.693
+4. Nested loops (60x60 = 3600 iters)	3.074	1.684	616.604	36.882	591.257	37.415
+5. Arithmetic locals calculation	3.987	2.229	324.839	46.820	318.248	48.716
+
+Сценарии Addition и Cold branch здесь измеряют подготовку и первый запуск:
+VM готовится медленнее (0.52 против 0.42 us на Addition, 47.5 против 42.4 us
+на 256 выражениях), но исполняет на два порядка быстрее.
+
+Профиль cell-heavy сценария (cells, 1000 итераций, 5 s sample по 1 ms,
+docs/benchmarks/rush-cells-profile-2026-12-07.txt):
+
+        _platform_memcmp  (in libsystem_platform.dylib)        249
+        mach_absolute_time  (in libsystem_kernel.dylib)        198
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff)        146
+        _xzm_free_main  (in libsystem_malloc.dylib)        145
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff)        122
+        _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff)        109
+        _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff)        105
+        _xzm_xzone_malloc_tiny  (in libsystem_malloc.dylib)        97
+        DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff)        71
+        _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff)        71
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff)        57
+        _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff)        54
+        _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff)        47
+        _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff)        46
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff)        44
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff)        43
+        _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff)        43
+        _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff)        41
+
+Профиль называет три источника времени в изменяемых ячейках: сравнение
+строковых имён в Environment::get (platform_memcmp), возврат и клонирование
+Value и учёт/переиспользование ячеек (reclaim_cells, recycle_call_environment,
+cell_index, insert_binding), плюс аллокатор. Это совпадает с уже снятыми
+артефактами: rush-cell-memory-2026-10-01.txt показывает около 19 000
+вызовов аллокатора на 1000 итераций local_cells (19 на итерацию) при
+нулевых живых байтах после прогона, а rush-call-profile-2026-10-01.txt
+держит первым кадром клонирование таблицы Binding.
+
+Сырые прогоны:
+
+### run 1
+Rush vs Native Rust · macos aarch64 · CPU_TIME=true
+scenario	Rust (us)	VM (us)	AST (us)	VM/Rust	AST/Rust	AST/VM	VM compile (us)	AST compile (us)
+1. fib(18)	4.5856	302.721	2276.400	66.0x	496.4x	7.52x	2.62	12.79
+2. branch_loop (2000 iters)	2.6292	67.433	625.579	25.6x	237.9x	9.28x	2.33	3.24
+3. math_locals (1000 iters)	5.2608	46.259	325.056	8.8x	61.8x	7.03x	2.20	4.03
+4. lazy_pipeline (2000 items)	13.5853	219.477	541.267	16.2x	39.8x	2.47x	2.85	3.70
+5. closures_upvalue (1000 calls)	0.6054	50.627	334.256	83.6x	552.1x	6.60x	3.34	9.49
+6. structs_vec3 (500 steps)	1.9021	108.560	820.685	57.1x	431.5x	7.56x	4.15	28.71
+7. arena_scratch (500 frames)	0.4141	125.223	456.550	302.4x	1102.4x	3.65x	3.99	10.42
+
+### run 2
+Rush vs Native Rust · macos aarch64 · CPU_TIME=true
+scenario	Rust (us)	VM (us)	AST (us)	VM/Rust	AST/Rust	AST/VM	VM compile (us)	AST compile (us)
+1. fib(18)	4.6169	296.294	2307.046	64.2x	499.7x	7.79x	2.67	13.96
+2. branch_loop (2000 iters)	2.6335	66.864	607.987	25.4x	230.9x	9.09x	2.13	3.29
+3. math_locals (1000 iters)	5.1317	46.998	314.575	9.2x	61.3x	6.69x	2.24	4.18
+4. lazy_pipeline (2000 items)	13.7755	219.559	536.121	15.9x	38.9x	2.44x	3.00	3.57
+5. closures_upvalue (1000 calls)	0.6028	51.640	347.475	85.7x	576.5x	6.73x	3.13	11.05
+6. structs_vec3 (500 steps)	1.8865	108.730	839.248	57.6x	444.9x	7.72x	4.24	28.65
+7. arena_scratch (500 frames)	0.4078	120.553	452.885	295.6x	1110.4x	3.76x	3.92	10.92
+
+### run 3
+Rush vs Native Rust · macos aarch64 · CPU_TIME=true
+scenario	Rust (us)	VM (us)	AST (us)	VM/Rust	AST/Rust	AST/VM	VM compile (us)	AST compile (us)
+1. fib(18)	4.7253	295.923	2289.408	62.6x	484.5x	7.74x	2.62	13.35
+2. branch_loop (2000 iters)	2.6421	69.695	620.790	26.4x	235.0x	8.91x	2.24	3.27
+3. math_locals (1000 iters)	5.2149	49.328	307.144	9.5x	58.9x	6.23x	2.31	4.06
+4. lazy_pipeline (2000 items)	13.8866	213.546	584.362	15.4x	42.1x	2.74x	2.95	4.02
+5. closures_upvalue (1000 calls)	0.6410	50.352	369.310	78.5x	576.1x	7.33x	3.72	10.89
+6. structs_vec3 (500 steps)	1.9155	110.203	821.110	57.5x	428.7x	7.45x	4.37	28.22
+7. arena_scratch (500 frames)	0.4134	116.600	456.285	282.0x	1103.6x	3.91x	3.87	11.37
+
+Оговорки: один хост, три прогона, без чередования порядка сценариев между
+процессами; числа пригодны для сравнения сценариев между собой и для
+отслеживания регрессий на этом же хосте, но не как абсолютная скорость
+языка. Для будущих прогонов порядок сценариев стоит чередовать между
+процессами, чтобы исключить влияние частотного масштабирования.

@@ -1,0 +1,4 @@
+Collection input items: 1000; verified expected sum: 333666
+Rush runtime · macos aarch64 · 7 samples, 10 warmup operations
+workload	operation	iterations/sample	min_us	median_us	max_us
+cells	prepared_run	1000	454.692	462.459	530.404
