@@ -82,6 +82,13 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Forma `#[sealed]` narrowing no longer depends on declaration order. A default
+  that reads another prop (`prop b: String? = props.a`) was narrowed only when
+  `a` happened to be declared first, so the same component accepted an explicit
+  `null` in one order, rejected it in the other, and could report a false
+  `incompatible-binding` for `props.b` inside the component. The narrowing set
+  is now computed to a fixpoint before diagnostics are reported, and both
+  orders produce the same result.
 - Rush analysis shapes a chained member access in linear time. `shape()` for
   `ExprKind::Member` re-evaluated its object in four branches and `Call`
   re-shaped the first argument for `Some(x)`, so `p.a.a…` cost O(4^n): twelve

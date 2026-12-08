@@ -1022,3 +1022,61 @@ fn forward_is_checked_through_builtin_wrappers() {
         );
     }
 }
+
+#[test]
+fn sealed_narrowing_does_not_depend_on_declaration_order() {
+    // `b` reads `props.a`; the narrowed non-null type of `a` must be known
+    // regardless of whether `a` is declared before or after `b`.
+    let mut forward = TypeContext::default();
+    forward
+        .register_module_source(
+            "#[sealed] component C { prop b: String? = props.a; prop a: String? = 'x'; }",
+        )
+        .unwrap();
+    let mut reversed = TypeContext::default();
+    reversed
+        .register_module_source(
+            "#[sealed] component C { prop a: String? = 'x'; prop b: String? = props.a; }",
+        )
+        .unwrap();
+
+    let mut reports = Vec::new();
+    for context in [&forward, &reversed] {
+        let report = analyze_source("component P { C { b: null; } }", context).unwrap();
+        reports.push(
+            report
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic["code"].to_string())
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(
+        reports[0], reports[1],
+        "declaration order changed the diagnostics"
+    );
+    assert!(
+        reports[0]
+            .iter()
+            .any(|code| code == "\"incompatible-binding\""),
+        "sealed null was accepted: {:?}",
+        reports[0]
+    );
+
+    // Inside the component the same order must not invent a false positive:
+    // `props.b` reads as non-null once `a` is narrowed.
+    for source in [
+        "#[sealed] component C { prop b: String? = props.a; prop a: String? = 'x'; Text { text: props.b; } }",
+        "#[sealed] component C { prop a: String? = 'x'; prop b: String? = props.a; Text { text: props.b; } }",
+    ] {
+        let report = analyze_source(source, &TypeContext::default()).unwrap();
+        assert!(
+            !report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == "incompatible-binding"),
+            "{source}: {:?}",
+            report.diagnostics
+        );
+    }
+}

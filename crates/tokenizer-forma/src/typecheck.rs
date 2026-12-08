@@ -1100,6 +1100,10 @@ struct Analyzer<'a> {
     narrowed: HashMap<String, Ty>,
     let_cache: HashMap<String, Ty>,
     non_null_defaults: HashSet<String>,
+    /// While non-zero, diagnostics are collected but not reported. Used by the
+    /// silent narrowing fixpoint so a re-evaluation pass cannot duplicate or
+    /// prematurely report a default that the final pass judges.
+    quiet: usize,
     default_types: HashMap<String, Ty>,
     dictionary_cache: HashMap<String, Ty>,
     visiting: HashSet<String>,
@@ -1196,6 +1200,7 @@ impl<'a> Analyzer<'a> {
             narrowed: HashMap::new(),
             let_cache: HashMap::new(),
             non_null_defaults: HashSet::new(),
+            quiet: 0,
             default_types: HashMap::new(),
             dictionary_cache: HashMap::new(),
             visiting: HashSet::new(),
@@ -1403,6 +1408,9 @@ impl<'a> Analyzer<'a> {
         context: &str,
     ) {
         let Some(span) = span else { return };
+        if self.quiet > 0 {
+            return;
+        }
         self.diagnostics.push(json!({
             "code": code,
             "severity": "error",
@@ -3855,6 +3863,59 @@ impl<'a> Analyzer<'a> {
         let doc = self.doc;
         if let Some(defaults) = doc["defaults"].as_object() {
             let node_type = doc["name"].as_str().unwrap_or("");
+            // A sealed component narrows a prop only when its default is
+            // provably non-null. A default may read another prop, so the set is
+            // a fixpoint: re-evaluate until no new prop qualifies. Diagnostics
+            // are muted here and reported once by the pass below, which runs
+            // with the final set, so the order of declarations cannot change
+            // the result.
+            if doc["sealed"].as_bool() == Some(true) {
+                self.quiet += 1;
+                loop {
+                    let before = self.non_null_defaults.len();
+                    self.let_cache.clear();
+                    for (name, value) in defaults {
+                        if doc["lets"].get(name).is_some() {
+                            continue;
+                        }
+                        let Some(expected) = self.property_type(node_type, name) else {
+                            continue;
+                        };
+                        let range = ast_range(&doc["defaultRanges"][name]);
+                        let val_span = root_span(self.spans, value, range).or(range);
+                        let actual = self.infer_expected(value, expected.clone(), range);
+                        let ok = self.check(
+                            &actual,
+                            &expected,
+                            "incompatible-binding",
+                            val_span,
+                            format_args!("Default {node_type}.{name}"),
+                        );
+                        let valid = ok
+                            && self.declared_prop_constraints(name).cloned().is_none_or(
+                                |constraints| {
+                                    self.check_static_constraints(
+                                        value,
+                                        &constraints,
+                                        val_span,
+                                        &format!("Default {node_type}.{name}"),
+                                    )
+                                },
+                            );
+                        if valid
+                            && !matches!(actual, Ty::Any | Ty::Unknown)
+                            && !is_nullable(&actual)
+                            && matches!(compatible(&actual, &expected), Compatible::Yes)
+                        {
+                            self.non_null_defaults.insert(name.clone());
+                        }
+                    }
+                    if self.non_null_defaults.len() == before {
+                        break;
+                    }
+                }
+                self.quiet -= 1;
+            }
             for (name, value) in defaults {
                 if doc["lets"].get(name).is_some() {
                     self.infer_let(name);
