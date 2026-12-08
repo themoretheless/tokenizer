@@ -674,7 +674,7 @@ impl<'source> Parser<'source> {
                 Node::Mapping(self.parse_block_mapping(col))
             }
             SyntaxKind::BlockScalarHeader => {
-                Node::Scalar(self.parse_block_scalar(floor, col, anchor.take(), tag.take()))
+                Node::Scalar(self.parse_block_scalar(floor, anchor.take(), tag.take()))
             }
             SyntaxKind::SingleQuotedScalar | SyntaxKind::DoubleQuotedScalar => {
                 if self.scalar_key_ahead() {
@@ -943,6 +943,15 @@ impl<'source> Parser<'source> {
             if self.cursor == before {
                 self.skip_flow_junk();
             }
+            // A mismatched closing token is deliberately left in place by
+            // `parse_flow_node`, and `skip_flow_junk` treats every closer as a
+            // sync point for its caller. Report it, then consume it, so `[}` /
+            // `{]}` both terminate *and* read as invalid instead of being
+            // silently accepted.
+            if self.cursor == before {
+                self.error(ParseDiagnosticKind::ExpectedSequenceEnd);
+                self.advance();
+            }
         }
 
         self.error(ParseDiagnosticKind::ExpectedSequenceEnd);
@@ -998,6 +1007,12 @@ impl<'source> Parser<'source> {
             }
             if self.cursor == before {
                 self.skip_flow_junk();
+            }
+            // See `parse_flow_sequence`: report the foreign closer and still
+            // guarantee progress.
+            if self.cursor == before {
+                self.error(ParseDiagnosticKind::ExpectedMappingEnd);
+                self.advance();
             }
         }
 
@@ -1273,7 +1288,6 @@ impl<'source> Parser<'source> {
     fn parse_block_scalar(
         &mut self,
         floor: Option<usize>,
-        header_col: usize,
         anchor: Option<Anchor<'source>>,
         tag: Option<TagHandle<'source>>,
     ) -> Scalar<'source> {
@@ -1297,7 +1311,10 @@ impl<'source> Parser<'source> {
             }
         }
 
-        let content_indent = explicit_indent.map(|digits| header_col + digits);
+        // The indentation indicator is relative to the parent node, not to the
+        // `|`/`>` header column. For `a: |2` the parent block lives at column
+        // zero, so content starts at column two.
+        let content_indent = explicit_indent.map(|digits| floor.unwrap_or(0) + digits);
         let mut lines: Vec<&'source str> = Vec::new();
         let mut raw_end = header_span.end;
         let mut last_terminated = false;
@@ -1957,6 +1974,87 @@ mod tests {
         let flow = pair.as_mapping().unwrap();
         assert_eq!(flow.len(), 2);
         assert_eq!(flow.get("a").unwrap().as_sequence().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn explicit_block_indentation_is_relative_to_the_parent() {
+        for (source, expected) in [
+            ("a: |2\n    x\n", "  x\n"),
+            ("a: |1\n  x\n", " x\n"),
+            ("- |2\n    x\n", "  x\n"),
+            ("b: |2\n    x\n", "  x\n"),
+        ] {
+            let parsed = parse(source);
+            assert!(parsed.is_valid(), "{source:?}: {:?}", parsed.diagnostics());
+            let scalar = if source.starts_with('-') {
+                parsed
+                    .document()
+                    .unwrap()
+                    .root()
+                    .unwrap()
+                    .as_sequence()
+                    .unwrap()
+                    .elements()[0]
+                    .as_scalar()
+                    .unwrap()
+            } else {
+                parsed
+                    .document()
+                    .unwrap()
+                    .root()
+                    .unwrap()
+                    .as_mapping()
+                    .unwrap()
+                    .entries()[0]
+                    .value()
+                    .unwrap()
+                    .as_scalar()
+                    .unwrap()
+            };
+            assert_eq!(scalar.decoded(), Some(expected), "{source:?}");
+        }
+        // Nested mappings use their own parent column.
+        let nested = "outer:\n  a: |2\n      x\n";
+        let scalar = parse(nested)
+            .document()
+            .unwrap()
+            .root()
+            .unwrap()
+            .as_mapping()
+            .unwrap()
+            .get("outer")
+            .unwrap()
+            .as_mapping()
+            .unwrap()
+            .entries()[0]
+            .value()
+            .unwrap()
+            .as_scalar()
+            .unwrap()
+            .decoded()
+            .map(str::to_owned);
+        assert_eq!(scalar.as_deref(), Some("  x\n"));
+    }
+
+    #[test]
+    fn mismatched_flow_closers_terminate_without_hanging() {
+        for source in [
+            "{]", "[}", "{[}", "{a: 1]", "--- {]", "[1, }",
+            // Balanced but crossed: the closer belongs to the other collection
+            // and must be reported rather than silently dropped.
+            "{]}", "[}]", "{[}]}", "{a: 1]}",
+        ] {
+            let parsed = parse(source);
+            assert!(!parsed.is_valid(), "{source:?} should not be valid");
+            assert!(
+                !parsed.diagnostics().is_empty(),
+                "{source:?} should report a diagnostic"
+            );
+        }
+        // Well-formed neighbours still parse.
+        for source in ["{a: [1, 2]}", "[{a: 1}]", "{a: 1}"] {
+            assert!(parse(source).is_valid(), "{source:?} should stay valid");
+        }
     }
 
     #[test]

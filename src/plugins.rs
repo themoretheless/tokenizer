@@ -168,6 +168,8 @@ pub fn analyze_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "all-languages")]
+    use themoretheless_tokenizer_core::InputLimits;
     #[cfg(any(feature = "json", feature = "url"))]
     use themoretheless_tokenizer_core::LanguageId;
 
@@ -213,6 +215,37 @@ mod tests {
         )
         .unwrap();
         assert!(result.tokens.iter().any(|t| t.kind == "keyword"));
+    }
+
+    #[cfg(feature = "all-languages")]
+    #[test]
+    fn facade_applies_token_and_diagnostic_budgets_to_every_engine() {
+        let source = "a =\n".repeat(200);
+        let opts = HostAnalysisOptions {
+            dialect: Cow::Borrowed("default"),
+            limits: InputLimits::conservative().max_tokens(5).max_diagnostics(3),
+        };
+        for language in ["hcl", "ics", "css", "csv"] {
+            let result = analyze_host_with_options(language, &source, &opts, TokenLayer::Syntax)
+                .unwrap_or_else(|error| panic!("{language}: {error}"));
+            assert!(
+                result.tokens.len() <= 6,
+                "{language}: {} tokens",
+                result.tokens.len()
+            );
+            assert!(
+                result.diagnostics.len() <= 4,
+                "{language}: {} diagnostics",
+                result.diagnostics.len()
+            );
+            assert!(!result.valid, "{language}");
+            let rebuilt: String = result
+                .tokens
+                .iter()
+                .filter_map(|token| source.get(token.span.start..token.span.end))
+                .collect();
+            assert_eq!(rebuilt, source, "{language} lost its lossless cover");
+        }
     }
 
     #[cfg(feature = "all-languages")]

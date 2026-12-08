@@ -57,6 +57,31 @@ fn test_repl_closure_capturing_earlier_variable() {
 }
 
 #[test]
+fn test_repl_chunks_with_overlapping_spans_keep_their_own_lambda_bodies() {
+    let mut session = ReplSession::new().expect("session created");
+
+    assert_eq!(session.eval_line("let alpha = () => 1"), ReplOutcome::Void);
+    assert_eq!(session.eval_line("let omega = () => 2"), ReplOutcome::Void);
+    assert_eq!(session.eval_line("alpha()"), ReplOutcome::Value("1".into()));
+    assert_eq!(session.eval_line("omega()"), ReplOutcome::Value("2".into()));
+}
+
+#[test]
+fn test_repl_old_closure_body_cannot_reuse_a_new_chunks_lambda_body() {
+    let mut session = ReplSession::new().expect("session created");
+
+    assert_eq!(
+        session.eval_line("let make = () => () => 1"),
+        ReplOutcome::Void
+    );
+    // Both lambdas start at byte 17 in their respective chunks.
+    assert_eq!(
+        session.eval_line("make()() +      (() => 2)()"),
+        ReplOutcome::Value("3".into())
+    );
+}
+
+#[test]
 fn test_repl_json_integration() {
     let mut session = ReplSession::new().expect("session created");
 

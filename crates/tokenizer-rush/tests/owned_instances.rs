@@ -201,3 +201,16 @@ fn unicode_positions_and_error_location_are_character_based() {
         source[..source.find("1/0").unwrap()].chars().count() + 1
     );
 }
+
+#[test]
+fn saved_integer_keeps_full_precision_through_json_and_restore() {
+    let mut old = OwnedScriptInstance::new("mut id:int=9223372036854775807i", limits()).unwrap();
+    let save = old.export_state(&["id"]).unwrap();
+    let json = serde_json::to_string(&save).unwrap();
+    let decoded: ScriptState = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded["id"], StateValue::Int(i64::MAX));
+
+    let mut new = OwnedScriptInstance::new("mut id:int=0i", limits()).unwrap();
+    new.restore_state(&decoded).unwrap();
+    assert_eq!(new.export_state(&["id"]).unwrap(), save);
+}

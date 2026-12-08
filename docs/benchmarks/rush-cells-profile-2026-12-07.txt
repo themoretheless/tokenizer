@@ -1,0 +1,621 @@
+Analysis of sampling runtime-b1b9f182838272ff (pid 22500) every 1 millisecond
+Process:         runtime-b1b9f182838272ff [22500]
+Path:            /Users/USER/Documents/*/runtime-b1b9f182838272ff
+Load Address:    0x104f00000
+Identifier:      runtime-b1b9f182838272ff
+Version:         0
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  Python [21791]
+Target Type:     live task
+
+Date/Time:       2026-12-07 22:26:55.768 +0400
+Launch Time:     2026-12-07 22:26:55.222 +0400
+OS Version:      macOS 27.3 (26C5056a)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+----
+
+Call graph:
+    2048 Thread_61463260   DispatchQueue_1: com.apple.main-thread  (serial)
+      2012 start  (in dyld) + 6652  [0x19ff74f90]
+      + 2012 main  (in runtime-b1b9f182838272ff) + 888  [0x104f06e40]
+      +   2012 _RINvNtNtCsglMfxTvaSR6_3std3sys9backtrace28___rust_begin_short_backtraceFEuuECs0Li5679lS31_7runtime  (in runtime-b1b9f182838272ff) + 12  [0x104f022cc]  backtrace.rs:166
+      +     2012 _RNvCs0Li5679lS31_7runtime4main  (in runtime-b1b9f182838272ff) + 10660  [0x104f04cec]  runtime.rs:154
+      +       1961 _RNvMs_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB4_7Program15run_with_limits  (in runtime-b1b9f182838272ff) + 5736  [0x104fee598]  runtime.rs:720
+      +       ! 1961 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime17module_statements  (in runtime-b1b9f182838272ff) + 64  [0x104ff1a54]  stmt.rs:162
+      +       !   1316 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3804  [0x104facf70]  stmt.rs:899
+      +       !   : 736 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 888  [0x104fac40c]  stmt.rs:913
+      +       !   : | 721 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 168  [0x104fb0cec]  expr.rs:23
+      +       !   : | + 393 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 21712  [0x105007550]  expr.rs:241
+      +       !   : | + ! 254 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 196  [0x10500d8c4]  expr.rs:653
+      +       !   : | + ! : 241 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 168  [0x104fb0cec]  expr.rs:23
+      +       !   : | + ! : | 222 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2768  [0x105002b50]  expr.rs:211
+      +       !   : | + ! : | + 110 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 156  [0x104fb45bc]  env.rs:98
+      +       !   : | + ! : | + ! 79 _platform_memcmp  (in libsystem_platform.dylib) + 140,168,...  [0x1a50aa1fc,0x1a50aa218,...]
+      +       !   : | + ! : | + ! 31 DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff) + 4,0  [0x105022320,0x10502231c]
+      +       !   : | + ! : | + 42 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 180,156,...  [0x104fb45d4,0x104fb45bc,...]  env.rs:98
+      +       !   : | + ! : | + 37 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 11972  [0x105004f44]  expr.rs:213
+      +       !   : | + ! : | + ! 28 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff) + 0,20,...  [0x10500d2ec,0x10500d300,...]  env.rs:165
+      +       !   : | + ! : | + ! 3 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff) + 68  [0x10500d330]  env.rs:168
+      +       !   : | + ! : | + ! 3 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff) + 148,144  [0x10500d380,0x10500d37c]  env.rs:175
+      +       !   : | + ! : | + ! 2 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff) + 72  [0x10500d334]  env.rs:170
+      +       !   : | + ! : | + ! 1 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff) + 88  [0x10500d344]  env.rs:171
+      +       !   : | + ! : | + 26 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 72  [0x104fb4568]  env.rs:98
+      +       !   : | + ! : | + ! 22 _platform_memcmp  (in libsystem_platform.dylib) + 168,0,...  [0x1a50aa218,0x1a50aa170,...]
+      +       !   : | + ! : | + ! 4 DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff) + 4,0  [0x105022320,0x10502231c]
+      +       !   : | + ! : | + 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 96  [0x104fb4580]  env.rs:96
+      +       !   : | + ! : | + 2 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 200  [0x104fb45e8]  env.rs:100
+      +       !   : | + ! : | + 2 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 88  [0x104fb4578]  env.rs:102
+      +       !   : | + ! : | 8 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 12012  [0x105004f6c]  expr.rs:213
+      +       !   : | + ! : | + 8 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 52,32,...  [0x104fb4658,0x104fb4644,...]  types.rs:559
+      +       !   : | + ! : | 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 92,128  [0x1050020dc,0x105002100]  expr.rs:34
+      +       !   : | + ! : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 17928  [0x105006688]  expr.rs:0
+      +       !   : | + ! : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 11956,11996  [0x105004f34,0x105004f5c]  expr.rs:213
+      +       !   : | + ! : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 20  [0x105002094]  expr.rs:28
+      +       !   : | + ! : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2776  [0x105002b58]  expr.rs:211
+      +       !   : | + ! : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 88  [0x1050020d8]  expr.rs:33
+      +       !   : | + ! : 8 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 17968  [0x1050066b0]  expr.rs:635
+      +       !   : | + ! : 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 48  [0x104fb0c74]  expr.rs:17
+      +       !   : | + ! : 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 112,132  [0x104fb0cb4,0x104fb0cc8]  expr.rs:18
+      +       !   : | + ! : 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 168  [0x104fb0cec]  expr.rs:24
+      +       !   : | + ! 85 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 276  [0x10500d914]  expr.rs:653
+      +       !   : | + ! : 72 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 168  [0x104fb0cec]  expr.rs:23
+      +       !   : | + ! : | 51 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2768  [0x105002b50]  expr.rs:211
+      +       !   : | + ! : | + 19 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 72  [0x104fb4568]  env.rs:98
+      +       !   : | + ! : | + ! 16 _platform_memcmp  (in libsystem_platform.dylib) + 280,272,...  [0x1a50aa288,0x1a50aa280,...]
+      +       !   : | + ! : | + ! 3 DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff) + 4  [0x105022320]
+      +       !   : | + ! : | + 11 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 156  [0x104fb45bc]  env.rs:98
+      +       !   : | + ! : | + ! 8 _platform_memcmp  (in libsystem_platform.dylib) + 0,272,...  [0x1a50aa170,0x1a50aa280,...]
+      +       !   : | + ! : | + ! 3 DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff) + 0,4,...  [0x10502231c,0x105022320,...]
+      +       !   : | + ! : | + 10 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 11972  [0x105004f44]  expr.rs:213
+      +       !   : | + ! : | + ! 6 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff) + 88  [0x10500d344]  env.rs:171
+      +       !   : | + ! : | + ! 2 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff) + 20  [0x10500d300]  env.rs:165
+      +       !   : | + ! : | + ! 2 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff) + 148  [0x10500d380]  env.rs:175
+      +       !   : | + ! : | + 5 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 96  [0x104fb4580]  env.rs:96
+      +       !   : | + ! : | + 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 200  [0x104fb45e8]  env.rs:100
+      +       !   : | + ! : | + 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 72,104  [0x104fb4568,0x104fb4588]  env.rs:98
+      +       !   : | + ! : | 6 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 128,92,...  [0x105002100,0x1050020dc,...]  expr.rs:34
+      +       !   : | + ! : | 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 40,12  [0x1050020a8,0x10500208c]  expr.rs:28
+      +       !   : | + ! : | 4 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 1336,1332  [0x104fb4b5c,0x104fb4b58]  types.rs:559
+      +       !   : | + ! : | 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2788,2748  [0x105002b64,0x105002b3c]  expr.rs:211
+      +       !   : | + ! : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 12012  [0x105004f6c]  expr.rs:213
+      +       !   : | + ! : | + 1 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 32  [0x104fb4644]  types.rs:559
+      +       !   : | + ! : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 11976  [0x105004f48]  expr.rs:213
+      +       !   : | + ! : | 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 232  [0x104fb4608]  env.rs:104
+      +       !   : | + ! : 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 48,40  [0x104fb0c74,0x104fb0c6c]  expr.rs:17
+      +       !   : | + ! : 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 17968  [0x1050066b0]  expr.rs:635
+      +       !   : | + ! : 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 112,124  [0x104fb0cb4,0x104fb0cc0]  expr.rs:18
+      +       !   : | + ! 34 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 200,216,...  [0x10500d8c8,0x10500d8d8,...]  expr.rs:653
+      +       !   : | + ! 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 3916  [0x10500e74c]  expr.rs:653
+      +       !   : | + ! : 5 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 48,688  [0x104f448e0,0x104f44b60]  mod.rs:853
+      +       !   : | + ! 4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 3924  [0x10500e754]  expr.rs:653
+      +       !   : | + ! : 4 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 48,20  [0x104f448e0,0x104f448c4]  mod.rs:853
+      +       !   : | + ! 4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 280  [0x104fb0d5c]  expr.rs:26
+      +       !   : | + ! 2 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 696,700  [0x104f44b68,0x104f44b6c]  mod.rs:853
+      +       !   : | + ! 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 16  [0x10500d810]  expr.rs:637
+      +       !   : | + ! 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 1348  [0x10500dd44]  expr.rs:0
+      +       !   : | + ! 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 72  [0x10500d848]  expr.rs:647
+      +       !   : | + ! 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 144  [0x10500d890]  expr.rs:648
+      +       !   : | + 167 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 564  [0x1050022b4]  expr.rs:224
+      +       !   : | + ! 151 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8mutationNtB4_7Runtime19resolve_lvalue_path  (in runtime-b1b9f182838272ff) + 456  [0x10500aa28]  mutation.rs:444
+      +       !   : | + ! : 95 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 156  [0x104fb45bc]  env.rs:98
+      +       !   : | + ! : | 73 _platform_memcmp  (in libsystem_platform.dylib) + 168,0,...  [0x1a50aa218,0x1a50aa170,...]
+      +       !   : | + ! : | 22 DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff) + 4,0,...  [0x105022320,0x10502231c,...]
+      +       !   : | + ! : 30 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 72  [0x104fb4568]  env.rs:98
+      +       !   : | + ! : | 25 _platform_memcmp  (in libsystem_platform.dylib) + 168,140,...  [0x1a50aa218,0x1a50aa1fc,...]
+      +       !   : | + ! : | 5 DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff) + 4,0  [0x105022320,0x10502231c]
+      +       !   : | + ! : 23 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 180,72,...  [0x104fb45d4,0x104fb4568,...]  env.rs:98
+      +       !   : | + ! : 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 200  [0x104fb45e8]  env.rs:100
+      +       !   : | + ! : 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 88  [0x104fb4578]  env.rs:102
+      +       !   : | + ! : 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 96  [0x104fb4580]  env.rs:96
+      +       !   : | + ! 9 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8mutationNtB4_7Runtime19resolve_lvalue_path  (in runtime-b1b9f182838272ff) + 872,788,...  [0x10500abc8,0x10500ab74,...]  mutation.rs:447
+      +       !   : | + ! 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8mutationNtB4_7Runtime19resolve_lvalue_path  (in runtime-b1b9f182838272ff) + 36  [0x10500a884]  mutation.rs:442
+      +       !   : | + ! 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 232  [0x104fb4608]  env.rs:104
+      +       !   : | + ! 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8mutationNtB4_7Runtime19resolve_lvalue_path  (in runtime-b1b9f182838272ff) + 456  [0x10500aa28]  mutation.rs:444
+      +       !   : | + 11 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22424,22412  [0x105007818,0x10500780c]  expr.rs:266
+      +       !   : | + 11 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 25680  [0x1050084d0]  expr.rs:319
+      +       !   : | + ! 11 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueINtNtCsaq3xfMobZRx_5alloc3vec3VecNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8mutation10AccessStepEEB1e_  (in runtime-b1b9f182838272ff) + 24  [0x10500d714]  mod.rs:853
+      +       !   : | + 10 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22280  [0x105007788]  expr.rs:260
+      +       !   : | + ! 6 _RNvMsx_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtNtB9_7catalog9ValueType7accepts  (in runtime-b1b9f182838272ff) + 96,76  [0x104fc00a4,0x104fc0090]  types.rs:955
+      +       !   : | + ! 3 _RNvMsx_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtNtB9_7catalog9ValueType7accepts  (in runtime-b1b9f182838272ff) + 44  [0x104fc0070]  types.rs:954
+      +       !   : | + ! 1 _RNvMsx_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtNtB9_7catalog9ValueType7accepts  (in runtime-b1b9f182838272ff) + 676  [0x104fc02e8]  types.rs:0
+      +       !   : | + 10 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22380  [0x1050077ec]  expr.rs:266
+      +       !   : | + ! 10 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 52,48,...  [0x104fb4658,0x104fb4654,...]  types.rs:559
+      +       !   : | + 10 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22432,22452,...  [0x105007820,0x105007834,...]  expr.rs:267
+      +       !   : | + 10 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 25676,25672,...  [0x1050084cc,0x1050084c8,...]  expr.rs:319
+      +       !   : | + 8 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 25696  [0x1050084e0]  alloc.rs:0
+      +       !   : | + ! 8 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 20,0,...  [0x104f448c4,0x104f448b0,...]  mod.rs:853
+      +       !   : | + 8 _RNvMss_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5Value15coerce_for_type  (in runtime-b1b9f182838272ff) + 1324,1312  [0x104fcf828,0x104fcf81c]  types.rs:720
+      +       !   : | + 7 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 700  [0x104f44b6c]  mod.rs:853
+      +       !   : | + 6 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 600,536,...  [0x1050022d8,0x105002298,...]  expr.rs:224
+      +       !   : | + 6 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22232  [0x105007758]  expr.rs:259
+      +       !   : | + 6 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22300  [0x10500779c]  expr.rs:263
+      +       !   : | + ! 6 _RNvMss_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5Value15coerce_for_type  (in runtime-b1b9f182838272ff) + 60,1032,...  [0x104fcf338,0x104fcf704,...]  types.rs:679
+      +       !   : | + 6 _RNvMs0_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB5_7Runtime17reserve_cell_undo  (in runtime-b1b9f182838272ff) + 276  [0x10500f794]  runtime.rs:1175
+      +       !   : | + 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 21476,21736,...  [0x105007464,0x105007568,...]  expr.rs:0
+      +       !   : | + 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22308  [0x1050077a4]  expr.rs:263
+      +       !   : | + 4 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueINtNtCsaq3xfMobZRx_5alloc3vec3VecNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8mutation10AccessStepEEB1e_  (in runtime-b1b9f182838272ff) + 136  [0x10500d784]  mod.rs:853
+      +       !   : | + 4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 3960  [0x10500e778]  expr.rs:656
+      +       !   : | + 4 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 1336  [0x104fb4b5c]  types.rs:559
+      +       !   : | + 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 21480  [0x105007468]  expr.rs:240
+      +       !   : | + 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 21768  [0x105007588]  expr.rs:258
+      +       !   : | + 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22336  [0x1050077c0]  expr.rs:265
+      +       !   : | + ! 3 _RNvMs0_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB5_7Runtime17reserve_cell_undo  (in runtime-b1b9f182838272ff) + 24  [0x10500f698]  runtime.rs:1162
+      +       !   : | + 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 0,12,...  [0x105002080,0x10500208c,...]  expr.rs:28
+      +       !   : | + 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 92,128  [0x1050020dc,0x105002100]  expr.rs:34
+      +       !   : | + 3 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8instanceNtB7_7Runtime22enforce_retained_limit  (in runtime-b1b9f182838272ff) + 212  [0x105001de4]  instance.rs:465
+      +       !   : | + 3 _RNvMsx_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtNtB9_7catalog9ValueType7accepts  (in runtime-b1b9f182838272ff) + 1436,1432  [0x104fc05e0,0x104fc05dc]  types.rs:1017
+      +       !   : | + 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 25692  [0x1050084dc]  alloc.rs:0
+      +       !   : | + 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22316,22340  [0x1050077ac,0x1050077c4]  expr.rs:265
+      +       !   : | + 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 22452  [0x105007834]  expr.rs:267
+      +       !   : | + ! 2 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8instanceNtB7_7Runtime22enforce_retained_limit  (in runtime-b1b9f182838272ff) + 28  [0x105001d2c]  instance.rs:453
+      +       !   : | + 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8mutationNtB4_7Runtime19resolve_lvalue_path  (in runtime-b1b9f182838272ff) + 1004  [0x10500ac4c]  mutation.rs:463
+      +       !   : | + 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 88  [0x1050020d8]  expr.rs:33
+      +       !   : | 8 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 17968,17964  [0x1050066b0,0x1050066ac]  expr.rs:635
+      +       !   : | 4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 48,44  [0x104fb0c74,0x104fb0c70]  expr.rs:17
+      +       !   : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 112,128  [0x104fb0cb4,0x104fb0cc4]  expr.rs:18
+      +       !   : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 268  [0x104fb0d50]  expr.rs:26
+      +       !   : 364 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 6844  [0x104fadb50]  stmt.rs:797
+      +       !   : | 98 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1748  [0x104fb53b8]  stmt.rs:687
+      +       !   : | + 90 _RNvMs7_NtCsaq3xfMobZRx_5alloc7raw_vecINtB5_6RawVecjE8grow_oneCshkvkeitmiOq_29themoretheless_tokenizer_core  (in runtime-b1b9f182838272ff) + 56  [0x10501a678]  mod.rs:198
+      +       !   : | + ! 85 _RNvMs8_NtCsaq3xfMobZRx_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshkvkeitmiOq_29themoretheless_tokenizer_core  (in runtime-b1b9f182838272ff) + 116  [0x10501a534]  mod.rs:583
+      +       !   : | + ! : 69 _xzm_xzone_malloc_tiny  (in libsystem_malloc.dylib) + 824,404,...  [0x1a1987ccc,0x1a1987b28,...]
+      +       !   : | + ! : 8 <deduplicated_symbol>  (in libsystem_malloc.dylib) + 144,92,...  [0x1a198e804,0x1a198e7d0,...]
+      +       !   : | + ! : 5 _malloc_zone_malloc  (in libsystem_malloc.dylib) + 56,12,...  [0x1a19934c4,0x1a1993498,...]
+      +       !   : | + ! : 3 DYLD-STUB$$malloc  (in runtime-b1b9f182838272ff) + 4  [0x105022314]
+      +       !   : | + ! 3 _RNvMs8_NtCsaq3xfMobZRx_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshkvkeitmiOq_29themoretheless_tokenizer_core  (in runtime-b1b9f182838272ff) + 36  [0x10501a4e4]  mod.rs:570
+      +       !   : | + ! 2 _RNvMs8_NtCsaq3xfMobZRx_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshkvkeitmiOq_29themoretheless_tokenizer_core  (in runtime-b1b9f182838272ff) + 76  [0x10501a50c]  mod.rs:586
+      +       !   : | + 5 _RNvMs7_NtCsaq3xfMobZRx_5alloc7raw_vecINtB5_6RawVecjE8grow_oneCshkvkeitmiOq_29themoretheless_tokenizer_core  (in runtime-b1b9f182838272ff) + 20,44,...  [0x10501a654,0x10501a66c,...]  mod.rs:198
+      +       !   : | + 2 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 228  [0x104fb2e34]  env.rs:118
+      +       !   : | + ! 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1944  [0x104fb547c]  stmt.rs:693
+      +       !   : | + !   2 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 8,12  [0x104fb2d58,0x104fb2d5c]  env.rs:110
+      +       !   : | + 1 _RNvMs8_NtCsaq3xfMobZRx_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshkvkeitmiOq_29themoretheless_tokenizer_core  (in runtime-b1b9f182838272ff) + 148  [0x10501a554]  mod.rs:587
+      +       !   : | 86 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1232  [0x104fb51b4]  stmt.rs:687
+      +       !   : | + 79 _xzm_free_main  (in libsystem_malloc.dylib) + 696,404,...  [0x1a1990110,0x1a198ffec,...]
+      +       !   : | + 5 _free  (in libsystem_malloc.dylib) + 0,44,...  [0x1a19940ec,0x1a1994118,...]
+      +       !   : | + 1 DYLD-STUB$$free  (in runtime-b1b9f182838272ff) + 4  [0x1050222d8]
+      +       !   : | + 1 xzm_malloc_zone_try_free_default_main  (in libsystem_malloc.dylib) + 0  [0x1a198f37c]
+      +       !   : | 41 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1944  [0x104fb547c]  stmt.rs:693
+      +       !   : | + 16 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 152,172,...  [0x104fb2de8,0x104fb2dfc,...]  env.rs:115
+      +       !   : | + 13 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 172  [0x104fb2dfc]  env.rs:115
+      +       !   : | + ! 10 _platform_memcmp  (in libsystem_platform.dylib) + 0,272,...  [0x1a50aa170,0x1a50aa280,...]
+      +       !   : | + ! 3 DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff) + 4  [0x105022320]
+      +       !   : | + 5 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 132,128  [0x104fb2c4c,0x104fb2c48]  memory.rs:852
+      +       !   : | + 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 212,300,...  [0x104fb2e24,0x104fb2e7c,...]  env.rs:118
+      +       !   : | + 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 328,320  [0x104fb2e98,0x104fb2e90]  env.rs:119
+      +       !   : | + 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 228  [0x104fb2e34]  env.rs:118
+      +       !   : | +   1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 108  [0x104fb2c34]  rc.rs:0
+      +       !   : | 37 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1748,1200,...  [0x104fb53b8,0x104fb5194,...]  stmt.rs:687
+      +       !   : | 36 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1080  [0x104fb511c]  stmt.rs:687
+      +       !   : | + 28 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1160  [0x104fb516c]  stmt.rs:687
+      +       !   : | + ! 20 _malloc_zone_malloc  (in libsystem_malloc.dylib) + 12,36,...  [0x1a1993498,0x1a19934b0,...]
+      +       !   : | + ! 6 <deduplicated_symbol>  (in libsystem_malloc.dylib) + 192,0,...  [0x1a198e834,0x1a198e774,...]
+      +       !   : | + ! 2 DYLD-STUB$$malloc  (in runtime-b1b9f182838272ff) + 4  [0x105022314]
+      +       !   : | + 8 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 20,48  [0x104f448c4,0x104f448e0]  mod.rs:853
+      +       !   : | 7 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 56,20  [0x104fb4d1c,0x104fb4cf8]  stmt.rs:663
+      +       !   : | 7 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 2172  [0x104fb5560]  stmt.rs:687
+      +       !   : | + 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7cell_gcNtB2_5Graph4node  (in runtime-b1b9f182838272ff) + 1196  [0x104ffcf0c]  cell_gc.rs:115
+      +       !   : | + ! 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsINtNtCs3MDL273N7vU_4core6option6OptionTNtNtNtB7_7runtime7cell_gc3KeyjEEE7reserveB7_  (in runtime-b1b9f182838272ff) + 24  [0x104ffdd54]  memory.rs:844
+      +       !   : | + ! 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsINtNtCs3MDL273N7vU_4core6option6OptionTNtNtNtB7_7runtime7cell_gc3KeyjEEE7reserveB7_  (in runtime-b1b9f182838272ff) + 216  [0x104ffde14]  memory.rs:849
+      +       !   : | + !   1 <deduplicated_symbol>  (in libsystem_malloc.dylib) + 92  [0x1a198e7d0]
+      +       !   : | + 1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueINtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memory5SlotsINtNtB4_6option6OptionTNtNtNtBG_7runtime7cell_gc3KeyjEEEEBG_  (in runtime-b1b9f182838272ff) + 68  [0x104ffdef4]  mod.rs:853
+      +       !   : | + 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7cell_gcNtB2_5Graph4node  (in runtime-b1b9f182838272ff) + 1292  [0x104ffcf6c]  cell_gc.rs:115
+      +       !   : | + ! 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsINtNtCs3MDL273N7vU_4core6option6OptionTNtNtNtB7_7runtime7cell_gc3KeyjEEE7reserveB7_  (in runtime-b1b9f182838272ff) + 24  [0x104ffdd54]  memory.rs:844
+      +       !   : | + 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7cell_gcNtB2_5Graph4node  (in runtime-b1b9f182838272ff) + 1320  [0x104ffcf88]  cell_gc.rs:115
+      +       !   : | + 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7cell_gcNtB2_5Graph4node  (in runtime-b1b9f182838272ff) + 2008  [0x104ffd238]  cell_gc.rs:117
+      +       !   : | + ! 1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueINtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memory5SlotsNtNtNtBG_7runtime7cell_gc4NodeEEBG_  (in runtime-b1b9f182838272ff) + 112  [0x104ffdb9c]  mod.rs:853
+      +       !   : | + 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsINtNtCs3MDL273N7vU_4core6option6OptionTNtNtNtB7_7runtime7cell_gc3KeyjEEE7reserveB7_  (in runtime-b1b9f182838272ff) + 128  [0x104ffddbc]  memory.rs:852
+      +       !   : | 7 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 432  [0x104fb4e94]  stmt.rs:688
+      +       !   : | + 7 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 52,32,...  [0x104fb4658,0x104fb4644,...]  types.rs:559
+      +       !   : | 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 7896  [0x104fb6bbc]  stmt.rs:687
+      +       !   : | + 3 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7cell_gc5GraphEBH_  (in runtime-b1b9f182838272ff) + 92  [0x104ffd55c]  mod.rs:853
+      +       !   : | + ! 3 _xzm_free_main  (in libsystem_malloc.dylib) + 748  [0x1a1990144]
+      +       !   : | + !   3 mach_absolute_time  (in libsystem_kernel.dylib) + 108  [0x1a00050f8]
+      +       !   : | + 2 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7cell_gc5GraphEBH_  (in runtime-b1b9f182838272ff) + 32  [0x104ffd520]  mod.rs:853
+      +       !   : | +   1 _free  (in libsystem_malloc.dylib) + 0  [0x1a19940ec]
+      +       !   : | +   1 _xzm_free_main  (in libsystem_malloc.dylib) + 748  [0x1a1990144]
+      +       !   : | +     1 mach_absolute_time  (in libsystem_kernel.dylib) + 108  [0x1a00050f8]
+      +       !   : | 5 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 1336,1332  [0x104fb4b5c,0x104fb4b58]  types.rs:559
+      +       !   : | 4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 6096  [0x104fb64b4]  stmt.rs:687
+      +       !   : | + 2 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsjE7reserveB7_  (in runtime-b1b9f182838272ff) + 36  [0x104f44ff4]  memory.rs:848
+      +       !   : | + 2 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsjE7reserveB7_  (in runtime-b1b9f182838272ff) + 204  [0x104f4509c]  memory.rs:849
+      +       !   : | +   2 <deduplicated_symbol>  (in libsystem_malloc.dylib) + 200  [0x1a198e83c]
+      +       !   : | 4 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 396,404  [0x104fb767c,0x104fb7684]  env.rs:246
+      +       !   : | 4 _xzm_free_main  (in libsystem_malloc.dylib) + 1092  [0x1a199029c]
+      +       !   : | 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 400,396  [0x104fb4e74,0x104fb4e70]  stmt.rs:680
+      +       !   : | 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 7532  [0x104fb6a50]  stmt.rs:687
+      +       !   : | + 2 _xzm_free_main  (in libsystem_malloc.dylib) + 400  [0x1a198ffe8]
+      +       !   : | + 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 7588  [0x104fb6a88]  stmt.rs:687
+      +       !   : | +   1 _free  (in libsystem_malloc.dylib) + 76  [0x1a1994138]
+      +       !   : | 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 592  [0x104fb2fa0]  env.rs:123
+      +       !   : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 816  [0x104fb5014]  stmt.rs:687
+      +       !   : | + 2 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 36,72  [0x104fb7514,0x104fb7538]  env.rs:220
+      +       !   : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 5832  [0x104fb63ac]  stmt.rs:687
+      +       !   : | + 2 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsbE7reserveB7_  (in runtime-b1b9f182838272ff) + 172  [0x104ffd640]  memory.rs:849
+      +       !   : | +   2 _xzm_xzone_malloc_tiny  (in libsystem_malloc.dylib) + 188,404  [0x1a1987a50,0x1a1987b28]
+      +       !   : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1916,1920  [0x104fb5460,0x104fb5464]  stmt.rs:693
+      +       !   : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 8652  [0x104fb6eb0]  stmt.rs:697
+      +       !   : | 1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 700  [0x104f44b6c]  mod.rs:853
+      +       !   : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 5884  [0x104fb63e0]  stmt.rs:687
+      +       !   : | + 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsbE7reserveB7_  (in runtime-b1b9f182838272ff) + 24  [0x104ffd5ac]  memory.rs:844
+      +       !   : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 7200  [0x104fb6904]  stmt.rs:687
+      +       !   : | + 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 7532  [0x104fb6a50]  stmt.rs:687
+      +       !   : | +   1 _free  (in libsystem_malloc.dylib) + 76  [0x1a1994138]
+      +       !   : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 788  [0x104fb4ff8]  stmt.rs:689
+      +       !   : | 1 _RNvMs7_NtCsaq3xfMobZRx_5alloc7raw_vecINtB5_6RawVecjE8grow_oneCshkvkeitmiOq_29themoretheless_tokenizer_core  (in runtime-b1b9f182838272ff) + 76  [0x10501a68c]  mod.rs:199
+      +       !   : | 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsbE7reserveB7_  (in runtime-b1b9f182838272ff) + 332  [0x104ffd6e0]  memory.rs:852
+      +       !   : 74 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 6712  [0x104fadacc]  stmt.rs:795
+      +       !   : | 52 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 168  [0x104fb0cec]  expr.rs:23
+      +       !   : | + 19 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2768  [0x105002b50]  expr.rs:211
+      +       !   : | + ! 9 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 72  [0x104fb4568]  env.rs:98
+      +       !   : | + ! : 9 _platform_memcmp  (in libsystem_platform.dylib) + 272,0,...  [0x1a50aa280,0x1a50aa170,...]
+      +       !   : | + ! 8 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 96  [0x104fb4580]  env.rs:96
+      +       !   : | + ! 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 200  [0x104fb45e8]  env.rs:100
+      +       !   : | + ! 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 104  [0x104fb4588]  env.rs:98
+      +       !   : | + 7 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2808  [0x105002b78]  expr.rs:212
+      +       !   : | + 6 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 1336,1332  [0x104fb4b5c,0x104fb4b58]  types.rs:559
+      +       !   : | + 4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 128,92  [0x105002100,0x1050020dc]  expr.rs:34
+      +       !   : | + 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2748,2752,...  [0x105002b3c,0x105002b40,...]  expr.rs:211
+      +       !   : | + 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2808  [0x105002b78]  expr.rs:212
+      +       !   : | + ! 3 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 52  [0x104fb4658]  types.rs:559
+      +       !   : | + 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 17940  [0x105006694]  expr.rs:635
+      +       !   : | + 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 232  [0x104fb4608]  env.rs:104
+      +       !   : | + 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 20,52  [0x105002094,0x1050020b4]  expr.rs:28
+      +       !   : | + 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 25680  [0x1050084d0]  expr.rs:319
+      +       !   : | + ! 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2768  [0x105002b50]  expr.rs:211
+      +       !   : | + !   1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 0  [0x104fb4520]  env.rs:93
+      +       !   : | + 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 76  [0x1050020cc]  expr.rs:33
+      +       !   : | 9 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 17960,17968,...  [0x1050066a8,0x1050066b0,...]  expr.rs:635
+      +       !   : | 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 48,36  [0x104fb0c74,0x104fb0c68]  expr.rs:17
+      +       !   : | 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 112,124,...  [0x104fb0cb4,0x104fb0cc0,...]  expr.rs:18
+      +       !   : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 0,16  [0x104fb0c44,0x104fb0c54]  expr.rs:12
+      +       !   : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 268  [0x104fb0d50]  expr.rs:26
+      +       !   : 36 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 700,6724,...  [0x104fac350,0x104fadad8,...]  stmt.rs:0
+      +       !   : 26 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 912,900,...  [0x104fac424,0x104fac418,...]  stmt.rs:913
+      +       !   : 14 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 424,136,...  [0x104fac23c,0x104fac11c,...]  stmt.rs:704
+      +       !   : 10 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 216  [0x104fac16c]  stmt.rs:705
+      +       !   : | 7 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime24hoist_scope_declarations  (in runtime-b1b9f182838272ff) + 92,108,...  [0x104faf2b8,0x104faf2c8,...]  stmt.rs:621
+      +       !   : | 2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime24hoist_scope_declarations  (in runtime-b1b9f182838272ff) + 20,24  [0x104faf270,0x104faf274]  stmt.rs:615
+      +       !   : | 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime24hoist_scope_declarations  (in runtime-b1b9f182838272ff) + 276  [0x104faf370]  stmt.rs:628
+      +       !   : 10 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 6776  [0x104fadb0c]  stmt.rs:789
+      +       !   : | 10 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 8,20,...  [0x104f448b8,0x104f448c4,...]  mod.rs:853
+      +       !   : 8 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 6844,6852,...  [0x104fadb50,0x104fadb58,...]  stmt.rs:797
+      +       !   : 7 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 280  [0x104fb0d5c]  expr.rs:26
+      +       !   : 5 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 700  [0x104f44b6c]  mod.rs:853
+      +       !   : 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 728,732  [0x104fac36c,0x104fac370]  stmt.rs:715
+      +       !   : 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 8676  [0x104fb6ec8]  stmt.rs:697
+      +       !   : 4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 312,316  [0x104fac1cc,0x104fac1d0]  stmt.rs:714
+      +       !   : 4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime24hoist_scope_declarations  (in runtime-b1b9f182838272ff) + 312,316  [0x104faf394,0x104faf398]  stmt.rs:658
+      +       !   : 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 56,36  [0x104fac0cc,0x104fac0b8]  stmt.rs:699
+      +       !   : 3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 808,828,...  [0x104fac3bc,0x104fac3d0,...]  stmt.rs:720
+      +       !   : 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 792  [0x104fac3ac]  stmt.rs:716
+      +       !   : 1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 6904  [0x104fadb8c]  stmt.rs:805
+      +       !   335 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3888  [0x104facfc4]  stmt.rs:902
+      +       !   : 277 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 608  [0x104fb80b8]  regions.rs:276
+      +       !   : | 195 _xzm_free_main  (in libsystem_malloc.dylib) + 748  [0x1a1990144]
+      +       !   : | + 193 mach_absolute_time  (in libsystem_kernel.dylib) + 108,112,...  [0x1a00050f8,0x1a00050fc,...]
+      +       !   : | + 2 DYLD-STUB$$mach_absolute_time  (in libsystem_malloc.dylib) + 0  [0x1a19a9850]
+      +       !   : | 55 _xzm_free_main  (in libsystem_malloc.dylib) + 696,28,...  [0x1a1990110,0x1a198fe74,...]
+      +       !   : | 26 _free  (in libsystem_malloc.dylib) + 28,24,...  [0x1a1994108,0x1a1994104,...]
+      +       !   : | 1 xzm_malloc_zone_try_free_default_main  (in libsystem_malloc.dylib) + 0  [0x1a198f37c]
+      +       !   : 20 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 636,608,...  [0x104fb80d4,0x104fb80b8,...]  regions.rs:277
+      +       !   : 9 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 140  [0x104fb7ee4]  regions.rs:256
+      +       !   : | 6 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 36,72  [0x104fb7514,0x104fb7538]  env.rs:220
+      +       !   : | 3 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 0,12,...  [0x104fb74f0,0x104fb74fc,...]  env.rs:216
+      +       !   : 8 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 112,32,...  [0x104fb7ec8,0x104fb7e78,...]  regions.rs:254
+      +       !   : 7 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 240  [0x104fb7f48]  regions.rs:260
+      +       !   : 4 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 176,188  [0x104fb7f08,0x104fb7f14]  option.rs:0
+      +       !   : 3 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 396,384  [0x104fb767c,0x104fb7670]  env.rs:246
+      +       !   : 2 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 264  [0x104fb7f60]  regions.rs:0
+      +       !   : 2 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 144  [0x104fb7ee8]  regions.rs:257
+      +       !   : 2 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 716  [0x104fb8124]  regions.rs:288
+      +       !   : 1 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff) + 268  [0x104fb7f64]  regions.rs:265
+      +       !   102 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3864  [0x104facfac]  stmt.rs:901
+      +       !   : 36 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 692,696,...  [0x104f44b64,0x104f44b68,...]  mod.rs:853
+      +       !   : 36 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 72,36,...  [0x104fb7538,0x104fb7514,...]  env.rs:220
+      +       !   : 9 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 268  [0x104fb75fc]  env.rs:241
+      +       !   : | 9 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 20,48,...  [0x104f448c4,0x104f448e0,...]  mod.rs:853
+      +       !   : 9 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 272,236,...  [0x104fb7600,0x104fb75dc,...]  env.rs:241
+      +       !   : 5 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsjE7reserveB7_  (in runtime-b1b9f182838272ff) + 112,120,...  [0x104f45040,0x104f45048,...]  memory.rs:852
+      +       !   : 3 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 320  [0x104fb7630]  env.rs:243
+      +       !   : | 3 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsjE7reserveB7_  (in runtime-b1b9f182838272ff) + 24  [0x104f44fe8]  memory.rs:844
+      +       !   : 2 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 116  [0x104fb7564]  env.rs:224
+      +       !   : 1 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 288  [0x104fb7610]  env.rs:241
+      +       !   : | 1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7catalog9ValueTypeEBF_  (in runtime-b1b9f182838272ff) + 104  [0x104f43bf4]  mod.rs:853
+      +       !   : 1 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 320  [0x104fb7630]  env.rs:243
+      +       !   71 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3856  [0x104facfa4]  stmt.rs:900
+      +       !   : 28 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff) + 164  [0x104fb7c38]  env.rs:283
+      +       !   : | 24 _RNvMs6_NtNtCsaq3xfMobZRx_5alloc3rcs2rcINtB5_2RcNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3env6CellIdE9drop_slowBP_  (in runtime-b1b9f182838272ff) + 28  [0x104f44d78]  rc.rs:415
+      +       !   : | + 6 _RNvXs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB4_6CellIdNtNtNtCs3MDL273N7vU_4core3ops4drop4Drop4drop  (in runtime-b1b9f182838272ff) + 120,128,...  [0x104f44f40,0x104f44f48,...]  env.rs:36
+      +       !   : | + 5 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsjE7reserveB7_  (in runtime-b1b9f182838272ff) + 120,108  [0x104f45048,0x104f4503c]  memory.rs:852
+      +       !   : | + 4 _RNvXs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB4_6CellIdNtNtNtCs3MDL273N7vU_4core3ops4drop4Drop4drop  (in runtime-b1b9f182838272ff) + 76  [0x104f44f14]  env.rs:34
+      +       !   : | + ! 2 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsjE7reserveB7_  (in runtime-b1b9f182838272ff) + 8,16  [0x104f44fd8,0x104f44fe0]  memory.rs:843
+      +       !   : | + ! 2 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsjE7reserveB7_  (in runtime-b1b9f182838272ff) + 24  [0x104f44fe8]  memory.rs:844
+      +       !   : | + 3 _RNvXs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB4_6CellIdNtNtNtCs3MDL273N7vU_4core3ops4drop4Drop4drop  (in runtime-b1b9f182838272ff) + 24  [0x104f44ee0]  env.rs:31
+      +       !   : | + 3 _RNvXs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB4_6CellIdNtNtNtCs3MDL273N7vU_4core3ops4drop4Drop4drop  (in runtime-b1b9f182838272ff) + 80,76  [0x104f44f18,0x104f44f14]  env.rs:34
+      +       !   : | + 2 _RNvXs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB4_6CellIdNtNtNtCs3MDL273N7vU_4core3ops4drop4Drop4drop  (in runtime-b1b9f182838272ff) + 0,4  [0x104f44ec8,0x104f44ecc]  env.rs:30
+      +       !   : | + 1 _RNvXs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB4_6CellIdNtNtNtCs3MDL273N7vU_4core3ops4drop4Drop4drop  (in runtime-b1b9f182838272ff) + 44  [0x104f44ef4]  env.rs:33
+      +       !   : | 2 _RNvMs6_NtNtCsaq3xfMobZRx_5alloc3rcs2rcINtB5_2RcNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3env6CellIdE9drop_slowBP_  (in runtime-b1b9f182838272ff) + 56,72  [0x104f44d94,0x104f44da4]  rc.rs:417
+      +       !   : | 1 _RNvMs6_NtNtCsaq3xfMobZRx_5alloc3rcs2rcINtB5_2RcNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3env6CellIdE9drop_slowBP_  (in runtime-b1b9f182838272ff) + 4  [0x104f44d60]  rc.rs:405
+      +       !   : | 1 _RNvMs6_NtNtCsaq3xfMobZRx_5alloc3rcs2rcINtB5_2RcNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3env6CellIdE9drop_slowBP_  (in runtime-b1b9f182838272ff) + 28  [0x104f44d78]  rc.rs:415
+      +       !   : 13 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff) + 84,120,...  [0x104fb7be8,0x104fb7c0c,...]  env.rs:283
+      +       !   : 7 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff) + 500  [0x104fb7d88]  env.rs:287
+      +       !   : 5 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff) + 84  [0x104fb7be8]  env.rs:283
+      +       !   : | 5 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 48,12  [0x104f448e0,0x104f448bc]  mod.rs:853
+      +       !   : 5 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff) + 236,484  [0x104fb7c80,0x104fb7d78]  env.rs:285
+      +       !   : 4 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff) + 28,36  [0x104fb7bb0,0x104fb7bb8]  env.rs:282
+      +       !   : 3 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 700  [0x104f44b6c]  mod.rs:853
+      +       !   : 3 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff) + 44  [0x104fb7bc0]  env.rs:0
+      +       !   : 2 _RNvMs6_NtNtCsaq3xfMobZRx_5alloc3rcs2rcINtB5_2RcNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3env6CellIdE9drop_slowBP_  (in runtime-b1b9f182838272ff) + 84  [0x104f44db0]  rc.rs:417
+      +       !   : 1 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff) + 216  [0x104fb7c6c]  env.rs:284
+      +       !   33 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3736  [0x104facf2c]  stmt.rs:893
+      +       !   : 16 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime21take_call_environment  (in runtime-b1b9f182838272ff) + 60,32,...  [0x104fb775c,0x104fb7740,...]  env.rs:269
+      +       !   : 13 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime21take_call_environment  (in runtime-b1b9f182838272ff) + 84,108,...  [0x104fb7774,0x104fb778c,...]  env.rs:271
+      +       !   : 3 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime21take_call_environment  (in runtime-b1b9f182838272ff) + 4,0  [0x104fb7724,0x104fb7720]  env.rs:265
+      +       !   : 1 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime21take_call_environment  (in runtime-b1b9f182838272ff) + 476  [0x104fb78fc]  env.rs:272
+      +       !   22 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3632  [0x104facec4]  stmt.rs:892
+      +       !   : 4 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 136,200  [0x104fb8c48,0x104fb8c88]  sequence.rs:193
+      +       !   : 4 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 240  [0x104fb8cb0]  sequence.rs:200
+      +       !   : | 2 _RNvMs0_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB5_7Runtime6charge  (in runtime-b1b9f182838272ff) + 52  [0x104fbb538]  runtime.rs:1121
+      +       !   : | 2 _RNvMs0_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB5_7Runtime6charge  (in runtime-b1b9f182838272ff) + 324  [0x104fbb648]  runtime.rs:1133
+      +       !   : 4 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 1324  [0x104fb90ec]  sequence.rs:285
+      +       !   : 2 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 84  [0x104fb8c14]  sequence.rs:0
+      +       !   : 2 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 12,32  [0x104fb8bcc,0x104fb8be0]  sequence.rs:182
+      +       !   : 2 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 408,412  [0x104fb8d58,0x104fb8d5c]  sequence.rs:262
+      +       !   : 1 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 216  [0x104fb8c98]  sequence.rs:200
+      +       !   : 1 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 872  [0x104fb8f28]  sequence.rs:276
+      +       !   : 1 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 1284  [0x104fb90c4]  sequence.rs:283
+      +       !   : 1 _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff) + 6948  [0x104fba6e4]  sequence.rs:381
+      +       !   15 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3776  [0x104facf54]  stmt.rs:898
+      +       !   : 11 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime12enter_region  (in runtime-b1b9f182838272ff) + 20,336,...  [0x104fb79dc,0x104fb7b18,...]  regions.rs:162
+      +       !   : 3 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime12enter_region  (in runtime-b1b9f182838272ff) + 188  [0x104fb7a84]  regions.rs:162
+      +       !   : | 3 _tlv_get_addr  (in libdyld.dylib) + 20  [0x19ff23b1c]
+      +       !   : 1 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime12enter_region  (in runtime-b1b9f182838272ff) + 12  [0x104fb79d4]  regions.rs:161
+      +       !   12 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3752  [0x104facf3c]  stmt.rs:895
+      +       !   : 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 44  [0x104fb2d7c]  env.rs:115
+      +       !   : 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 228  [0x104fb2e34]  env.rs:118
+      +       !   : | 2 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 24  [0x104fb2be0]  memory.rs:844
+      +       !   : | 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 36  [0x104fb2bec]  memory.rs:848
+      +       !   : 3 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 300,308  [0x104fb2e7c,0x104fb2e84]  env.rs:118
+      +       !   : 2 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 320  [0x104fb2e90]  env.rs:119
+      +       !   : 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 128  [0x104fb2c48]  memory.rs:852
+      +       !   9 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3712,3648,...  [0x104facf14,0x104faced4,...]  stmt.rs:892
+      +       !   8 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff) + 512  [0x104fb7d94]  env.rs:287
+      +       !   6 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime12enter_region  (in runtime-b1b9f182838272ff) + 352  [0x104fb7b28]  regions.rs:163
+      +       !   5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 10688,10684  [0x104faea54,0x104faea50]  stmt.rs:1018
+      +       !   5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3160  [0x104faccec]  stmt.rs:883
+      +       !   : 5 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 168  [0x104fb0cec]  expr.rs:23
+      +       !   :   3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2596  [0x105002aa4]  expr.rs:577
+      +       !   :   | 2 _RINvNtNtCs3MDL273N7vU_4core4iter8adapters11try_processINtNtB2_3map3MapINtNtNtB6_5slice4iter4IterNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush3ast4ExprENCNvMNtNtB1A_7runtime4exprNtB2A_7Runtime5innersh_0ENtNtB2A_5types5ValueINtNtB6_6result6ResultzNtB3k_12RuntimeErrorENCINvXso_B3F_IB3D_INtNtCsaq3xfMobZRx_5alloc3vec3VecB3i_EB3Z_EINtNtNtB4_6traits7collect12FromIteratorIB3D_B3i_B3Z_EE9from_iterBQ_E0B4C_EB1A_  (in runtime-b1b9f182838272ff) + 88,452  [0x1050112b0,0x10501141c]  mod.rs:163
+      +       !   :   | 1 _RINvNtNtCs3MDL273N7vU_4core4iter8adapters11try_processINtNtB2_3map3MapINtNtNtB6_5slice4iter4IterNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush3ast4ExprENCNvMNtNtB1A_7runtime4exprNtB2A_7Runtime5innersh_0ENtNtB2A_5types5ValueINtNtB6_6result6ResultzNtB3k_12RuntimeErrorENCINvXso_B3F_IB3D_INtNtCsaq3xfMobZRx_5alloc3vec3VecB3i_EB3Z_EINtNtNtB4_6traits7collect12FromIteratorIB3D_B3i_B3Z_EE9from_iterBQ_E0B4C_EB1A_  (in runtime-b1b9f182838272ff) + 284  [0x105011374]  mod.rs:163
+      +       !   :   |   1 <deduplicated_symbol>  (in libsystem_malloc.dylib) + 288  [0x1a198e894]
+      +       !   :   2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2672  [0x105002af0]  expr.rs:578
+      +       !   :     2 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5callsNtB6_7Runtime4call  (in runtime-b1b9f182838272ff) + 844  [0x104fc0a8c]  calls.rs:82
+      +       !   :       1 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5callsNtB6_7Runtime10call_inner  (in runtime-b1b9f182838272ff) + 6840  [0x104fc5d38]  calls.rs:1016
+      +       !   :       + 1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 48  [0x104f448e0]  mod.rs:853
+      +       !   :       1 _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5callsNtB6_7Runtime10call_inner  (in runtime-b1b9f182838272ff) + 6860  [0x104fc5d4c]  calls.rs:1016
+      +       !   :         1 _xzm_free_main  (in libsystem_malloc.dylib) + 368  [0x1a198ffc8]
+      +       !   4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3420  [0x104facdf0]  stmt.rs:888
+      +       !   : 2 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment9try_clone  (in runtime-b1b9f182838272ff) + 204,320  [0x104fb0e34,0x104fb0ea8]  env.rs:73
+      +       !   : 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment9try_clone  (in runtime-b1b9f182838272ff) + 144  [0x104fb0df8]  env.rs:70
+      +       !   : | 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 216  [0x104fb2ca0]  memory.rs:849
+      +       !   : |   1 _xzm_xzone_malloc_small_freelist  (in libsystem_malloc.dylib) + 304  [0x1a1987ec4]
+      +       !   : 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment9try_clone  (in runtime-b1b9f182838272ff) + 228  [0x104fb0e4c]  env.rs:73
+      +       !   :   1 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 32  [0x104fb4644]  types.rs:559
+      +       !   4 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 592,588  [0x104fb2fa0,0x104fb2f9c]  env.rs:123
+      +       !   3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3804,3836,...  [0x104facf70,0x104facf90,...]  stmt.rs:900
+      +       !   2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3888  [0x104facfc4]  stmt.rs:902
+      +       !   2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3944  [0x104facffc]  stmt.rs:909
+      +       !   : 2 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 20  [0x104f448c4]  mod.rs:853
+      +       !   2 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 396  [0x104fb767c]  env.rs:246
+      +       !   1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 700  [0x104f44b6c]  mod.rs:853
+      +       !   1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 6844  [0x104fadb50]  stmt.rs:797
+      +       !   : 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsINtNtNtCsaq3xfMobZRx_5alloc3rcs2rc4WeakNtNtNtB7_7runtime3env6CellIdEE7reserveB7_  (in runtime-b1b9f182838272ff) + 120  [0x104ffd8c4]  memory.rs:852
+      +       !   1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3768  [0x104facf4c]  stmt.rs:898
+      +       !   1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff) + 3908  [0x104facfd8]  stmt.rs:903
+      +       !   1 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime21take_call_environment  (in runtime-b1b9f182838272ff) + 492  [0x104fb790c]  env.rs:276
+      +       35 _RNvMs_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB4_7Program15run_with_limits  (in runtime-b1b9f182838272ff) + 5512  [0x104fee4b8]  runtime.rs:720
+      +       ! 14 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 548  [0x104fb2f74]  env.rs:119
+      +       ! : 13 _platform_memmove  (in libsystem_platform.dylib) + 624  [0x1a50acfd0]
+      +       ! : 1 DYLD-STUB$$memmove  (in runtime-b1b9f182838272ff) + 0  [0x105022334]
+      +       ! 8 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 228  [0x104fb2e34]  env.rs:118
+      +       ! : 3 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 244  [0x104fb2cbc]  memory.rs:849
+      +       ! : | 3 _platform_memmove  (in libsystem_platform.dylib) + 180,12  [0x1a50ace14,0x1a50acd6c]
+      +       ! : 3 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 256  [0x104fb2cc8]  memory.rs:849
+      +       ! : | 2 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueINtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memory5SlotsTReNtNtNtBG_7runtime3env7BindingEEEBG_  (in runtime-b1b9f182838272ff) + 124  [0x104f44ce0]  mod.rs:853
+      +       ! : | + 1 _free  (in libsystem_malloc.dylib) + 36  [0x1a1994110]
+      +       ! : | + 1 _xzm_free_main  (in libsystem_malloc.dylib) + 748  [0x1a1990144]
+      +       ! : | +   1 mach_absolute_time  (in libsystem_kernel.dylib) + 108  [0x1a00050f8]
+      +       ! : | 1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueINtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memory5SlotsTReNtNtNtBG_7runtime3env7BindingEEEBG_  (in runtime-b1b9f182838272ff) + 28  [0x104f44c80]  mod.rs:853
+      +       ! : 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 24  [0x104fb2be0]  memory.rs:844
+      +       ! : 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 216  [0x104fb2ca0]  memory.rs:849
+      +       ! :   1 _xzm_xzone_malloc_tiny  (in libsystem_malloc.dylib) + 268  [0x1a1987aa0]
+      +       ! 6 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 116  [0x104fb2dc4]  env.rs:115
+      +       ! : 6 _platform_memcmp  (in libsystem_platform.dylib) + 0,148,...  [0x1a50aa170,0x1a50aa204,...]
+      +       ! 2 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 140,152  [0x104fb2ddc,0x104fb2de8]  env.rs:115
+      +       ! 2 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 128,132  [0x104fb2c48,0x104fb2c4c]  memory.rs:852
+      +       ! 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 16  [0x104fb2d60]  env.rs:110
+      +       ! 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 172  [0x104fb2dfc]  env.rs:115
+      +       ! : 1 _platform_memcmp  (in libsystem_platform.dylib) + 140  [0x1a50aa1fc]
+      +       ! 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff) + 300  [0x104fb2e7c]  env.rs:118
+      +       9 _RNvMs_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB4_7Program15run_with_limits  (in runtime-b1b9f182838272ff) + 5824  [0x104fee5f0]  runtime.rs:720
+      +       ! 4 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment9try_clone  (in runtime-b1b9f182838272ff) + 292  [0x104fb0e8c]  env.rs:73
+      +       ! : 2 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 24  [0x104fb2be0]  memory.rs:844
+      +       ! : 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 0  [0x104fb2bc8]  memory.rs:843
+      +       ! : 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 36  [0x104fb2bec]  memory.rs:848
+      +       ! 2 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment9try_clone  (in runtime-b1b9f182838272ff) + 204,312  [0x104fb0e34,0x104fb0ea0]  env.rs:73
+      +       ! 2 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 1336,1344  [0x104fb4b5c,0x104fb4b64]  types.rs:559
+      +       ! 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 128  [0x104fb2c48]  memory.rs:852
+      +       3 _RNvMs_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB4_7Program15run_with_limits  (in runtime-b1b9f182838272ff) + 5552  [0x104fee4e0]  runtime.rs:720
+      +       ! 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment9try_clone  (in runtime-b1b9f182838272ff) + 292  [0x104fb0e8c]  env.rs:73
+      +       ! : 1 _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff) + 24  [0x104fb2be0]  memory.rs:844
+      +       ! 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment9try_clone  (in runtime-b1b9f182838272ff) + 292  [0x104fb0e8c]  env.rs:73
+      +       ! 1 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 1344  [0x104fb4b64]  types.rs:559
+      +       1 _RNvMs_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB4_7Program15run_with_limits  (in runtime-b1b9f182838272ff) + 6072  [0x104fee6e8]  runtime.rs:720
+      +       ! 1 _RNvMs4_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8instanceNtB7_14ScriptInstance16initialize_usage  (in runtime-b1b9f182838272ff) + 96  [0x104ff2360]  instance.rs:513
+      +       !   1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8instanceNtB5_5Usage5value  (in runtime-b1b9f182838272ff) + 20  [0x104ff2458]  instance.rs:308
+      +       1 _RNvMs_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB4_7Program15run_with_limits  (in runtime-b1b9f182838272ff) + 6200  [0x104fee768]  runtime.rs:720
+      +       ! 1 _platform_memmove  (in libsystem_platform.dylib) + 180  [0x1a50ace14]
+      +       1 _RNvMs_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB4_7Program15run_with_limits  (in runtime-b1b9f182838272ff) + 6420  [0x104fee844]  runtime.rs:720
+      +       ! 1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7RuntimeEBF_  (in runtime-b1b9f182838272ff) + 1816  [0x104fefd2c]  mod.rs:853
+      +       !   1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 700  [0x104f44b6c]  mod.rs:853
+      +       1 _RNvMs_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB4_7Program15run_with_limits  (in runtime-b1b9f182838272ff) + 5364  [0x104fee424]  runtime.rs:720
+      24 ???  (in <unknown binary>)  [0x16aefcdf0]
+      + 24 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1160  [0x104fb516c]  stmt.rs:687
+      +   24 _xzm_xzone_malloc_tiny  (in libsystem_malloc.dylib) + 268,404,...  [0x1a1987aa0,0x1a1987b28,...]
+      4 ???  (in <unknown binary>)  [0x16aefac58]
+      + 4 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 1232  [0x104fb51b4]  stmt.rs:687
+      +   4 _xzm_free_main  (in libsystem_malloc.dylib) + 28,8,...  [0x1a198fe74,0x1a198fe60,...]
+      3 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff) + 816  [0x104fb5014]  stmt.rs:687
+      + 3 _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff) + 16,8  [0x104fb7500,0x104fb74f8]  env.rs:216
+      2 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 12012  [0x105004f6c]  expr.rs:213
+      + 2 _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 24  [0x104fb463c]  types.rs:559
+      1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff) + 3916  [0x10500e74c]  expr.rs:653
+      + 1 _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 8  [0x104f448b8]  mod.rs:853
+      1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2768  [0x105002b50]  expr.rs:211
+      + 1 _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff) + 12  [0x104fb452c]  env.rs:93
+      1 _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7cell_gcNtB2_5Graph4node  (in runtime-b1b9f182838272ff) + 1960  [0x104ffd208]  cell_gc.rs:117
+        1 _xzm_xzone_malloc_tiny  (in libsystem_malloc.dylib) + 268  [0x1a1987aa0]
+
+Total number in stack (recursive counted multiple, when >=5):
+        18       _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff) + 0  [0x104f448b0]  mod.rs:853
+        13       _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff) + 0  [0x104fb4624]  types.rs:559
+        10       _platform_memcmp  (in libsystem_platform.dylib) + 0  [0x1a50aa170]
+        7       DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff) + 0  [0x10502231c]
+        6       _free  (in libsystem_malloc.dylib) + 0  [0x1a19940ec]
+        6       _xzm_free_main  (in libsystem_malloc.dylib) + 0  [0x1a198fe58]
+        5       <deduplicated_symbol>  (in libsystem_malloc.dylib) + 0  [0x1a198e774]
+        5       _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff) + 168  [0x104fb0cec]  expr.rs:23
+        5       _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 0  [0x105002080]  expr.rs:635
+        5       _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff) + 2768  [0x105002b50]  expr.rs:211
+        5       _xzm_xzone_malloc_tiny  (in libsystem_malloc.dylib) + 0  [0x1a1987994]
+
+Sort by top of stack, same collapsed (when >= 5):
+        _platform_memcmp  (in libsystem_platform.dylib)        249
+        mach_absolute_time  (in libsystem_kernel.dylib)        198
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime5inner  (in runtime-b1b9f182838272ff)        146
+        _xzm_free_main  (in libsystem_malloc.dylib)        145
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime10statements  (in runtime-b1b9f182838272ff)        122
+        _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5types5ValueEBH_  (in runtime-b1b9f182838272ff)        109
+        _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment3get  (in runtime-b1b9f182838272ff)        105
+        _xzm_xzone_malloc_tiny  (in libsystem_malloc.dylib)        97
+        DYLD-STUB$$memcmp  (in runtime-b1b9f182838272ff)        71
+        _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime13reclaim_cells  (in runtime-b1b9f182838272ff)        71
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime22bind_declaration_value  (in runtime-b1b9f182838272ff)        57
+        _RNvXsF_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5ValueNtNtCs3MDL273N7vU_4core5clone5Clone5clone  (in runtime-b1b9f182838272ff)        54
+        _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime10cell_index  (in runtime-b1b9f182838272ff)        47
+        _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime11exit_region  (in runtime-b1b9f182838272ff)        46
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime4expr  (in runtime-b1b9f182838272ff)        44
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4exprNtB4_7Runtime17binary_expression  (in runtime-b1b9f182838272ff)        43
+        _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment14insert_binding  (in runtime-b1b9f182838272ff)        43
+        _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime24recycle_call_environment  (in runtime-b1b9f182838272ff)        41
+        _free  (in libsystem_malloc.dylib)        35
+        _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB7_7Runtime21take_call_environment  (in runtime-b1b9f182838272ff)        34
+        _malloc_zone_malloc  (in libsystem_malloc.dylib)        25
+        _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsTReNtNtNtB7_7runtime3env7BindingEE7reserveB7_  (in runtime-b1b9f182838272ff)        19
+        _RNvMsa_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush6memoryINtB5_5SlotsjE7reserveB7_  (in runtime-b1b9f182838272ff)        19
+        <deduplicated_symbol>  (in libsystem_malloc.dylib)        18
+        _RNvMs3_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8sequenceNtB7_7Runtime13sequence_next  (in runtime-b1b9f182838272ff)        18
+        _RNvMs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime7regionsNtB6_7Runtime12enter_region  (in runtime-b1b9f182838272ff)        18
+        _platform_memmove  (in libsystem_platform.dylib)        17
+        _RINvNtCs3MDL273N7vU_4core3ptr9drop_glueINtNtCsaq3xfMobZRx_5alloc3vec3VecNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8mutation10AccessStepEEB1e_  (in runtime-b1b9f182838272ff)        15
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8mutationNtB4_7Runtime19resolve_lvalue_path  (in runtime-b1b9f182838272ff)        15
+        _RNvXs_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB4_6CellIdNtNtNtCs3MDL273N7vU_4core3ops4drop4Drop4drop  (in runtime-b1b9f182838272ff)        15
+        _RNvMNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime4stmtNtB4_7Runtime24hoist_scope_declarations  (in runtime-b1b9f182838272ff)        14
+        _RNvMss_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtB5_5Value15coerce_for_type  (in runtime-b1b9f182838272ff)        14
+        _RNvMsx_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime5typesNtNtB9_7catalog9ValueType7accepts  (in runtime-b1b9f182838272ff)        13
+        _RNvMs0_NtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtimeNtB5_7Runtime17reserve_cell_undo  (in runtime-b1b9f182838272ff)        9
+        _RNvMs6_NtNtCsaq3xfMobZRx_5alloc3rcs2rcINtB5_2RcNtNtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3env6CellIdE9drop_slowBP_  (in runtime-b1b9f182838272ff)        6
+        _RNvMs7_NtCsaq3xfMobZRx_5alloc7raw_vecINtB5_6RawVecjE8grow_oneCshkvkeitmiOq_29themoretheless_tokenizer_core  (in runtime-b1b9f182838272ff)        6
+        _RNvMs8_NtCsaq3xfMobZRx_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshkvkeitmiOq_29themoretheless_tokenizer_core  (in runtime-b1b9f182838272ff)        6
+        DYLD-STUB$$malloc  (in runtime-b1b9f182838272ff)        5
+        _RNvMs1_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime3envNtB5_11Environment9try_clone  (in runtime-b1b9f182838272ff)        5
+        _RNvMs2_NtNtCsaDOeqxHGRXd_29themoretheless_tokenizer_rush7runtime8instanceNtB7_7Runtime22enforce_retained_limit  (in runtime-b1b9f182838272ff)        5
+
+Binary Images:
+       0x104f00000 -        0x1050869df +runtime-b1b9f182838272ff (0) <BDB8BEA9-32F8-3A1E-8118-8428689F6178> /Users/*/Documents/*/runtime-b1b9f182838272ff
+       0x19fec0000 -        0x19ff0f78b  libobjc.A.dylib (973.2) <DF2ADA7A-8595-382F-B7BE-39E7D1D85195> /usr/lib/libobjc.A.dylib
+       0x19ff10000 -        0x19ff1a23f  libsharedcache.dylib (0) <CFDDC598-38C5-304E-BD07-1DE07E35E558> /usr/lib/libsharedcache.dylib
+       0x19ff1b000 -        0x19ff42d23  libdyld.dylib (27200.1) <790B80C3-C31C-310F-8C86-8BA51F5A1455> /usr/lib/system/libdyld.dylib
+       0x19ff43000 -        0x1a0003443  dyld (1.0.0 - 27200.1) <1F5F4374-D6E1-33AD-A43F-1DD9FF3EDFE2> /usr/lib/dyld
+       0x1a0004000 -        0x1a0042b03  libsystem_kernel.dylib (13432.61.2) <F70DBC7E-C99B-3321-BE30-BEC88573C2C2> /usr/lib/system/libsystem_kernel.dylib
+       0x1a0043000 -        0x1a004f8ab  libsystem_pthread.dylib (553.40.2) <F7DF6363-84DC-3921-BB96-180AC3B85C41> /usr/lib/system/libsystem_pthread.dylib
+       0x1a0050000 -        0x1a0061b8b  libsystem_notify.dylib (368.40.2) <34721FDE-63BE-357C-BFC5-BA4DFEFE55FD> /usr/lib/system/libsystem_notify.dylib
+       0x1a0062000 -        0x1a00e4d03  libsystem_c.dylib (1786.60.2) <1073F573-2C72-3B53-9CE3-D1EAAB29CE72> /usr/lib/system/libsystem_c.dylib
+       0x1a1954000 -        0x1a19a9c0f  libsystem_malloc.dylib (886.60.6) <BF446031-0B29-3A28-9DEA-4E72D00E0F84> /usr/lib/system/libsystem_malloc.dylib
+       0x1a19aa000 -        0x1a19b3b13  libsystem_darwin.dylib (1786.60.2) <6E9C75D0-C50E-36D9-8252-E24663CFF1D7> /usr/lib/system/libsystem_darwin.dylib
+       0x1a467a000 -        0x1a46cf0d7  libxpc.dylib (3298.60.20) <F6BA6C80-82D5-3EFA-A75F-F886412D0551> /usr/lib/system/libxpc.dylib
+       0x1a46d0000 -        0x1a4785837  libcorecrypto.dylib (2109.60.7) <BA302487-1EE3-3F87-8409-90319AA63C77> /usr/lib/system/libcorecrypto.dylib
+       0x1a4786000 -        0x1a47b49d3  libsystem_info.dylib (603.40.2) <52C9928E-7D42-3DB9-8F83-F5410F3422EA> /usr/lib/system/libsystem_info.dylib
+       0x1a47b5000 -        0x1a47ceeff  libc++abi.dylib (2200.32) <822A896B-9951-3523-A7E6-72603979D2CD> /usr/lib/libc++abi.dylib
+       0x1a4e7f000 -        0x1a4e851e7  libsystem_coreservices.dylib (203.1.1) <A61B609C-BC66-3A9B-A801-2334A63B9B0F> /usr/lib/system/libsystem_coreservices.dylib
+       0x1a503d000 -        0x1a505d05b  libsystem_trace.dylib (1966.60.8) <E4113EB1-A3E6-320B-BB20-6768C9B5FAEE> /usr/lib/system/libsystem_trace.dylib
+       0x1a505e000 -        0x1a506101f  libsystem_blocks.dylib (98.1) <5B0D600F-0099-3506-9092-492A78F5B7A1> /usr/lib/system/libsystem_blocks.dylib
+       0x1a5062000 -        0x1a50a827f  libdispatch.dylib (1605.60.5) <E84B684D-E48B-3099-AED0-D10885D849D1> /usr/lib/system/libdispatch.dylib
+       0x1a50a9000 -        0x1a50b2553  libsystem_platform.dylib (402.60.2) <145F116B-0C43-33EC-84B4-78D556D88B14> /usr/lib/system/libsystem_platform.dylib
+       0x1a50b3000 -        0x1a50b5d2b  libsystem_featureflags.dylib (111) <8AE18127-E00C-3C7C-B6D7-99CD1C08293D> /usr/lib/system/libsystem_featureflags.dylib
+       0x1a50b6000 -        0x1a514b033  libc++.1.dylib (2200.32) <2186B5FF-E73B-3B79-80EA-83C53679448E> /usr/lib/libc++.1.dylib
+       0x1a6c03000 -        0x1a6c3ebd3  libsystem_containermanager.dylib (833.61.1) <E7B9EA3C-A23F-3AA4-93C3-2581DED56C20> /usr/lib/system/libsystem_containermanager.dylib
+       0x1a71e9000 -        0x1a7200397  libsystem_asl.dylib (409.60.2) <DF67E638-5D1A-3EE2-9C72-370732C63EF2> /usr/lib/system/libsystem_asl.dylib
+       0x1a7abc000 -        0x1a7abcf2f  libobjcMsgSend.dylib (973.2) <2F196697-8722-3295-9466-97D0E8BB3CAC> /usr/lib/objc/libobjcMsgSend.dylib
+       0x1af896000 -        0x1af8ae643  libsystem_networkextension.dylib (2365.60.13.0.1) <486483FC-EF16-3D5D-9381-A9A62F74866E> /usr/lib/system/libsystem_networkextension.dylib
+       0x1afa5f000 -        0x1afa65fc3  libsystem_sandbox.dylib (3051.61.1) <D7CDBD3D-B968-393C-BC24-EA18BBEECC6D> /usr/lib/system/libsystem_sandbox.dylib
+       0x1afabc000 -        0x1afabcf2f  libobjcMsgSend1.dylib (973.2) <5E8B64CB-E318-3D31-B6AF-4F1D3ACEF7F4> /usr/lib/objc/libobjcMsgSend1.dylib
+       0x1b38c7000 -        0x1b38ceedf  libsystem_symptoms.dylib (2394.60.12) <809CBE70-D03E-358D-A816-931282127C43> /usr/lib/system/libsystem_symptoms.dylib
+       0x1b7abc000 -        0x1b7abcf2f  libobjcMsgSend2.dylib (973.2) <0EE51097-5C1E-31A1-B3DD-57B2D8C769E7> /usr/lib/objc/libobjcMsgSend2.dylib
+       0x1bcabc000 -        0x1bcac027f  libsystem_configuration.dylib (1453.61.1) <1E034E7D-C18B-317D-BBA2-6CC202C05887> /usr/lib/system/libsystem_configuration.dylib
+       0x1bfabc000 -        0x1bfabcf2f  libobjcMsgSend3.dylib (973.2) <94FBE2B2-B214-3DE6-B339-45A671062936> /usr/lib/objc/libobjcMsgSend3.dylib
+       0x1c7abc000 -        0x1c7abcf2f  libobjcMsgSend4.dylib (973.2) <B2ECB0E8-D57B-3870-B4ED-13B932F150C8> /usr/lib/objc/libobjcMsgSend4.dylib
+       0x1cfabc000 -        0x1cfabcf2f  libobjcMsgSend5.dylib (973.2) <8241416C-F050-3A1F-AFC4-6250E53F8CC9> /usr/lib/objc/libobjcMsgSend5.dylib
+       0x1d7685000 -        0x1d768daf7  libsystem_dnssd.dylib (3111.60.12) <4EEA8A6B-0A9B-3625-9967-CF7E1FB0ED0B> /usr/lib/system/libsystem_dnssd.dylib
+       0x1d7abc000 -        0x1d7abcf2f  libobjcMsgSend6.dylib (973.2) <D3A86FEA-D9E4-3397-A4C5-2346DDC93909> /usr/lib/objc/libobjcMsgSend6.dylib
+       0x1de611000 -        0x1de613f73  libquarantine.dylib (217.40.5) <82FFD11E-1245-3C2B-A207-0DA916E821A3> /usr/lib/system/libquarantine.dylib
+       0x1dfabc000 -        0x1dfabcf2f  libobjcMsgSend7.dylib (973.2) <8A57B846-C023-3EDF-A72A-BF47240CE0CD> /usr/lib/objc/libobjcMsgSend7.dylib
+       0x1e05bf000 -        0x1e05c9837  libcopyfile.dylib (260.40.4) <41B566A6-46F3-312C-9CDB-38384560358C> /usr/lib/system/libcopyfile.dylib
+       0x1e444e000 -        0x1e4454fe5  libRosetta.dylib (385) <EC3FFA01-0FC5-3108-B8BD-E41D69814163> /usr/lib/libRosetta.dylib
+       0x1e7abc000 -        0x1e7abcf2f  libobjcMsgSend8.dylib (973.2) <9C11B4B4-879F-33EC-8CFF-B4EADFF4738B> /usr/lib/objc/libobjcMsgSend8.dylib
+       0x1efabc000 -        0x1efabcf2f  libobjcMsgSend9.dylib (973.2) <8CAA625A-E987-33EB-BD7C-BC8C9F0570B7> /usr/lib/objc/libobjcMsgSend9.dylib
+       0x1f7abc000 -        0x1f7abcf2f  libobjcMsgSend10.dylib (973.2) <DAC82C61-C79D-3F07-B542-88E009B7A0E3> /usr/lib/objc/libobjcMsgSend10.dylib
+       0x1ffabc000 -        0x1ffabcf2f  libobjcMsgSend11.dylib (973.2) <1E29B293-2102-3CC7-93C7-261F65A817E4> /usr/lib/objc/libobjcMsgSend11.dylib
+       0x227abc000 -        0x227abcf2f  libobjcMsgSend12.dylib (973.2) <380EFF35-0D3E-3728-B3A8-563C2492FC48> /usr/lib/objc/libobjcMsgSend12.dylib
+       0x22fabc000 -        0x22fabcf2f  libobjcMsgSend13.dylib (973.2) <76C24C87-9848-3C27-BE2B-60DC79C2C21A> /usr/lib/objc/libobjcMsgSend13.dylib
+       0x237abc000 -        0x237abcf2f  libobjcMsgSend14.dylib (973.2) <7701C60D-4ACD-3CB5-8F0A-0967643B36AF> /usr/lib/objc/libobjcMsgSend14.dylib
+       0x23fabc000 -        0x23fabcf2f  libobjcMsgSend15.dylib (973.2) <16D4AABA-BAFE-3059-8939-A5DCCF390798> /usr/lib/objc/libobjcMsgSend15.dylib
+       0x247abc000 -        0x247abcf2f  libobjcMsgSend16.dylib (973.2) <B574B872-65F5-3FDD-96DF-A81EE7C5A391> /usr/lib/objc/libobjcMsgSend16.dylib
+       0x24fabc000 -        0x24fabcf2f  libobjcMsgSend17.dylib (973.2) <FFB77F96-DB5F-3F8D-B1A4-9474F3AE4FCA> /usr/lib/objc/libobjcMsgSend17.dylib
+       0x257abc000 -        0x257abcf2f  libobjcMsgSend18.dylib (973.2) <B1FE1826-67D3-3367-A0DB-2C4FFF809BF3> /usr/lib/objc/libobjcMsgSend18.dylib
+       0x259c26000 -        0x259c2d003  libiconv.2.dylib (123) <5CC9A0AB-462D-3C79-AD59-C93CCFE5215D> /usr/lib/libiconv.2.dylib
+       0x25fabc000 -        0x25fabcf2f  libobjcMsgSend19.dylib (973.2) <3CF87B3F-14D2-374B-9E30-8E95A26B8E1F> /usr/lib/objc/libobjcMsgSend19.dylib
+       0x267abc000 -        0x267abcf2f  libobjcMsgSend20.dylib (973.2) <7F82D711-78CC-3A00-8BEC-76F70CC39BDC> /usr/lib/objc/libobjcMsgSend20.dylib
+       0x26fabc000 -        0x26fabcf2f  libobjcMsgSend21.dylib (973.2) <6D25DDCF-2E7C-38F0-AE84-0FDC3B5D70F5> /usr/lib/objc/libobjcMsgSend21.dylib
+       0x277abc000 -        0x277abcf2f  libobjcMsgSend22.dylib (973.2) <EA3A6D72-7BC6-3845-ADDF-BC602DA8C7EC> /usr/lib/objc/libobjcMsgSend22.dylib
+       0x27fabc000 -        0x27fabcf2f  libobjcMsgSend23.dylib (973.2) <BF8300B5-0B64-3B6D-9D4C-6941623C638C> /usr/lib/objc/libobjcMsgSend23.dylib
+       0x287abc000 -        0x287abcf2f  libobjcMsgSend24.dylib (973.2) <0CFE9ACF-D164-3834-85D9-1F4E3A89DCEC> /usr/lib/objc/libobjcMsgSend24.dylib
+       0x2a7abc000 -        0x2a7abcf2f  libobjcMsgSend25.dylib (973.2) <E04EA458-135E-3BCF-A3F6-26BF7B2C319B> /usr/lib/objc/libobjcMsgSend25.dylib
+       0x2afabc000 -        0x2afabcf2f  libobjcMsgSend26.dylib (973.2) <54A36130-CAD6-3102-B9EA-DD665FF09BFB> /usr/lib/objc/libobjcMsgSend26.dylib
+       0x2b7abc000 -        0x2b7abcf2f  libobjcMsgSend27.dylib (973.2) <7CEC7549-40A1-3F82-BF98-2EA585366B23> /usr/lib/objc/libobjcMsgSend27.dylib
+       0x2bfabc000 -        0x2bfabcf2f  libobjcMsgSend28.dylib (973.2) <13ADAD36-4B1C-3EB1-8F0A-BC6AC57CD19A> /usr/lib/objc/libobjcMsgSend28.dylib
+       0x2c7abc000 -        0x2c7abcf2f  libobjcMsgSend29.dylib (973.2) <FAFEE330-82E4-3833-B4DD-91C3F5D321E2> /usr/lib/objc/libobjcMsgSend29.dylib
+       0x2cfabc000 -        0x2cfabcf2f  libobjcMsgSend30.dylib (973.2) <9607B025-155B-379F-ABA3-135E38535B6A> /usr/lib/objc/libobjcMsgSend30.dylib
+       0x2d7abc000 -        0x2d7abcf2f  libobjcMsgSend31.dylib (973.2) <5BF991AE-A8DB-3520-B740-08641B80B361> /usr/lib/objc/libobjcMsgSend31.dylib
+       0x2dfabc000 -        0x2dfabcf2f  libobjcMsgSend32.dylib (973.2) <D9C915A7-6232-326B-96B1-4A75AAC38BCA> /usr/lib/objc/libobjcMsgSend32.dylib
+       0x2e7abc000 -        0x2e7abcf2f  libobjcMsgSend33.dylib (973.2) <226A9916-ED0F-354D-A168-9FC518630619> /usr/lib/objc/libobjcMsgSend33.dylib
+       0x2eee59000 -        0x2eee5a8f3  libSystem.B.dylib (1359.40.3) <6422F757-58E5-35F3-B85D-679FDFE63258> /usr/lib/libSystem.B.dylib
+       0x2ef4d9000 -        0x2ef4d9bdf  libcharset.1.dylib (123) <64396E3E-E5AF-3C7B-BB69-7297E2B1BAE1> /usr/lib/libcharset.1.dylib
+       0x2efabc000 -        0x2efabcf2f  libobjcMsgSend34.dylib (973.2) <99CA9116-FD11-39C6-8CC3-6E568BF252D6> /usr/lib/objc/libobjcMsgSend34.dylib
+       0x2f103d000 -        0x2f1041f1b  libcache.dylib (95) <A58C99A3-5CF2-3EF9-A7DE-944D230E9A73> /usr/lib/system/libcache.dylib
+       0x2f1042000 -        0x2f104e7ef  libcommonCrypto.dylib (600041.60.3) <5C1DB91C-56D8-3295-BE34-AD06B05A402D> /usr/lib/system/libcommonCrypto.dylib
+       0x2f104f000 -        0x2f10528bf  libcompiler_rt.dylib (103.4) <C02F834C-F0DB-3F59-983F-5A02E57104F9> /usr/lib/system/libcompiler_rt.dylib
+       0x2f11bc000 -        0x2f11bce27  libkeymgr.dylib (31) <325CE1E3-639C-3E67-A1EE-C57DB0A4FC42> /usr/lib/system/libkeymgr.dylib
+       0x2f11d7000 -        0x2f11da4f7  libmacho.dylib (27200.1) <6B7A06A3-5464-3711-BDA7-2F9F567CBA6C> /usr/lib/system/libmacho.dylib
+       0x2f11db000 -        0x2f11dd987  libremovefile.dylib (96.40.3) <C0466289-855A-34A2-8260-29A8D87DC8EF> /usr/lib/system/libremovefile.dylib
+       0x2f11de000 -        0x2f11e307f  libsystem_collections.dylib (1786.60.2) <3E8DE901-01C4-32E1-87D1-20D31EB52123> /usr/lib/system/libsystem_collections.dylib
+       0x2f11e4000 -        0x2f11e775b  libsystem_darwindirectory.dylib (129.0.1) <FD3938DD-C3F5-3FE0-8ADA-0F52F48AA30B> /usr/lib/system/libsystem_darwindirectory.dylib
+       0x2f11e8000 -        0x2f11f30df  libsystem_eligibility.dylib (446.61.2) <46990FCC-070A-3710-9A62-635450022A10> /usr/lib/system/libsystem_eligibility.dylib
+       0x2f11f4000 -        0x2f1231b67  libsystem_m.dylib (3326.40.2) <2B483B79-6FCC-3FB1-B258-DDA57E1510A1> /usr/lib/system/libsystem_m.dylib
+       0x2f1232000 -        0x2f123b42b  libsystem_sanitizers.dylib (32) <17F09227-66D6-3709-94A9-ED70C4BDD6A9> /usr/lib/system/libsystem_sanitizers.dylib
+       0x2f123c000 -        0x2f123ef1f  libsystem_secinit.dylib (182.40.2) <09DB4F07-16EE-338F-8BA7-2FF0289D3747> /usr/lib/system/libsystem_secinit.dylib
+       0x2f123f000 -        0x2f123fa1b  libsystem_trial.dylib (511.2.4) <6CBF00DF-753A-318A-97CC-016EF7CC4F10> /usr/lib/system/libsystem_trial.dylib
+       0x2f1241000 -        0x2f124ac87  libunwind.dylib (2200.5) <6B2DA934-1023-362F-B298-F8FF57417945> /usr/lib/system/libunwind.dylib
+       0x2f7abc000 -        0x2f7abcf2f  libobjcMsgSend35.dylib (973.2) <7849D305-1A38-3C7B-8034-F1886A84CD37> /usr/lib/objc/libobjcMsgSend35.dylib

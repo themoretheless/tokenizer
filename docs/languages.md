@@ -131,8 +131,8 @@ structural and language-independent, so that is what it reports: bracket
 balance over the token stream (`unclosed-delimiter`, `stray-delimiter`, from
 `fullkit::check_delimiters`) plus the literals the lexer already checked
 (`unclosed-string`, `unclosed-block-comment`). Measured on the corpus each
-engine ships as valid — 49 language fixtures + 20 format fixtures, both layers —
-that is **0 diagnostics on 69 documents** (down from 76 across 25 engines), and
+engine ships as valid — 51 language fixtures + 20 format fixtures, both layers —
+that is **0 diagnostics on 71 documents** (down from 76 across 25 engines), and
 **11 of 11 broken shapes** across the brace, lisp-paren, sql-paren and shell
 families come back flagged. Two gates hold it:
 `every_engine_is_quiet_on_its_valid_fixture` and
@@ -159,20 +159,20 @@ The partition is now:
 
 | advertised caps | engines | who |
 |-----------------|---------|-----|
-| `LEX|PARSE|SEMANTIC` | 48 | every `fullkit` wave language |
-| `LEX|PARSE|SEMANTIC|VALIDATE` | 19 | 18 hand-written format engines and Rush |
+| `LEX|PARSE|SEMANTIC` | 49 | every `fullkit` wave language |
+| `LEX|PARSE|SEMANTIC|VALIDATE` | 20 | 18 hand-written format engines, Rush and Forma |
 | `LEX|PARSE|SEMANTIC|VALIDATE|CST|NAVIGATE|VISITOR` | 1 | `json` |
 | `LEX|VALIDATE` | 1 | `url` |
 
-i.e. **the 20 formats and Rush advertise validation** —
+i.e. **the 18 hand-written formats, Rush and Forma advertise validation** —
 pinned twice, by `only_native_grammars_advertise_validate` in
 `tests/wiring_completeness.rs` against the registry, and by
 `only native grammars advertise validation` plus
 `an engine that claims validation is quiet on valid input` in
-`playground/tests/catalog.test.js`: the second one replays all 73
+`playground/tests/catalog.test.js`: the second one replays all 89
 `expectValid: true` cases of the badge-holding engines and fails if any of them
-comes back flagged. Those 73 cover 13 of the 20; the rest (markdown, css, toml,
-yaml, html, xml, url) are covered instead by the Rust fixture gate, which
+comes back flagged. Those 89 cover 16 of the 22; the rest (markdown, css, toml,
+yaml, xml, url) are covered instead by the Rust fixture gate, which
 requires a zero-diagnostic parse of each format's own document. Either way the
 badge is earned on corpus, not asserted in a table.
 
@@ -275,7 +275,10 @@ Those fixtures are also cut up, not just parsed whole.
 20 at every character boundary and requires the token stream to tile that prefix
 exactly — no gap, no overlap, no zero-length token — inside a 40 ms-per-prefix
 budget, which is what turns "recovers instead of hanging" from prose into a
-merge gate. `every_format_diagnostic_code_is_kebab_case` walks the same corpus
+merge gate. Progress is the mechanism behind that claim: YAML's flow recovery now
+consumes a token when neither `skip_flow_junk` nor the node parser can advance, so
+`{]` and `[}` report one diagnostic and finish instead of re-entering the same
+position. `every_format_diagnostic_code_is_kebab_case` walks the same corpus
 and checks every code those truncations emit: kebab-case, non-empty message,
 span inside the input. Its floor is aggregate (≥40 distinct codes over all 20)
 rather than per-format, because a grammar that accepts every prefix of its own

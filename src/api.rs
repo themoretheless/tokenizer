@@ -136,7 +136,12 @@ impl<'a> Source<'a> {
                 actual: self.source.len(),
             });
         }
-        engine.diagnose(self.source, &opts)
+        let mut diagnostics = engine.diagnose(self.source, &opts)?;
+        themoretheless_tokenizer_core::enforce_host_diagnostic_limits(
+            &mut diagnostics,
+            opts.limits,
+        );
+        Ok(diagnostics)
     }
 
     /// Whether the buffer is free of error-severity diagnostics for the default
@@ -362,6 +367,25 @@ mod tests {
         use crate::LanguageId;
         assert_eq!(LanguageId::JSON.as_str(), "json");
         assert_eq!(LanguageId::URL.as_str(), "url");
+    }
+
+    #[cfg(feature = "json")]
+    #[test]
+    fn errors_only_path_respects_the_diagnostic_budget() {
+        let limits = InputLimits::conservative().max_diagnostics(2);
+        let diagnostics = Source::new("json", "[@, @, @, @, @]")
+            .dialect("strict")
+            .limits(limits)
+            .errors()
+            .unwrap();
+        assert!(diagnostics.len() <= 3, "{}", diagnostics.len());
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "too-many-diagnostics")
+                || diagnostics.len() == 2,
+            "{diagnostics:?}"
+        );
     }
 
     #[cfg(feature = "json")]

@@ -392,17 +392,9 @@ fn playground_id_sets_match_the_registry() {
         cursor = end;
     }
 
-    let cases = read("playground/tests/language-cases.js");
-    let mut fixtures: BTreeSet<String> = BTreeSet::new();
-    for line in cases.lines() {
-        let Some(colon) = line.strip_prefix("  ").and_then(|body| body.find(": {")) else {
-            continue;
-        };
-        let key = &line[2..2 + colon];
-        if !key.is_empty() && !key.contains(' ') {
-            fixtures.insert(key.to_string());
-        }
-    }
+    let cases: serde_json::Value =
+        serde_json::from_str(&read("tests/fixtures/playground-cases.json")).unwrap();
+    let fixtures: BTreeSet<String> = cases.as_object().unwrap().keys().cloned().collect();
 
     assert_eq!(
         registry, picker,
@@ -675,10 +667,10 @@ fn only_native_grammars_advertise_validate() {
 
 /// A document the project itself ships as valid must come back quiet on both
 /// layers. The format fixtures already carried that claim; this extends it to
-/// the 49 wave languages, whose picker samples are exported to
+/// the 51 wave-language fixtures, whose picker samples are exported to
 /// `tests/fixtures/languages/<id>.txt` by
 /// `playground/scripts/export-language-fixtures.mjs`. Before this check existed
-/// the shared fullkit parser flagged 25 of those 49 documents.
+/// the shared fullkit parser flagged 25 of those 51 documents.
 #[cfg(feature = "all-languages")]
 #[test]
 fn every_engine_is_quiet_on_its_valid_fixture() {
@@ -718,6 +710,331 @@ fn every_engine_is_quiet_on_its_valid_fixture() {
         noisy.len(),
         noisy
     );
+}
+
+/// A host that tightens `InputLimits::max_depth` must actually bound recursion
+/// in the engines that parse nesting, not just advertise the budget. One probe
+/// per parser family: the shared full-kit parser, the markup tree parser behind
+/// HTML and XML, and the two hand-written container parsers. Each deep document
+/// is accepted under the default budget of 128 and capped under 16.
+#[cfg(feature = "all-languages")]
+#[test]
+fn the_host_nesting_budget_caps_every_recursive_engine() {
+    use themoretheless_tokenizer::core::{HostAnalysisOptions, InputLimits};
+    use themoretheless_tokenizer::{analyze_host_with_options, builtin_registry};
+
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("go", "(", ")", "depth-limit"),
+        ("python", "(", ")", "depth-limit"),
+        ("html", "<div>", "</div>", "depth-limit"),
+        ("xml", "<a>", "</a>", "depth-limit"),
+        ("json", "[", "]", "nesting-limit-exceeded"),
+        ("yaml", "[", "]", "nesting-limit-exceeded"),
+    ];
+    let tight = HostAnalysisOptions {
+        limits: InputLimits::conservative().max_depth(16),
+        ..HostAnalysisOptions::default()
+    };
+    let roomy = HostAnalysisOptions::default();
+    let registry = builtin_registry();
+    for (language, open, close, code) in cases {
+        assert!(
+            registry.get_str(language).is_some(),
+            "{language} is not registered"
+        );
+        let source = format!("{}1{}", open.repeat(60), close.repeat(60));
+        let capped = analyze_host_with_options(language, &source, &tight, TokenLayer::Semantic)
+            .unwrap_or_else(|error| panic!("{language} under a tight budget: {error}"));
+        assert!(
+            capped.diagnostics.iter().any(|d| d.code == *code),
+            "{language}: no {code} under max_depth 16, got {:?}",
+            capped
+                .diagnostics
+                .iter()
+                .map(|d| &d.code)
+                .collect::<Vec<_>>()
+        );
+        let accepted = analyze_host_with_options(language, &source, &roomy, TokenLayer::Semantic)
+            .unwrap_or_else(|error| panic!("{language} under the default budget: {error}"));
+        assert!(
+            !accepted.diagnostics.iter().any(|d| d.code == *code),
+            "{language}: {code} fired at depth 60 with the default budget"
+        );
+    }
+
+    // The ceiling exists to protect the native stack, so a host that asks for an
+    // unbounded depth must not be able to widen it past the engine's own cap.
+    let widened = HostAnalysisOptions {
+        limits: InputLimits::conservative().max_depth(usize::MAX),
+        ..HostAnalysisOptions::default()
+    };
+    for (language, open, close, code) in cases {
+        let source = format!("{}1{}", open.repeat(4_000), close.repeat(4_000));
+        let result = analyze_host_with_options(language, &source, &widened, TokenLayer::Semantic)
+            .unwrap_or_else(|error| panic!("{language} with an unbounded depth budget: {error}"));
+        assert!(
+            result.diagnostics.iter().any(|d| d.code == *code),
+            "{language}: {code} never fired under max_depth(usize::MAX), got {:?}",
+            result
+                .diagnostics
+                .iter()
+                .map(|d| d.code.as_ref())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !result.valid,
+            "{language}: 4000 levels of nesting reported valid under an unbounded budget"
+        );
+    }
+}
+
+/// The token and diagnostic budgets are a host contract, not an engine
+/// courtesy: engines whose own lexer cannot bound its output (CSS, Markdown,
+/// CSV, HCL) still have to hand back a stream that respects
+/// `InputLimits::max_tokens`. The facade truncates there, and the dropped
+/// suffix stays covered by one `error` token so the stream never loses source
+/// text silently. The last block pins the matching diagnostic budget.
+#[cfg(feature = "all-languages")]
+#[test]
+fn the_host_token_budget_is_enforced_at_the_facade() {
+    use themoretheless_tokenizer::analyze_host_with_options;
+    use themoretheless_tokenizer::core::{HostAnalysisOptions, InputLimits};
+
+    // Format engines cannot bound their own output, so the facade has to. On a
+    // valid fixture the diagnostic budget stays free, which is what makes the
+    // truncation self-describing rather than only visible as a broken stream.
+    let roomy = HostAnalysisOptions {
+        limits: InputLimits::conservative().max_diagnostics(8),
+        ..HostAnalysisOptions::default()
+    };
+    let tight = HostAnalysisOptions {
+        limits: InputLimits::conservative()
+            .max_tokens(16)
+            .max_diagnostics(8),
+        ..HostAnalysisOptions::default()
+    };
+    for language in ["css", "markdown", "csv", "hcl"] {
+        let source = read(&format!("tests/fixtures/formats/{language}.txt"));
+        let full = analyze_host_with_options(language, &source, &roomy, TokenLayer::Syntax)
+            .unwrap_or_else(|error| panic!("{language} at a free budget: {error}"));
+        assert!(
+            full.valid && full.diagnostics.is_empty(),
+            "{language}: the valid fixture is not quiet, got {:?}",
+            full.diagnostics
+                .iter()
+                .map(|d| d.code.as_ref())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            full.tokens.len() > tight.limits.max_tokens,
+            "{language}: the fixture has {} tokens, too few to exercise the budget",
+            full.tokens.len()
+        );
+
+        let result = analyze_host_with_options(language, &source, &tight, TokenLayer::Syntax)
+            .unwrap_or_else(|error| panic!("{language} under a tight token budget: {error}"));
+        assert!(
+            !result.valid,
+            "{language}: an over-budget stream reported valid"
+        );
+        assert!(
+            result.tokens.len() <= tight.limits.max_tokens + 1,
+            "{language}: {} tokens for a budget of {}",
+            result.tokens.len(),
+            tight.limits.max_tokens
+        );
+        let cover = result
+            .tokens
+            .last()
+            .unwrap_or_else(|| panic!("{language}: no tokens returned"));
+        assert_eq!(
+            cover.kind.as_ref(),
+            "error",
+            "{language}: tail is not the cover"
+        );
+        assert!(cover.error, "{language}: the cover token is not flagged");
+        assert_eq!(
+            cover.span.end,
+            source.len(),
+            "{language}: the cover token leaves the tail of the source uncovered"
+        );
+        assert!(
+            result.tokens[..result.tokens.len() - 1]
+                .windows(2)
+                .all(|pair| pair[0].span.end == pair[1].span.start),
+            "{language}: the truncated stream is no longer contiguous"
+        );
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "token-limit-exceeded"),
+            "{language}: no token-limit-exceeded, got {:?}",
+            result
+                .diagnostics
+                .iter()
+                .map(|d| d.code.as_ref())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            result.diagnostics.len() <= tight.limits.max_diagnostics + 1,
+            "{language}: {} diagnostics for a budget of {}",
+            result.diagnostics.len(),
+            tight.limits.max_diagnostics
+        );
+    }
+
+    let noisy = "a { ;;;\n".repeat(200);
+    let capped = HostAnalysisOptions {
+        limits: InputLimits::conservative().max_diagnostics(1),
+        ..HostAnalysisOptions::default()
+    };
+    let result = analyze_host_with_options("css", &noisy, &capped, TokenLayer::Syntax).unwrap();
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "too-many-diagnostics"),
+        "css: no too-many-diagnostics, got {:?}",
+        result
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_ref())
+            .collect::<Vec<_>>()
+    );
+
+    // The changelog promises that a one-megabyte stream of line breaks no
+    // longer costs one retained record per byte. The engine bounds its own
+    // bookkeeping; this asserts the same ceiling survives the facade.
+    let flooding = "\n".repeat(1 << 20);
+    let flooding_opts = HostAnalysisOptions {
+        limits: InputLimits::conservative()
+            .max_tokens(64)
+            .max_diagnostics(8),
+        ..HostAnalysisOptions::default()
+    };
+    let result =
+        analyze_host_with_options("jsonl", &flooding, &flooding_opts, TokenLayer::Syntax).unwrap();
+    assert!(
+        result.tokens.len() <= flooding_opts.limits.max_tokens + 1,
+        "jsonl flood: {} tokens for a budget of {}",
+        result.tokens.len(),
+        flooding_opts.limits.max_tokens
+    );
+    assert!(
+        result.diagnostics.len() <= flooding_opts.limits.max_diagnostics + 1,
+        "jsonl flood: {} diagnostics for a budget of {}",
+        result.diagnostics.len(),
+        flooding_opts.limits.max_diagnostics
+    );
+    assert!(
+        !result.valid,
+        "jsonl flood: a truncated stream reported valid"
+    );
+    assert_eq!(
+        result
+            .tokens
+            .last()
+            .expect("jsonl flood: no tokens")
+            .span
+            .end,
+        flooding.len(),
+        "jsonl flood: the cover token does not reach the end of the input"
+    );
+    assert!(
+        result
+            .tokens
+            .iter()
+            .enumerate()
+            .all(|(index, token)| token.span.start
+                == if index == 0 {
+                    0
+                } else {
+                    result.tokens[index - 1].span.end
+                }),
+        "jsonl flood: the budgeted stream has a hole in {:?}",
+        result
+            .tokens
+            .iter()
+            .map(|token| token.span.start..token.span.end)
+            .collect::<Vec<_>>()
+    );
+
+    // The documented precedence: an engine that already spent the diagnostic
+    // budget keeps the truncation visible through the cover token and the
+    // omission marker instead of a dedicated `token-limit-exceeded` note.
+    let starved_budget = "a b; c\n".repeat(400);
+    let tight = HostAnalysisOptions {
+        limits: InputLimits::conservative()
+            .max_tokens(16)
+            .max_diagnostics(2),
+        ..HostAnalysisOptions::default()
+    };
+    let result =
+        analyze_host_with_options("hcl", &starved_budget, &tight, TokenLayer::Syntax).unwrap();
+    assert!(!result.valid, "hcl: over-budget noisy input reported valid");
+    assert!(
+        result.diagnostics.len() <= tight.limits.max_diagnostics + 1,
+        "hcl: {} diagnostics for a budget of {}",
+        result.diagnostics.len(),
+        tight.limits.max_diagnostics
+    );
+    let cover = result
+        .tokens
+        .last()
+        .expect("hcl: no tokens under a tight budget");
+    assert!(cover.error && cover.span.end == starved_budget.len());
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "token-limit-exceeded" || d.code == "too-many-diagnostics"),
+        "hcl: an over-budget stream explained nothing: {:?}",
+        result
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_ref())
+            .collect::<Vec<_>>()
+    );
+
+    // A zero token budget must stay distinguishable from an empty document:
+    // nothing to tokenize reports no tokens and no limit, a real document under
+    // the same budget collapses into exactly the `error` cover token.
+    let zero = HostAnalysisOptions {
+        limits: InputLimits::conservative().max_tokens(0).max_diagnostics(8),
+        ..HostAnalysisOptions::default()
+    };
+    let empty = analyze_host_with_options("css", "", &zero, TokenLayer::Syntax).unwrap();
+    assert!(
+        empty.tokens.is_empty(),
+        "an empty document reported {} tokens at a zero budget",
+        empty.tokens.len()
+    );
+    assert!(
+        !empty
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "token-limit-exceeded"),
+        "an empty document reported a token limit"
+    );
+    let body = "a { b: c }\n";
+    let starved = analyze_host_with_options("css", body, &zero, TokenLayer::Syntax).unwrap();
+    assert!(
+        starved
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "token-limit-exceeded"),
+        "a non-empty document under a zero budget reported {:?}",
+        starved
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_ref())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(starved.tokens.len(), 1, "only the cover token may remain");
+    assert_eq!(starved.tokens[0].kind.as_ref(), "error");
+    assert_eq!(starved.tokens[0].span.end, body.len());
+    assert!(!starved.valid);
 }
 
 /// Quiet on valid input is only half of a useful parser: the shared pipeline

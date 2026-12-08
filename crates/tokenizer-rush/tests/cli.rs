@@ -399,17 +399,16 @@ fn data_limits_apply_to_files_and_test_suites() {
 #[cfg(unix)]
 #[test]
 fn closed_output_reports_io_error_without_panicking() {
-    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    // A pipe with its read end gone fails every write deterministically. A
+    // socket pair is not equivalent: the peer's close can race with the
+    // child's first write, and the write then succeeds.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
     let path = std::env::temp_dir().join(format!("rush-output-error-{}.r", std::process::id()));
     std::fs::write(&path, "polygon([vec2(0,0),vec2(1,0),vec2(0,1)])").unwrap();
-    let (writer, reader) = UnixStream::pair().unwrap();
-    // Shutdown also affects descriptors briefly inherited by concurrent child launches.
-    reader.shutdown(std::net::Shutdown::Both).unwrap();
-    drop(reader);
-    let fd: OwnedFd = writer.into();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_rush"))
         .arg(&path)
-        .stdout(std::process::Stdio::from(fd))
+        .stdout(std::process::Stdio::from(writer))
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -812,4 +811,47 @@ fn execution_limits_without_vm_toggles_run_auto_and_rejects_direct_vm() {
             call_err.message
         );
     }
+}
+
+#[test]
+fn check_reports_non_fatal_lints_once_and_still_passes() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let lint = std::env::temp_dir().join(format!("rush-cli-lint-{stamp}.r"));
+    std::fs::write(
+        &lint,
+        "fn leak(x) { mut out = x\nregion r { mut tmp = x\nout = tmp }\nreturn out }\n1\n",
+    )
+    .unwrap();
+    let fatal = std::env::temp_dir().join(format!("rush-cli-fatal-{stamp}.r"));
+    std::fs::write(&fatal, "let a = undefinedname\n1\n").unwrap();
+    let lint_output = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .arg("--check")
+        .arg(&lint)
+        .output()
+        .unwrap();
+    let fatal_output = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .arg("--check")
+        .arg(&fatal)
+        .output()
+        .unwrap();
+    std::fs::remove_file(&lint).unwrap();
+    std::fs::remove_file(&fatal).unwrap();
+    let reported = format!(
+        "{}{}",
+        String::from_utf8_lossy(&lint_output.stdout),
+        String::from_utf8_lossy(&lint_output.stderr)
+    );
+    assert!(lint_output.status.success(), "{reported}");
+    assert_eq!(reported.matches("region-escape:").count(), 1, "{reported}");
+    assert!(reported.contains("checks passed"), "{reported}");
+    let fatal_report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&fatal_output.stdout),
+        String::from_utf8_lossy(&fatal_output.stderr)
+    );
+    assert!(!fatal_output.status.success(), "{fatal_report}");
+    assert!(fatal_report.contains("unknown-name"), "{fatal_report}");
 }

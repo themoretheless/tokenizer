@@ -147,28 +147,49 @@ pub fn rename_project_symbol(
         .find(|d| d.module == document)
         .ok_or("Unknown document")?;
     let contains = |span: Span| span.start <= offset && offset < span.end;
-    let target = current
+    let is_binding = |module: &str, definition: Span| {
+        project.iter().any(|doc| {
+            doc.module == module
+                && doc
+                    .analysis
+                    .bindings
+                    .iter()
+                    .any(|b| b.definition == definition)
+        })
+    };
+    let references = current.analysis.references.iter().filter_map(|r| {
+        contains(r.usage).then_some(())?;
+        Some((
+            r.definition_module.as_deref().unwrap_or(document),
+            r.definition?,
+        ))
+    });
+    // A shorthand token may be both a field key and a local name.
+    let binding_definition = current
         .analysis
-        .references
+        .bindings
         .iter()
-        .find(|r| contains(r.usage) && r.definition.is_some())
-        .map(|r| {
-            (
-                r.definition_module
-                    .as_deref()
-                    .unwrap_or(document)
-                    .to_owned(),
-                r.definition.unwrap(),
-            )
+        .find(|binding| contains(binding.definition))
+        .map(|binding| (document, binding.definition));
+    let preferred = if current
+        .analysis
+        .parsed
+        .shorthand_fields
+        .iter()
+        .any(|span| contains(*span))
+    {
+        binding_definition.or_else(|| {
+            references
+                .clone()
+                .find(|(module, span)| is_binding(module, *span))
         })
-        .or_else(|| {
-            current
-                .analysis
-                .bindings
-                .iter()
-                .find(|b| contains(b.definition))
-                .map(|b| (document.to_owned(), b.definition))
-        })
+    } else {
+        None
+    };
+    let target = preferred
+        .or_else(|| references.into_iter().next())
+        .or(binding_definition)
+        .map(|(module, span)| (module.to_owned(), span))
         .ok_or("No resolved symbol at cursor")?;
     if modules
         .iter()
@@ -177,6 +198,19 @@ pub fn rename_project_symbol(
     {
         return Err("Import module names must be changed in the registry as well".into());
     }
+    let local_target = is_binding(&target.0, target.1);
+    let edit_text = |doc: &ModuleEditorAnalysis<'_>, span: Span| {
+        let parsed = &doc.analysis.parsed;
+        if !parsed.shorthand_fields.contains(&span) {
+            return replacement.to_owned();
+        }
+        let old = &parsed.source[span.range()];
+        if local_target {
+            format!("{old}: {replacement}")
+        } else {
+            format!("{replacement}: {old}")
+        }
+    };
     let mut edits = Vec::new();
     for item in &project {
         for reference in &item.analysis.references {
@@ -190,7 +224,7 @@ pub fn rename_project_symbol(
                 edits.push(ProjectEdit {
                     module: item.module.clone(),
                     span: reference.usage,
-                    replacement: replacement.into(),
+                    replacement: edit_text(item, reference.usage),
                 });
             }
         }
@@ -198,7 +232,13 @@ pub fn rename_project_symbol(
     edits.push(ProjectEdit {
         module: target.0.clone(),
         span: target.1,
-        replacement: replacement.into(),
+        replacement: edit_text(
+            project
+                .iter()
+                .find(|doc| doc.module == target.0)
+                .ok_or("Unknown definition document")?,
+            target.1,
+        ),
     });
     edits.sort_by_key(|e| (e.module.clone(), e.span.start));
     edits.dedup();
@@ -230,7 +270,15 @@ pub fn rename_project_symbol(
             .filter(|e| e.module == module && e.span.start < span.start)
             .map(|e| e.replacement.len() as isize - (e.span.end - e.span.start) as isize)
             .sum();
-        let start = (span.start as isize + delta) as usize;
+        let prefix_len = if local_target {
+            edits
+                .iter()
+                .find(|e| e.module == module && e.span == span)
+                .map_or(0, |e| e.replacement.len() - replacement.len())
+        } else {
+            0
+        };
+        let start = (span.start as isize + delta) as usize + prefix_len;
         Span::new(start, start + replacement.len())
     };
     let definition = shifted(&target.0, target.1);

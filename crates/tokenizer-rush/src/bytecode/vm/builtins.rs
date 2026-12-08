@@ -290,12 +290,21 @@ impl<'c> Vm<'c> {
                         self.error(span, "collect requires a sequence and maximum item count")
                     );
                 };
+                // The requested maximum is checked before the source is opened,
+                // like the tree-walk: refusing later would still pull from the
+                // iterator, and the engines would disagree on the same script.
+                if max_count > self.max_collection_items {
+                    return Err(self.error(span, "Collection item limit exceeded"));
+                }
                 let mut iter = BytecodeIterator::new(source, span)?;
                 let mut output = Vec::new();
                 let mut cover = Cover::new(&self.memory);
                 for _ in 0..max_count {
                     match iter.next(self, span)? {
                         Some(item) => {
+                            if output.len() >= self.max_collection_items {
+                                return Err(self.error(span, "Collection item limit exceeded"));
+                            }
                             output.push(item);
                             cover
                                 .cover_vec(&output)
@@ -344,7 +353,11 @@ impl<'c> Vm<'c> {
                 }
                 self.exec_arena_run_parts(args[0].clone(), args[1].clone(), span)
             }
-            other => eval_pure_builtin(other, args).map_err(|msg| self.error(span, msg)),
+            other => {
+                let value = eval_pure_builtin(other, args).map_err(|msg| self.error(span, msg))?;
+                self.check_value_limits(&value, span, 0)?;
+                Ok(value)
+            }
         }
     }
 

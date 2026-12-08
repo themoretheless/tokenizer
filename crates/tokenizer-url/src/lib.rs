@@ -481,11 +481,15 @@ impl HostLanguage for UrlHost {
                 error: false,
             });
         }
-        Ok(HostTokenization {
-            tokens,
-            valid: diagnostics.is_empty(),
-            diagnostics,
-        })
+        themoretheless_tokenizer_core::capped_host_result(
+            Ok(HostTokenization {
+                tokens,
+                valid: diagnostics.is_empty(),
+                diagnostics,
+            }),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -494,10 +498,13 @@ impl HostLanguage for UrlHost {
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(validate(source)
-            .into_iter()
-            .map(HostDiagnostic::from_diagnostic)
-            .collect())
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            Ok(validate(source)
+                .into_iter()
+                .map(HostDiagnostic::from_diagnostic)
+                .collect()),
+            opts.limits,
+        )
     }
 }
 

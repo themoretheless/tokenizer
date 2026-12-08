@@ -856,3 +856,227 @@ fn cross_document_modules_inheritance_and_required_props_work() {
     );
     assert!(design_diags.iter().any(|d| d["code"] == "out-of-range"));
 }
+
+#[test]
+fn sealed_components_narrow_only_non_null_valid_defaults() {
+    let read = "Text { text: props.subtitle; }";
+    for (modifier, default, narrow) in [
+        ("#[sealed]", "'hello'", true),
+        ("sealed", "'hello'", true),
+        ("", "'hello'", false),
+        ("#[sealed]", "null", false),
+        ("#[sealed]", "42", false),
+    ] {
+        let source =
+            format!("{modifier} component Card {{ prop subtitle: String? = {default}; {read} }}");
+        let report = analyze_source(&source, &TypeContext::default()).unwrap();
+        let read_pos = source.find("props.subtitle").unwrap();
+        let read_diagnostic = report.diagnostics.iter().any(|diag| {
+            diag["from"]
+                .as_u64()
+                .is_some_and(|from| from >= read_pos as u64)
+        });
+        assert_eq!(
+            read_diagnostic, !narrow,
+            "{source}: {:?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn sealed_default_contract_rejects_null_at_component_use() {
+    for (modifier, rejects) in [("#[sealed]", true), ("", false)] {
+        let mut context = TypeContext::default();
+        context
+            .register_module_source(&format!(
+                "{modifier} component Card {{ prop subtitle: String? = 'hello'; }}"
+            ))
+            .unwrap();
+        let report =
+            analyze_source("component Page { Card { subtitle: null; } }", &context).unwrap();
+        assert_eq!(
+            !report.diagnostics.is_empty(),
+            rejects,
+            "{modifier}: {:?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn sealed_forward_and_self_instances_reject_nullable_values() {
+    let mut context = TypeContext::default();
+    context
+        .register_module_source(
+            "#[sealed] component Inner { prop subtitle: String? = 'hello'; Text { text: props.subtitle; } }",
+        )
+        .unwrap();
+    let report = analyze_source(
+        "component Outer { prop subtitle: String? = null; Inner { forward props { subtitle }; } }",
+        &context,
+    )
+    .unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d["code"] == "incompatible-forward"),
+        "{:?}",
+        report.diagnostics
+    );
+
+    let report = analyze_source(
+        "#[sealed] component Card { prop subtitle: String? = 'hello'; Text { text: props.subtitle; } Card { subtitle: null; } }",
+        &TypeContext::default(),
+    )
+    .unwrap();
+    assert!(
+        !report.diagnostics.is_empty(),
+        "sealed self-instance accepted an explicit null"
+    );
+
+    let mut open = TypeContext::default();
+    open.register_module_source(
+        "component Inner { prop subtitle: String? = 'hello'; Text { text: props.subtitle; } }",
+    )
+    .unwrap();
+    let report = analyze_source(
+        "component Outer { prop subtitle: String? = null; Inner { forward props { subtitle }; } }",
+        &open,
+    )
+    .unwrap();
+    assert!(
+        report.diagnostics.is_empty(),
+        "open forward should stay valid: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn forward_allows_a_wider_child_contract() {
+    let mut context = TypeContext::default();
+    context
+        .register_module_source(
+            "component Inner { prop count: Number = 0; prop subtitle: String? = 'hello'; }",
+        )
+        .unwrap();
+    let report = analyze_source(
+        "component Outer { prop count: Int = 0; prop subtitle: String = 'x'; Inner { forward props { count, subtitle }; } }",
+        &context,
+    )
+    .unwrap();
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "incompatible-forward"),
+        "{:#?}",
+        report.diagnostics
+    );
+
+    // The flow is one-way: the child's wider type cannot feed a narrower
+    // parent prop, so this direction still fails.
+    let mut narrow = TypeContext::default();
+    narrow
+        .register_module_source("component Inner { prop count: Int = 0; }")
+        .unwrap();
+    let report = analyze_source(
+        "component Outer { prop count: Number = 0; Inner { forward props { count }; } }",
+        &narrow,
+    )
+    .unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "incompatible-forward"),
+        "{:#?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn forward_is_checked_through_builtin_wrappers() {
+    let mut context = TypeContext::default();
+    context
+        .register_module_source(
+            "#[sealed] component Inner { prop p: String? = 'x'; Text { text: props.p; } }",
+        )
+        .unwrap();
+    // The runtime forwards from the component instance, so a built-in wrapper
+    // between the component and the forwarding node must not hide the check.
+    for source in [
+        "component O { prop p: String? = null; Inner { forward props { p }; } }",
+        "component O { prop p: String? = null; Row { Inner { forward props { p }; } } }",
+        "component O { prop p: String? = null; Box { Row { Inner { forward props { p }; } } } }",
+    ] {
+        let report = analyze_source(source, &context).unwrap();
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == "incompatible-forward"),
+            "{source}: {:#?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn sealed_narrowing_does_not_depend_on_declaration_order() {
+    // `b` reads `props.a`; the narrowed non-null type of `a` must be known
+    // regardless of whether `a` is declared before or after `b`.
+    let mut forward = TypeContext::default();
+    forward
+        .register_module_source(
+            "#[sealed] component C { prop b: String? = props.a; prop a: String? = 'x'; }",
+        )
+        .unwrap();
+    let mut reversed = TypeContext::default();
+    reversed
+        .register_module_source(
+            "#[sealed] component C { prop a: String? = 'x'; prop b: String? = props.a; }",
+        )
+        .unwrap();
+
+    let mut reports = Vec::new();
+    for context in [&forward, &reversed] {
+        let report = analyze_source("component P { C { b: null; } }", context).unwrap();
+        reports.push(
+            report
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic["code"].to_string())
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(
+        reports[0], reports[1],
+        "declaration order changed the diagnostics"
+    );
+    assert!(
+        reports[0]
+            .iter()
+            .any(|code| code == "\"incompatible-binding\""),
+        "sealed null was accepted: {:?}",
+        reports[0]
+    );
+
+    // Inside the component the same order must not invent a false positive:
+    // `props.b` reads as non-null once `a` is narrowed.
+    for source in [
+        "#[sealed] component C { prop b: String? = props.a; prop a: String? = 'x'; Text { text: props.b; } }",
+        "#[sealed] component C { prop a: String? = 'x'; prop b: String? = props.a; Text { text: props.b; } }",
+    ] {
+        let report = analyze_source(source, &TypeContext::default()).unwrap();
+        assert!(
+            !report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == "incompatible-binding"),
+            "{source}: {:?}",
+            report.diagnostics
+        );
+    }
+}

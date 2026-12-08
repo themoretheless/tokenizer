@@ -104,6 +104,48 @@ pub fn parse(source: &str) -> Parse<'_> {
 /// A zero diagnostic budget suppresses messages, never the invalid status.
 #[must_use]
 pub fn parse_with(source: &str, limits: InputLimits) -> Parse<'_> {
+    parse_with_depth(source, limits, 0)
+}
+
+/// Maximum nesting of format-string interpolations. Each interpolation is
+/// parsed by a fresh parser; without this budget a chain of `f"{` literals
+/// would recurse without ever consulting `InputLimits::max_depth`.
+pub(crate) const MAX_FORMAT_DEPTH: usize = 128;
+
+/// Nesting ceiling for values handed to the interpreter by a host callback.
+pub(crate) const MAX_HOST_VALUE_DEPTH: usize = 64;
+
+/// Nesting ceiling for values a builtin produces, shared by both engines.
+pub(crate) const MAX_BUILTIN_VALUE_DEPTH: usize = 128;
+
+pub(crate) fn parse_with_depth(
+    source: &str,
+    limits: InputLimits,
+    format_depth: usize,
+) -> Parse<'_> {
+    if format_depth > MAX_FORMAT_DEPTH {
+        let span = Span::new(0, source.len());
+        return Parse {
+            source,
+            lexed: Lexed::default(),
+            module: Module {
+                span,
+                items: vec![],
+            },
+            diagnostics: if limits.max_diagnostics == 0 {
+                vec![]
+            } else {
+                vec![Diagnostic::new(
+                    span,
+                    "format-depth-limit",
+                    "Format string nesting limit exceeded",
+                )]
+            },
+            valid: false,
+            roles: vec![],
+            shorthand_fields: vec![],
+        };
+    }
     if limits.exceeds_input_bytes(source.len()) {
         let span = Span::new(0, source.len());
         return Parse {
@@ -124,10 +166,11 @@ pub fn parse_with(source: &str, limits: InputLimits) -> Parse<'_> {
             },
             valid: false,
             roles: vec![],
+            shorthand_fields: vec![],
         };
     }
     let (lexed, valid) = lexer::run(source, limits);
-    parser::run(source, lexed, valid, limits)
+    parser::run(source, lexed, valid, limits, format_depth)
 }
 
 /// Parse and check lexical bindings. Unknown names are accepted for host integration.
@@ -271,25 +314,36 @@ impl HostLanguage for Host {
         &DESCRIPTOR
     }
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        Ok(host_tokens_from_parse(&checked(self, source, opts)?, true))
+        themoretheless_tokenizer_core::capped_host_result(
+            Ok(host_tokens_from_parse(&checked(self, source, opts)?, true)),
+            source,
+            opts.limits,
+        )
     }
     fn semantic_tokens(
         &self,
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        Ok(host_tokens_from_parse(&checked(self, source, opts)?, false))
+        themoretheless_tokenizer_core::capped_host_result(
+            Ok(host_tokens_from_parse(&checked(self, source, opts)?, false)),
+            source,
+            opts.limits,
+        )
     }
     fn diagnose(
         &self,
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        Ok(checked(self, source, opts)?
-            .diagnostics
-            .into_iter()
-            .map(HostDiagnostic::from_diagnostic)
-            .collect())
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            Ok(checked(self, source, opts)?
+                .diagnostics
+                .into_iter()
+                .map(HostDiagnostic::from_diagnostic)
+                .collect()),
+            opts.limits,
+        )
     }
 }
 

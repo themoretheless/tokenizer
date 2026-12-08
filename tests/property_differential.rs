@@ -218,3 +218,50 @@ fn strict_validity_matches_serde_json_for_deterministic_inputs() {
         );
     }
 }
+
+#[cfg(feature = "all-languages")]
+#[test]
+fn generated_utf8_is_lossless_in_both_layers_of_every_format() {
+    use themoretheless_tokenizer::core::{FORMAT_IDS, Span, TokenLayer};
+    use themoretheless_tokenizer::{analyze_host, builtin_registry};
+
+    let mut rng = DeterministicRng::new(0x71f0_95b2_a53c_f60d);
+    let sources: Vec<_> = (0..64).map(|_| random_text(&mut rng, 64)).collect();
+    let mut failed_formats = Vec::new();
+    for id in FORMAT_IDS {
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let engine = builtin_registry().get(*id).unwrap();
+            let dialect = engine.descriptor().default_dialect.as_str();
+            for source in &sources {
+                for layer in [TokenLayer::Syntax, TokenLayer::Semantic] {
+                    let result = analyze_host(id.as_str(), source, dialect, layer).unwrap();
+                    let context = (id.as_str(), layer, source);
+                    let mut cursor = 0;
+                    for token in &result.tokens {
+                        assert_eq!(token.span.start, cursor, "{context:?}");
+                        assert!(
+                            token.span.end > cursor && source.get(cursor..token.span.end).is_some(),
+                            "{context:?}"
+                        );
+                        cursor = token.span.end;
+                    }
+                    assert_eq!(cursor, source.len(), "{context:?}");
+                    for diagnostic in &result.diagnostics {
+                        let span = Span::new(diagnostic.span.start, diagnostic.span.end);
+                        assert!(
+                            span.is_valid_for(source),
+                            "{context:?}: diagnostic {diagnostic:?} is not inside the source"
+                        );
+                    }
+                }
+            }
+        }));
+        if outcome.is_err() {
+            failed_formats.push(id.as_str());
+        }
+    }
+    assert!(
+        failed_formats.is_empty(),
+        "format recovery failures: {failed_formats:?}"
+    );
+}

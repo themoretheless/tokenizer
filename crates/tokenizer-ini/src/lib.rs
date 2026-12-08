@@ -264,7 +264,11 @@ impl HostLanguage for Host {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, Options::INI, source, opts, false)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, Options::INI, source, opts, false),
+            source,
+            opts.limits,
+        )
     }
 
     fn semantic_tokens(
@@ -272,7 +276,11 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, Options::INI, source, opts, true)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, Options::INI, source, opts, true),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -280,7 +288,10 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        diagnose(&DESCRIPTOR, Options::INI, source, opts)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            diagnose(&DESCRIPTOR, Options::INI, source, opts),
+            opts.limits,
+        )
     }
 }
 
@@ -290,12 +301,16 @@ impl HostLanguage for PropertiesHost {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze(
-            &PROPERTIES_DESCRIPTOR,
-            Options::PROPERTIES,
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(
+                &PROPERTIES_DESCRIPTOR,
+                Options::PROPERTIES,
+                source,
+                opts,
+                false,
+            ),
             source,
-            opts,
-            false,
+            opts.limits,
         )
     }
 
@@ -304,12 +319,16 @@ impl HostLanguage for PropertiesHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze(
-            &PROPERTIES_DESCRIPTOR,
-            Options::PROPERTIES,
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(
+                &PROPERTIES_DESCRIPTOR,
+                Options::PROPERTIES,
+                source,
+                opts,
+                true,
+            ),
             source,
-            opts,
-            true,
+            opts.limits,
         )
     }
 
@@ -318,7 +337,10 @@ impl HostLanguage for PropertiesHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        diagnose(&PROPERTIES_DESCRIPTOR, Options::PROPERTIES, source, opts)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            diagnose(&PROPERTIES_DESCRIPTOR, Options::PROPERTIES, source, opts),
+            opts.limits,
+        )
     }
 }
 
@@ -428,13 +450,13 @@ mod tests {
             "record-break",
         ] {
             assert!(
-                found.iter().any(|code| code == expected),
+                found.iter().any(|kind| kind.as_str() == expected),
                 "missing {expected}"
             );
         }
         assert_in_vocabulary(&found, &INI_FORBIDDEN);
         assert!(
-            !found.iter().any(|code| code == "error"),
+            !found.iter().any(|kind| kind.as_str() == "error"),
             "the sample is clean"
         );
         assert!(
@@ -458,7 +480,7 @@ mod tests {
             "record-break",
         ] {
             assert!(
-                found.iter().any(|code| code == expected),
+                found.iter().any(|kind| kind.as_str() == expected),
                 "missing {expected}"
             );
         }
@@ -684,24 +706,24 @@ mod tests {
         assert!(
             ini("k = 1\n  two\n")
                 .iter()
-                .any(|code| code == "line-continuation")
+                .any(|kind| kind.as_str() == "line-continuation")
         );
         assert!(
             !properties("k = 1\n  two\n")
                 .iter()
-                .any(|code| code == "line-continuation"),
+                .any(|kind| kind.as_str() == "line-continuation"),
             "an indent is a new entry in properties"
         );
         assert!(
             properties("k = 1\\\nnext = 2\n")
                 .iter()
-                .any(|code| code == "line-continuation"),
+                .any(|kind| kind.as_str() == "line-continuation"),
             "a backslash joins the next line only in properties"
         );
         assert!(
             !ini("k = 1\\\nnext = 2\n")
                 .iter()
-                .any(|code| code == "line-continuation"),
+                .any(|kind| kind.as_str() == "line-continuation"),
             "the same trailing backslash is INI value text, so `next` starts fresh"
         );
 
@@ -709,17 +731,25 @@ mod tests {
         assert!(
             properties("k = a\\tb")
                 .iter()
-                .any(|code| code == "escape-sequence"),
+                .any(|kind| kind.as_str() == "escape-sequence"),
             "properties decodes escapes into their own tokens"
         );
         assert!(
             !ini("k = a\\tb")
                 .iter()
-                .any(|code| code == "escape-sequence"),
+                .any(|kind| kind.as_str() == "escape-sequence"),
             "INI keeps the backslash inside the value"
         );
-        assert!(ini("k = \"a;b\"").iter().any(|code| code == "quote"));
-        assert!(!properties("k = \"a;b\"").iter().any(|code| code == "quote"));
+        assert!(
+            ini("k = \"a;b\"")
+                .iter()
+                .any(|kind| kind.as_str() == "quote")
+        );
+        assert!(
+            !properties("k = \"a;b\"")
+                .iter()
+                .any(|kind| kind.as_str() == "quote")
+        );
         assert_eq!(
             ini("k = \"a;b\""),
             vec![

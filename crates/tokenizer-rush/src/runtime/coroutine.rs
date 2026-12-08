@@ -737,11 +737,13 @@ impl<'a, 's> ScriptInstance<'a, 's> {
             task.pending_wake = Some(Value::Null);
         }
         let previous_module = self.runtime.module;
+        let previous_source = self.runtime.current_source;
         let previous_references = std::mem::replace(
             &mut self.runtime.current_references,
             task.function.references.clone(),
         );
         self.runtime.module = task.function.module;
+        self.runtime.current_source = task.function.source;
         // A coroutine that yielded inside a region parked its frames here;
         // restore them so allocations land in the right arena again.
         let region_base = self.runtime.region_stack.len();
@@ -797,6 +799,7 @@ impl<'a, 's> ScriptInstance<'a, 's> {
             )
         });
         self.runtime.module = previous_module;
+        self.runtime.current_source = previous_source;
         self.runtime.current_references = previous_references;
         if matches!(result, Ok(CoroutineState::Yielded(_))) {
             self.runtime.coroutines.insert(id, task);

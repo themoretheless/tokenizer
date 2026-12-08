@@ -294,3 +294,72 @@ fn duplicate_scoped_keys_use_the_last_value_without_double_charging() {
         Value::Variant("Ok", vec![Value::String(last)])
     );
 }
+#[test]
+fn timeout_holds_when_a_detached_descendant_keeps_the_pipes_open() {
+    // The detached sleeper is a perl one-liner; a minimal image without perl
+    // cannot exercise the scenario, so skip it instead of reporting a false
+    // failure. The check above the marker still runs where perl exists.
+    if std::process::Command::new("perl")
+        .arg("-e")
+        .arg("exit 0")
+        .status()
+        .is_err()
+    {
+        eprintln!("skipping detached-descendant check: perl is not available");
+        return;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rush-sys-timeout-{stamp}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("escape.sh");
+    let marker = dir.join("detached");
+    // The detached sleeper leaves the process group, so killing the group cannot
+    // close the pipe, and the pipeline keeps its stdout write end for six seconds.
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nperl -MPOSIX -e 'setsid(); open(my $f, q(>), q({})); close $f; exec {{q(/bin/sleep)}} q(/bin/sleep), 6' &\nsleep 6\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let source = format!(
+        "import sys; sys.run('/bin/sh', ['{}'], '')",
+        script.display()
+    );
+    let start = std::time::Instant::now();
+    // The timeout has to fire long before the six-second sleeper exits, but the
+    // detached child also needs time to run setsid() on a loaded CI runner. A
+    // 300 ms limit raced with process startup and left no marker; two seconds
+    // keep the property (return in well under six seconds) without the race.
+    let value = run(
+        &source,
+        SysLimits {
+            timeout: Duration::from_secs(2),
+            ..Default::default()
+        },
+        &CancellationToken::default(),
+    );
+    let elapsed = start.elapsed();
+    let marker_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !marker.exists() && std::time::Instant::now() < marker_deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let detached = marker.exists();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let Value::Variant("Err", details) = value else {
+        panic!("expected a timeout error, got {value:?}");
+    };
+    assert_eq!(details[0], Value::String("Process timeout exceeded".into()));
+    assert!(
+        detached,
+        "test did not exercise the detached-descendant path; perl -MPOSIX is required"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "waited {elapsed:?}: the detached sleeper must not extend the call"
+    );
+}

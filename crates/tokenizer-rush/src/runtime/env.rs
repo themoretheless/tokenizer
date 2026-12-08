@@ -250,8 +250,13 @@ impl<'s> Runtime<'_, 's> {
         span: Span,
         build: impl FnOnce() -> FunctionBody<'s>,
     ) -> Rc<FunctionBody<'s>> {
+        // REPL chunks restart spans at zero, so the source is part of the key.
         self.function_bodies
-            .entry((self.module, span.start))
+            .entry((
+                self.module,
+                self.current_source.as_ptr() as usize,
+                span.start,
+            ))
             .or_insert_with(|| Rc::new(build()))
             .clone()
     }

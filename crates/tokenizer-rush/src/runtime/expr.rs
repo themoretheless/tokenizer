@@ -158,6 +158,7 @@ impl<'s> Runtime<'_, 's> {
             ExprKind::Map(entries) => {
                 self.collection_growth(0, entries.len(), span)?;
                 let mut pairs: Vec<(String, Value<'s>)> = Vec::with_capacity(entries.len());
+                let mut seen = std::collections::HashSet::with_capacity(entries.len());
                 for (key, expression) in entries {
                     let key = match &key.kind {
                         ExprKind::Name(name) => {
@@ -172,7 +173,7 @@ impl<'s> Runtime<'_, 's> {
                         },
                     };
                     self.string_growth(0, key.len(), span)?;
-                    if pairs.iter().any(|(k, _)| k == &key) {
+                    if !seen.insert(key.clone()) {
                         return self.error(span, "Duplicate record field");
                     }
                     pairs.push((key, self.expr(expression, environment)?));
@@ -331,6 +332,7 @@ impl<'s> Runtime<'_, 's> {
                     body,
                     name: None,
                     module: self.module,
+                    source: self.current_source,
                     environment: self.capture(expression.span, environment)?,
                     references: self.current_references.clone(),
                     siblings: Rc::new(Vec::new()),
@@ -663,6 +665,13 @@ impl<'s> Runtime<'_, 's> {
         span: Span,
     ) -> Result<Value<'s>> {
         let left = self.expr(left, environment)?;
+        if operator == "??" {
+            return match crate::ops::option_payload(left) {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => self.expr(right, environment),
+                Err(message) => self.error(span, message),
+            };
+        }
         if matches!(operator, "and" | "&&" | "or" | "||") {
             let Value::Bool(left) = left else {
                 return self.error(span, "Boolean operand required");
@@ -710,6 +719,17 @@ impl<'s> Runtime<'_, 's> {
         ) {
             return super::ops::eval_binary_values(operator, left, right)
                 .map_err(|msg| self.error::<Value<'s>>(span, msg).unwrap_err());
+        }
+        // `[1] + [2]`: the shared evaluator and the Bytecode VM already
+        // concatenate lists, so the tree-walk must agree instead of falling
+        // through to the numeric-operand error.
+        if matches!((&left, &right), (Value::List(_), Value::List(_))) {
+            let produced = super::ops::eval_binary_values(operator, left, right)
+                .map_err(|msg| self.error::<Value<'s>>(span, msg).unwrap_err())?;
+            if let Value::List(items) = &produced {
+                self.collection_growth(0, items.len(), span)?;
+            }
+            return Ok(produced);
         }
         // Numeric fast path: skip the string/angle/matrix/vector guard chain
         // for the common number-operator-number case.

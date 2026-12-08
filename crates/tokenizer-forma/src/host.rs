@@ -292,19 +292,22 @@ fn collect_diagnostics(source: &str, semantic: bool) -> (Vec<HostDiagnostic>, bo
             } else {
                 error_span_from_utf16(source, from_u16)
             };
-            let is_type_err = code.starts_with("incompatible-") || code.starts_with("unknown-");
-            if is_type_err {
+            // Checker diagnostics carry their own severity; lint warnings do
+            // not. A prefix heuristic missed real errors such as
+            // `invalid-range`, `out-of-range` and `missing-required-prop`.
+            let severity = if item["severity"].as_str() == Some("error") {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            if severity == Severity::Error {
                 valid = false;
             }
             diagnostics.push(HostDiagnostic {
                 code: Cow::Owned(code),
                 message: Cow::Owned(message),
                 span,
-                severity: if is_type_err {
-                    Severity::Error
-                } else {
-                    Severity::Warning
-                },
+                severity,
             });
         }
     }
@@ -377,7 +380,11 @@ impl HostLanguage for FormaHost {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze_forma(source, opts, false)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze_forma(source, opts, false),
+            source,
+            opts.limits,
+        )
     }
 
     fn semantic_tokens(
@@ -385,7 +392,11 @@ impl HostLanguage for FormaHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze_forma(source, opts, true)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze_forma(source, opts, true),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -393,7 +404,10 @@ impl HostLanguage for FormaHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        Ok(analyze_forma(source, opts, true)?.diagnostics)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            Ok(analyze_forma(source, opts, true)?.diagnostics),
+            opts.limits,
+        )
     }
 }
 
@@ -401,6 +415,45 @@ impl HostLanguage for FormaHost {
 mod tests {
     use super::*;
     use themoretheless_tokenizer_core::{InputLimits, Span, verify_lossless_spans};
+
+    #[test]
+    fn host_keeps_checker_errors_fatal_and_warnings_non_fatal() {
+        let opts = HostAnalysisOptions::default();
+        // `invalid-range` is a checker error, but its code does not start with
+        // `incompatible-`/`unknown-`: the host must still report it as an error
+        // and mark the document invalid.
+        let source =
+            "component A { state x: Number = 5; Text { width: clamp(state.x, 100, 20); } }";
+        let result = ENGINE.semantic_tokens(source, &opts).unwrap();
+        let diagnostic = result
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "invalid-range")
+            .unwrap_or_else(|| panic!("{:?}", result.diagnostics));
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert!(!result.valid, "{:?}", result.diagnostics);
+
+        // Warnings alone stay non-fatal.
+        let warning_only = "component A { tokens { usedGap: 8px; deadGap: 4px; } Text { width: tokens.usedGap; } }";
+        let result = ENGINE.semantic_tokens(warning_only, &opts).unwrap();
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "unused-token"),
+            "{:?}",
+            result.diagnostics
+        );
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity == Severity::Warning),
+            "{:?}",
+            result.diagnostics
+        );
+        assert!(result.valid, "{:?}", result.diagnostics);
+    }
 
     #[test]
     fn forma_host_is_lossless_and_enriches_semantics() {

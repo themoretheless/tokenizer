@@ -476,3 +476,43 @@ fn tx_pure() -> Result[int, str] {
     assert_eq!(*pure_reads.borrow(), 1);
     assert_eq!(instance.get("counter"), Some(Value::Int(12)));
 }
+
+#[test]
+fn option_coalescing_checks_types_and_evaluates_fallback_only_for_none() {
+    let source = "fn choose(x: Option[number]) -> number { return x ?? 1 / 0 }; (choose(Some(4)), None() ?? None() ?? 7, Some(false) ?? false || true, Some(1) ?? 2)";
+    let expected = Value::Tuple(vec![
+        Value::Number(4.),
+        Value::Number(7.),
+        Value::Bool(false),
+        Value::Number(1.),
+    ]);
+    assert_eq!(evaluate(source, 1000).unwrap(), expected);
+    #[cfg(feature = "vm")]
+    assert_eq!(evaluate_bytecode(source, 1000).unwrap(), expected);
+    assert_eq!(
+        evaluate(&format_source(source).unwrap(), 1000).unwrap(),
+        expected
+    );
+    for (source, diagnostic) in [
+        ("1 ?? 2", "coalesce-option-type"),
+        ("Ok(1) ?? 2", "coalesce-option-type"),
+        (
+            "let x: Option[number] = Some(1); x ?? true",
+            "coalesce-fallback-type",
+        ),
+        (r#"Some("s") ?? 2"#, "coalesce-fallback-type"),
+        ("Some(1) ?? Some(1)", "coalesce-fallback-type"),
+        (
+            "let x: Option[number] = None(); x ?? Some(1)",
+            "coalesce-fallback-type",
+        ),
+    ] {
+        let err = Program::compile(source).err().unwrap();
+        assert!(err.message.contains(diagnostic), "{source}: {err:?}");
+    }
+    #[cfg(feature = "vm")]
+    assert_eq!(
+        evaluate_bytecode("1 ?? 2", 1000).unwrap_err().message,
+        "?? requires an Option on the left"
+    );
+}

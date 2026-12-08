@@ -14,6 +14,10 @@ struct Parser<'a> {
     eof_utf16: usize,
     i: usize,
     depth: usize,
+    /// Nesting of `if`/`for`/`match` controls inside a node body. These recurse
+    /// through `child()` without passing `node()`, so they need their own
+    /// ceiling; the markup depth counter keeps its previous budget.
+    control_depth: usize,
     spans: Option<Vec<ExpressionSpan>>,
     span_base: usize,
 }
@@ -32,6 +36,7 @@ impl<'a> Parser<'a> {
             eof_utf16,
             i: 0,
             depth: 0,
+            control_depth: 0,
             spans: collect.then(Vec::new),
             span_base,
         })
@@ -109,6 +114,16 @@ impl<'a> Parser<'a> {
         Ok(s)
     }
     fn ty_single(&mut self) -> R<String> {
+        self.depth += 1;
+        if self.depth > 32 {
+            self.depth -= 1;
+            return self.err("Превышен предел глубины типа");
+        }
+        let result = self.ty_single_inner();
+        self.depth -= 1;
+        result
+    }
+    fn ty_single_inner(&mut self) -> R<String> {
         let mut s = self.take("")?.to_owned();
         if !path(&s) {
             return self.err("Ожидалось имя типа");
@@ -644,6 +659,21 @@ impl<'a> Parser<'a> {
         Ok((json!(a), end))
     }
     fn child(&mut self) -> R<V> {
+        // `if`/`else if`, `for` and `match` recurse through `child()` and its
+        // children without entering `node()`, so bound their nesting here.
+        if matches!(self.peek(), "if" | "for" | "match") {
+            self.control_depth += 1;
+            if self.control_depth > 32 {
+                self.control_depth -= 1;
+                return self.err("Превышен предел глубины вложенности");
+            }
+            let result = self.child_inner();
+            self.control_depth -= 1;
+            return result;
+        }
+        self.child_inner()
+    }
+    fn child_inner(&mut self) -> R<V> {
         let kind = self.peek();
         if kind == "let" {
             let start = self.pos();

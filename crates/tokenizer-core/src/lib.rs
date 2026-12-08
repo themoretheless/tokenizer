@@ -34,14 +34,16 @@ pub use fullkit::{
 };
 pub use host::{
     HostAnalysisOptions, HostDiagnostic, HostError, HostLanguage, HostSpan, HostToken,
-    HostTokenization, TokenLayer,
+    HostTokenization, TokenLayer, capped_host_diagnostics, capped_host_result,
+    enforce_host_diagnostic_limits, enforce_host_output_limits,
 };
 pub use language::{DialectDescriptor, DialectId, LanguageDescriptor, LanguageId, LanguageKey};
 pub use limits::{InputLimits, LimitExceeded};
 pub use lossless::{LosslessViolation, verify_lossless_spans};
 pub use markup_full::{
-    HTML_RAW_TEXT, MToken, MarkupAttr, MarkupDoc, MarkupFlavor, MarkupNode, MarkupParse, MarkupTok,
-    find_close_tag, lex_markup, markup_to_host, parse_markup, parse_markup_as,
+    HTML_RAW_TEXT, MAX_MARKUP_DEPTH, MToken, MarkupAttr, MarkupDoc, MarkupFlavor, MarkupNode,
+    MarkupParse, MarkupTok, find_close_tag, lex_markup, markup_to_host, parse_markup,
+    parse_markup_as, parse_markup_as_with_depth,
 };
 pub use plugin_host::{
     DEFAULT_DIALECTS, FULL_CAPS, HIGHLIGHT_CAPS, check_host_entry, full_descriptor,

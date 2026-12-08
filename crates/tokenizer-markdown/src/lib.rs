@@ -151,7 +151,11 @@ impl HostLanguage for Host {
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(host_tokenization(&parse(source)))
+        themoretheless_tokenizer_core::capped_host_result(
+            Ok(host_tokenization(&parse(source))),
+            source,
+            opts.limits,
+        )
     }
 }
 

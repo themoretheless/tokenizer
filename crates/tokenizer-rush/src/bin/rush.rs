@@ -227,18 +227,20 @@ fn run() -> Result<(), String> {
             .join("\n");
         return Err(format!("{path}: invalid program\n{diagnostics}"));
     }
-    // Non-fatal lints (e.g. unreachable-statement) still surface to the user;
-    // the program runs unchanged.
+    // Non-fatal lints (e.g. unreachable-statement) still surface to the user.
+    // The analyses below report the same lints, so one rendered diagnostic is
+    // printed once per run.
+    let mut reported: std::collections::HashSet<String> = Default::default();
     for d in &parsed.diagnostics {
-        eprintln!(
-            "{}",
-            diagnostic(
-                &path,
-                &source,
-                d.span.start,
-                &format!("{}: {}", d.code, d.message),
-            )
+        let rendered = diagnostic(
+            &path,
+            &source,
+            d.span.start,
+            &format!("{}: {}", d.code, d.message),
         );
+        if reported.insert(rendered.clone()) {
+            eprintln!("{rendered}");
+        }
     }
     let mut limits = ExecutionLimits::new(1_000_000).with_vm(!no_vm_prefix);
     let mut strict = false;
@@ -357,15 +359,15 @@ fn run() -> Result<(), String> {
                 .join("\n"));
         }
         for d in &parsed.diagnostics {
-            eprintln!(
-                "{}",
-                diagnostic(
-                    module_path,
-                    contents,
-                    d.span.start,
-                    &format!("{}: {}", d.code, d.message),
-                )
+            let rendered = diagnostic(
+                module_path,
+                contents,
+                d.span.start,
+                &format!("{}: {}", d.code, d.message),
             );
+            if reported.insert(rendered.clone()) {
+                eprintln!("{rendered}");
+            }
         }
         // A fresh parse keeps lint diagnostics out of the compiled program:
         // compile_parsed reports diagnostics.first() on failure, and an early
@@ -458,6 +460,7 @@ fn run() -> Result<(), String> {
         let mut names = names.into_iter().collect::<Vec<_>>();
         names.extend(hosts.iter().map(|f| f.name));
         let mut messages = Vec::new();
+        let mut fatal = false;
         for (file, contents) in std::iter::once((path.as_str(), source.as_str())).chain(
             module_sources
                 .iter()
@@ -466,24 +469,26 @@ fn run() -> Result<(), String> {
             let checked_names = analyze_names(contents, &names);
             let calls = analyze_calls(contents);
             let host_calls = themoretheless_tokenizer_rush::analyze_host_calls(contents, &hosts);
-            messages.extend(
-                checked_names
-                    .diagnostics
-                    .iter()
-                    .chain(&calls.diagnostics)
-                    .chain(&host_calls.diagnostics)
-                    .map(|d| {
-                        diagnostic(
-                            file,
-                            contents,
-                            d.span.start,
-                            &format!("{}: {}", d.code, d.message),
-                        )
-                    }),
-            );
+            for analysis in [&checked_names, &calls, &host_calls] {
+                fatal |= !analysis.is_valid();
+                for found in &analysis.diagnostics {
+                    let rendered = diagnostic(
+                        file,
+                        contents,
+                        found.span.start,
+                        &format!("{}: {}", found.code, found.message),
+                    );
+                    if reported.insert(rendered.clone()) {
+                        messages.push(rendered);
+                    }
+                }
+            }
         }
-        if !messages.is_empty() {
+        if fatal {
             return Err(messages.join("\n"));
+        }
+        for message in &messages {
+            eprintln!("{message}");
         }
         println!("{path}: checks passed");
         return Ok(());

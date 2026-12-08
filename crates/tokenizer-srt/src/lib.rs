@@ -66,8 +66,8 @@
 //! assert!(kinds(&ENGINE, "1\n00:00:01,000 --> 00:00:04,000\nHi\nthere\n").contains(
 //!     &"cue-text-continuation".to_string()
 //! ));
-//! assert!(kinds(&VTT_ENGINE, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n").contains(&"cue-end".to_string()));
-//! assert!(!kinds(&ENGINE, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n").contains(&"signature".to_string()));
+//! assert!(kinds(&VTT_ENGINE, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n").iter().any(|kind| kind.as_str() == "cue-end"));
+//! assert!(!kinds(&ENGINE, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n").iter().any(|kind| kind.as_str() == "signature"));
 //! ```
 
 #![forbid(unsafe_code)]
@@ -347,7 +347,11 @@ impl HostLanguage for Host {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, Options::SRT, source, opts, false)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, Options::SRT, source, opts, false),
+            source,
+            opts.limits,
+        )
     }
 
     fn semantic_tokens(
@@ -355,7 +359,11 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze(&DESCRIPTOR, Options::SRT, source, opts, true)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&DESCRIPTOR, Options::SRT, source, opts, true),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -363,7 +371,10 @@ impl HostLanguage for Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        diagnose(&DESCRIPTOR, Options::SRT, source, opts)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            diagnose(&DESCRIPTOR, Options::SRT, source, opts),
+            opts.limits,
+        )
     }
 }
 
@@ -373,7 +384,11 @@ impl HostLanguage for VttHost {
     }
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
-        analyze(&VTT_DESCRIPTOR, Options::VTT, source, opts, false)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&VTT_DESCRIPTOR, Options::VTT, source, opts, false),
+            source,
+            opts.limits,
+        )
     }
 
     fn semantic_tokens(
@@ -381,7 +396,11 @@ impl HostLanguage for VttHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
-        analyze(&VTT_DESCRIPTOR, Options::VTT, source, opts, true)
+        themoretheless_tokenizer_core::capped_host_result(
+            analyze(&VTT_DESCRIPTOR, Options::VTT, source, opts, true),
+            source,
+            opts.limits,
+        )
     }
 
     fn diagnose(
@@ -389,7 +408,10 @@ impl HostLanguage for VttHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        diagnose(&VTT_DESCRIPTOR, Options::VTT, source, opts)
+        themoretheless_tokenizer_core::capped_host_diagnostics(
+            diagnose(&VTT_DESCRIPTOR, Options::VTT, source, opts),
+            opts.limits,
+        )
     }
 }
 
@@ -915,7 +937,7 @@ mod tests {
         assert!(
             !codes(&ENGINE, source)
                 .iter()
-                .any(|code| code == "missing-signature")
+                .any(|kind| kind.as_str() == "missing-signature")
         );
     }
 
@@ -1298,17 +1320,33 @@ mod tests {
         // SubRip bytes under WebVTT: the signature is missing and every
         // comma-separated timestamp is malformed.
         let srt_as_vtt = codes(&VTT_ENGINE, SRT_SAMPLE);
-        assert!(srt_as_vtt.iter().any(|code| code == "missing-signature"));
-        assert!(srt_as_vtt.iter().any(|code| code == "malformed-timestamp"));
+        assert!(
+            srt_as_vtt
+                .iter()
+                .any(|kind| kind.as_str() == "missing-signature")
+        );
+        assert!(
+            srt_as_vtt
+                .iter()
+                .any(|kind| kind.as_str() == "malformed-timestamp")
+        );
         // WebVTT bytes under SubRip: the header and the block markers are
         // unfinished cues, and the dot-separated timestamps are malformed.
         let vtt_as_srt = codes(&ENGINE, VTT_SAMPLE);
-        assert!(vtt_as_srt.iter().any(|code| code == "missing-timing-line"));
-        assert!(vtt_as_srt.iter().any(|code| code == "malformed-timestamp"));
         assert!(
             vtt_as_srt
                 .iter()
-                .any(|code| code == "unexpected-timing-text")
+                .any(|kind| kind.as_str() == "missing-timing-line")
+        );
+        assert!(
+            vtt_as_srt
+                .iter()
+                .any(|kind| kind.as_str() == "malformed-timestamp")
+        );
+        assert!(
+            vtt_as_srt
+                .iter()
+                .any(|kind| kind.as_str() == "unexpected-timing-text")
         );
         // Neither reads the other's identity line as its own.
         assert_eq!(

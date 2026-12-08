@@ -260,6 +260,7 @@ pub struct Parse<'s> {
     /// Independent of diagnostic storage limits, including a zero limit.
     pub(crate) valid: bool,
     pub(crate) roles: Vec<(Span, &'static str)>,
+    pub(crate) shorthand_fields: Vec<Span>,
 }
 
 impl Parse<'_> {

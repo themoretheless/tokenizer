@@ -482,10 +482,13 @@ fn execute(
         }
         thread::sleep(Duration::from_millis(5));
     };
-    if abort.is_some() {
+    if let Some(reason) = abort {
         for child in &mut children.0 {
             kill(child);
         }
+        // A descendant that left the process group keeps the pipes open, so joining
+        // its reader would outlive the limit. The helpers close on their own.
+        return Err(reason.into());
     }
     let output = out.join().map_err(|_| "Process output reader failed")?;
     let mut stderr = Vec::new();
@@ -497,9 +500,6 @@ fn execute(
         stderr.extend(bytes);
     }
     let written = writer.join().map_err(|_| "Process input writer failed")?;
-    if let Some(reason) = abort {
-        return Err(reason.into());
-    }
     // An early stdin close is normal for programs that do not consume input.
     if let Err(e) = written
         && e.kind() != std::io::ErrorKind::BrokenPipe

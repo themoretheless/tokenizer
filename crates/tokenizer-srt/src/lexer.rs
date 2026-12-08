@@ -917,13 +917,7 @@ impl Lexer<'_> {
         if !signed {
             // No signature at all: the line keeps the header kind it would have
             // had, and the structural pass reports the missing signature on it.
-            push_flags(
-                out,
-                SyntaxKind::CueIdentifier,
-                line.start,
-                end,
-                TokenFlags::EMPTY,
-            );
+            push_flags(out, SyntaxKind::CueIdentifier, pos, end, TokenFlags::EMPTY);
             return;
         }
         push_flags(out, SyntaxKind::Signature, pos, name_end, TokenFlags::EMPTY);

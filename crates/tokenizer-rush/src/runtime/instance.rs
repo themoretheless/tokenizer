@@ -6,8 +6,8 @@ use super::*;
 pub enum StateValue {
     Null,
     Bool(bool),
-    Number(f64),
     Int(i64),
+    Number(f64),
     String(String),
     List(Vec<StateValue>),
     Record(BTreeMap<String, StateValue>),

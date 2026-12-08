@@ -56,6 +56,27 @@ pub enum PathTarget {
     Global(u32),
 }
 
+/// Where the Bytecode VM demands a `bool`, so errors keep the tree-walk wording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoolRequirement {
+    /// An `if`/`while`/ternary condition or a pattern test.
+    Condition,
+    /// An operand of `and`/`&&` or `or`/`||`.
+    Operand,
+    /// An `if` guard of a match arm.
+    Guard,
+}
+
+impl BoolRequirement {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Condition => "Condition must be boolean",
+            Self::Operand => "Boolean operand required",
+            Self::Guard => "Match guard must be boolean",
+        }
+    }
+}
+
 /// Opcodes executed by the stack-based Bytecode Virtual Machine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Opcode {
@@ -257,6 +278,10 @@ pub enum Opcode {
     JumpIfFalseEqualIntImm { imm: i64, target: usize },
     /// Jump if top of stack is true / truthy.
     JumpIfTrue(usize),
+    /// Reject the top of stack unless it is a `bool`, naming the required site.
+    RequireBool(BoolRequirement),
+    /// Consume an Option and jump with its payload when present.
+    CoalesceSome(usize),
     /// Construct unboxed `vec2` from 2 numeric stack values.
     MakeVec2,
     /// Construct unboxed `vec3` from 3 numeric stack values.
@@ -581,7 +606,8 @@ impl Chunk {
             | Opcode::JumpIfFalseLocalLessEqualIntImm { target: t, .. }
             | Opcode::JumpIfFalseLocalEqualIntImm { target: t, .. }
             | Opcode::JumpIfFalseEqualIntImm { target: t, .. }
-            | Opcode::JumpIfTrue(t) => {
+            | Opcode::JumpIfTrue(t)
+            | Opcode::CoalesceSome(t) => {
                 *t = target;
             }
             Opcode::IterNext { exit_jump, .. } | Opcode::ForRangeStep { exit_jump, .. } => {

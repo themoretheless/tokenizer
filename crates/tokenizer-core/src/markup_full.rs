@@ -8,6 +8,9 @@ use std::borrow::Cow;
 /// Elements whose HTML body is text until their own close tag, `<` included.
 pub const HTML_RAW_TEXT: [&str; 4] = ["script", "style", "textarea", "title"];
 
+/// Maximum recursion depth of the tree parser when no explicit limit is given.
+pub const MAX_MARKUP_DEPTH: usize = 128;
+
 /// Index of the `<` starting a complete `</name>` tag, ASCII-case insensitively, or `None` to
 /// end of input. Both the markup lexer and its parser need the same rule.
 #[must_use]
@@ -306,9 +309,27 @@ pub fn parse_markup<'s>(source: &'s str) -> MarkupParse<'s> {
 /// Markup parse under a chosen dialect.
 #[must_use]
 pub fn parse_markup_as<'s>(source: &'s str, flavor: MarkupFlavor) -> MarkupParse<'s> {
+    parse_markup_as_with_depth(source, flavor, MAX_MARKUP_DEPTH)
+}
+
+/// Markup parse with an explicit element-nesting cap.
+///
+/// `max_depth == 0` still accepts the document root; only children are
+/// rejected. Exceeding the cap emits one `depth-limit` diagnostic and keeps the
+/// rest of the input recoverable as flat/error nodes instead of recursing.
+#[must_use]
+pub fn parse_markup_as_with_depth<'s>(
+    source: &'s str,
+    flavor: MarkupFlavor,
+    max_depth: usize,
+) -> MarkupParse<'s> {
+    // The ceiling protects the recursive descent, so a host may tighten it but
+    // not raise it past the depth the frames are sized for.
+    let max_depth = max_depth.min(MAX_MARKUP_DEPTH);
     let lexed = lex_markup(source, flavor);
     let mut diags = lexed.diagnostics.clone();
     let mut roots = Vec::new();
+    let mut depth_reported = false;
     let mut i = 0usize;
     let bytes = source.as_bytes();
     while i < bytes.len() {
@@ -334,7 +355,15 @@ pub fn parse_markup_as<'s>(source: &'s str, flavor: MarkupFlavor) -> MarkupParse
             continue;
         }
         if bytes[i] == b'<' {
-            match parse_element(source, &mut i, &mut diags, flavor) {
+            match parse_element(
+                source,
+                &mut i,
+                &mut diags,
+                flavor,
+                0,
+                max_depth,
+                &mut depth_reported,
+            ) {
                 Some(n) => roots.push(n),
                 None => {
                     let start = i;
@@ -384,7 +413,21 @@ fn parse_element<'s>(
     i: &mut usize,
     diags: &mut Vec<Diagnostic>,
     flavor: MarkupFlavor,
+    depth: usize,
+    max_depth: usize,
+    depth_reported: &mut bool,
 ) -> Option<MarkupNode<'s>> {
+    if depth > max_depth {
+        if !*depth_reported {
+            *depth_reported = true;
+            diags.push(Diagnostic::new(
+                Span::new(*i, (*i + 1).min(source.len())),
+                "depth-limit",
+                "Markup nesting limit exceeded",
+            ));
+        }
+        return None;
+    }
     let bytes = source.as_bytes();
     if *i >= bytes.len() || bytes[*i] != b'<' {
         return None;
@@ -596,11 +639,16 @@ fn parse_element<'s>(
         if bytes[*i..].starts_with(b"<!--") {
             let cs = *i;
             *i += 4;
-            while *i + 2 < bytes.len() && !bytes[*i..].starts_with(b"-->") {
-                *i += 1;
+            // Step on UTF-8 boundaries: an unclosed comment may end in the
+            // middle of a multi-byte character, and the following text slice
+            // must never split it.
+            while *i < bytes.len() && !bytes[*i..].starts_with(b"-->") {
+                *i += source[*i..].chars().next().map_or(1, char::len_utf8);
             }
-            if *i + 2 < bytes.len() {
+            if bytes[*i..].starts_with(b"-->") {
                 *i += 3;
+            } else {
+                *i = bytes.len();
             }
             children.push(MarkupNode::Comment {
                 span: Span::new(cs, *i),
@@ -613,7 +661,15 @@ fn parse_element<'s>(
             if omits_end && next_tag_is(source, *i, name, flavor) {
                 break;
             }
-            if let Some(ch) = parse_element(source, i, diags, flavor) {
+            if let Some(ch) = parse_element(
+                source,
+                i,
+                diags,
+                flavor,
+                depth + 1,
+                max_depth,
+                depth_reported,
+            ) {
                 children.push(ch);
             } else {
                 *i += 1;
@@ -718,6 +774,69 @@ mod tests {
         let p = parse_markup("<div class=\"a\">hi</div>");
         assert!(p.lexed.is_lossless("<div class=\"a\">hi</div>"));
         assert!(!p.doc.roots.is_empty());
+    }
+
+    #[test]
+    fn unclosed_comment_ending_inside_utf8_does_not_panic() {
+        for (source, flavor) in [
+            ("<a><!--😀", MarkupFlavor::Html5),
+            ("<a><!--😀", MarkupFlavor::Xml),
+            ("<!--😀", MarkupFlavor::Xml),
+            ("<a><!--€", MarkupFlavor::Html5),
+        ] {
+            let p = parse_markup_as(source, flavor);
+            assert!(p.lexed.is_lossless(source), "{source:?}");
+            assert!(
+                p.doc
+                    .roots
+                    .iter()
+                    .all(|root| root_span(root).is_valid_for(source)),
+                "{source:?}: invalid root span"
+            );
+        }
+    }
+
+    #[test]
+    fn deep_markup_is_capped_instead_of_overflowing_the_stack() {
+        let source = "<a>".repeat(5_000);
+        let p = parse_markup_as_with_depth(&source, MarkupFlavor::Xml, 32);
+        assert!(p.lexed.is_lossless(&source));
+        assert!(
+            p.diagnostics.iter().any(|d| d.code == "depth-limit"),
+            "expected depth-limit, got {:?}",
+            p.diagnostics.iter().map(|d| d.code).collect::<Vec<_>>()
+        );
+    }
+
+    /// The cap protects the native stack, so a host asking for "unlimited"
+    /// depth must not be able to widen it.
+    #[test]
+    fn a_host_ceiling_above_the_cap_still_caps() {
+        for (flavor, source) in [
+            (MarkupFlavor::Xml, "<a>".repeat(5_000)),
+            (MarkupFlavor::Html5, "<div>".repeat(5_000)),
+        ] {
+            let parsed = parse_markup_as_with_depth(&source, flavor, usize::MAX);
+            assert!(parsed.lexed.is_lossless(&source), "{flavor:?}");
+            assert!(
+                parsed.diagnostics.iter().any(|d| d.code == "depth-limit"),
+                "{flavor:?}: no depth-limit, got {:?}",
+                parsed
+                    .diagnostics
+                    .iter()
+                    .map(|d| d.code)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    fn root_span(node: &MarkupNode<'_>) -> Span {
+        match node {
+            MarkupNode::Text { span, .. }
+            | MarkupNode::Comment { span }
+            | MarkupNode::Element { span, .. }
+            | MarkupNode::Error { span } => *span,
+        }
     }
 
     fn codes(source: &str, flavor: MarkupFlavor) -> Vec<&'static str> {

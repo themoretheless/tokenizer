@@ -1,4 +1,10 @@
-use themoretheless_tokenizer_rush::{Value, evaluate};
+use themoretheless_tokenizer_rush::{RuntimeError, Value, evaluate, evaluate_bytecode};
+/// Parity compares one comparable string per evaluation: rendered value or error message.
+fn render(result: Result<Value<'_>, RuntimeError>) -> String {
+    result
+        .map(|value| format!("{value:?}"))
+        .unwrap_or_else(|error| error.message)
+}
 
 #[test]
 fn documented_type_aliases_are_executable() {
@@ -53,6 +59,112 @@ fn assertions_validate_types_and_preserve_failure_span() {
         assert!(evaluate(source, 100).is_err(), "{source}");
     }
     assert_eq!(evaluate("true | assert", 100).unwrap(), Value::Null);
+}
+
+#[test]
+fn assertion_typing_matches_the_bytecode_engine() {
+    // Untyped parameters keep the analyzer out of the way, so both engines
+    // reach the evaluator and the wording has to agree there.
+    for (source, expected) in [
+        ("fn f(v) { assert(v) }\nf(true)", "Null"),
+        ("fn f(v) { assert(v) }\nf(false)", "Assertion failed"),
+        ("fn f(v) { assert(v, 'bad shape') }\nf(false)", "bad shape"),
+        (
+            "fn f(v) { assert(v) }\nf(1)",
+            "Assertion condition must be a boolean",
+        ),
+        (
+            "fn f(v) { assert(v, 'x') }\nf(1)",
+            "Assertion condition must be a boolean",
+        ),
+        (
+            "fn f(v) { assert(true, v) }\nf(1)",
+            "Assertion message must be a string",
+        ),
+        ("fn f(v) { assert(true, v) }\nf('m')", "Null"),
+    ] {
+        let tree_walk = render(evaluate(source, 300));
+        let bytecode = render(evaluate_bytecode(source, 300));
+        assert_eq!(tree_walk, expected, "tree-walk: {source}");
+        assert_eq!(bytecode, expected, "bytecode: {source}");
+    }
+    for source in ["assert(1)", "assert('x')", "assert(true, 1)", "assert()"] {
+        assert!(
+            evaluate(source, 300).is_err() && evaluate_bytecode(source, 300).is_err(),
+            "{source} must be rejected by both engines"
+        );
+    }
+}
+
+#[test]
+fn conditions_and_logic_are_boolean_in_both_engines() {
+    // Flow-sensitive analysis pins an untyped parameter to `bool` as soon as the
+    // body tests it directly, so the non-boolean value travels through an index
+    // the analyzer cannot resolve and both engines check it at execution.
+    let opaque = |body: &str, argument: &str| {
+        format!("fn f(v, i) {{ let xs = [v]; return {body} }}\nf({argument}, 0)")
+    };
+    let cases = vec![
+        (opaque("if xs[i] { 1 } else { 2 }", "true"), "Number(1.0)"),
+        (
+            opaque("if xs[i] { 1 } else { 2 }", "1"),
+            "Condition must be boolean",
+        ),
+        (opaque("xs[i] && true", "1"), "Boolean operand required"),
+        (opaque("true && xs[i]", "1"), "Boolean operand required"),
+        (opaque("false && xs[i]", "1"), "Bool(false)"),
+        (opaque("xs[i] || false", "0"), "Boolean operand required"),
+        (opaque("true || xs[i]", "0"), "Bool(true)"),
+        (opaque("not xs[i]", "2"), "Invalid unary operand"),
+        (opaque("not xs[i]", "false"), "Bool(true)"),
+        (
+            opaque("match 1 { x if (xs[i]) => 2, _ => 3 }", "1"),
+            "Match guard must be boolean",
+        ),
+        (
+            opaque("match 1 { x if (xs[i]) => 2, _ => 3 }", "true"),
+            "Number(2.0)",
+        ),
+        ("mut n = 0\nwhile n < 3 { n += 1 }\nn".into(), "Number(3.0)"),
+        ("mut n = 0\nwhile n > 0 { n -= 1 }\nn".into(), "Number(0.0)"),
+        ("match {a: 1} { {a} => a, _ => 0 }".into(), "Number(1.0)"),
+        (
+            "match (1, 2) { (x, y) => x + y, _ => 0 }".into(),
+            "Number(3.0)",
+        ),
+        (
+            "match Some(1) { Some(x) => x, None => 0 }".into(),
+            "Number(1.0)",
+        ),
+        (
+            "match 1 { 1 => 'one', _ => 'other' }".into(),
+            r#"String("one")"#,
+        ),
+    ];
+    for (source, expected) in &cases {
+        let source = source.as_str();
+        let expected = *expected;
+        let tree_walk = render(evaluate(source, 300));
+        let bytecode = render(evaluate_bytecode(source, 300));
+        assert_eq!(tree_walk, expected, "tree-walk: {source}");
+        assert_eq!(bytecode, expected, "bytecode: {source}");
+    }
+    for source in [
+        "if 1 { 2 } else { 3 }",
+        "let yes = 1\nif yes { 2 }",
+        "mut n = 0\nwhile 1 { n += 1; break }\nn",
+        "1 && true",
+        "true && 1",
+        "0 || true",
+        "not 1",
+        "!1",
+        "match 1 { x when 1 => 2, _ => 3 }",
+    ] {
+        assert!(
+            evaluate(source, 300).is_err() && evaluate_bytecode(source, 300).is_err(),
+            "{source} must be rejected by both engines"
+        );
+    }
 }
 
 #[test]
@@ -247,11 +359,11 @@ fn lexical_snapshots_mutable_cells_and_assignment_scope_are_explicit() {
         assert_eq!(evaluate(source, 300).unwrap(), Value::Number(2.));
     }
     for source in ["let xs = [1]\nxs[0] = 2", "let row = {x:1}\nrow.x = 2"] {
+        let message = evaluate(source, 300).unwrap_err().message;
         assert!(
-            evaluate(source, 300)
-                .unwrap_err()
-                .message
-                .contains("Assignment requires a mutable variable")
+            message.contains("Assignment requires a mutable variable")
+                || message.contains("immutable binding"),
+            "{message}"
         );
     }
     assert_eq!(

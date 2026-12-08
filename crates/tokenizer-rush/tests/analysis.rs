@@ -1,5 +1,5 @@
 use themoretheless_tokenizer_core::InputLimits;
-use themoretheless_tokenizer_rush::{analyze, analyze_with, parse};
+use themoretheless_tokenizer_rush::{analyze, analyze_calls, analyze_with, parse};
 
 fn rejects(source: &str, code: &str) {
     assert!(parse(source).is_valid(), "syntax: {source}");
@@ -137,8 +137,38 @@ fn traverses_expression_children_and_match_scopes() {
 }
 
 #[test]
-fn host_names_and_shallow_const_are_supported() {
-    assert!(analyze("external(arg)\nlet result = source | where size > 1\nconst record = {}\nrecord.value = 2\nrecord[0] = 3").is_valid());
+fn list_concat_and_unannotated_try_are_accepted() {
+    for source in [
+        "let joined = [1] + [2]\njoined",
+        "mut rows = []\nrows += [[1, 2]]\nrows",
+        "fn f(v) { let x = v?; return Some(x + 1) }\nf(Some(2))",
+    ] {
+        // The editor pass and the compile pass (which adds `calls` checks) must
+        // both accept the program.
+        assert!(analyze(source).is_valid(), "editor: {source}");
+        assert!(analyze_calls(source).is_valid(), "calls: {source}");
+    }
+    // The `?` operand check still applies on the compile path.
+    assert!(!analyze_calls("fn f() { return 1? }\nf()").is_valid());
+}
+
+#[test]
+fn host_names_are_supported_and_field_mutation_requires_mut() {
+    assert!(
+        analyze("external(arg)\nlet result = source | where size > 1\nconst record = {}")
+            .is_valid()
+    );
+    for source in [
+        "const record = {x: 1}\nrecord.x = 2",
+        "const record = {x: 1}\nrecord['x'] = 2",
+        "let list = [1, 2]\nlist[0] = 3",
+        "let v = vec3(1, 2, 3)\nv.x = 4",
+        "fn f(p) { p.x = 1 }",
+    ] {
+        rejects(source, "immutable-binding");
+    }
+    assert!(analyze("mut record = {x: 1}\nrecord.x = 2").is_valid());
+    assert!(analyze("mut list = [1, 2]\nlist[0] = 3").is_valid());
 }
 
 #[test]
@@ -293,5 +323,61 @@ fn destructuring_preserves_function_signatures_from_literal_values() {
     ] {
         let result = analyze_calls(source);
         assert!(result.is_valid(), "{source}: {:?}", result.diagnostics);
+    }
+}
+
+#[test]
+fn deeply_chained_member_access_terminates() {
+    // `shape()` used to re-evaluate the object expression four times per
+    // member, so N chained accesses cost O(4^N): twelve levels spent 52 s in
+    // `rush --check`. Forty levels must return immediately.
+    let source = format!("let p = {{a: 1}}\nlet x = p{}\nx", ".a".repeat(40));
+    let first = analyze_calls(&source);
+    let second = analyze_calls(&source);
+    assert_eq!(
+        first.is_valid(),
+        second.is_valid(),
+        "analysis must be deterministic"
+    );
+    assert!(
+        first.diagnostics.len() <= 8,
+        "{:?}",
+        first
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn coalesce_rejects_mismatched_container_payloads() {
+    for source in [
+        "let v = Some([1]) ?? 2\nv",
+        "let v = Some([1]) ?? \"s\"\nv",
+        "let v = Some({a: 1}) ?? [1]\nv",
+        "let v = Some((1, 2)) ?? [1]\nv",
+    ] {
+        let result = analyze_calls(source);
+        assert!(!result.is_valid(), "accepted: {source}");
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "coalesce-fallback-type"),
+            "{source}: {:?}",
+            result
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code)
+                .collect::<Vec<_>>()
+        );
+    }
+    for source in [
+        "let v = Some([1]) ?? [2]\nv",
+        "let v = Some({a: 1}) ?? {a: 2}\nv",
+        "let v = Some([1]) ?? other\nother",
+    ] {
+        assert!(analyze_calls(source).is_valid(), "{source}");
     }
 }

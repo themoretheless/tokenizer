@@ -1,10 +1,11 @@
 //! Single authoritative signature catalog for built-in Forma pure functions.
 //!
 //! Shared across the frontend parser (`is_pure_function`), static expression
-//! typechecker (`pure_function_arity` / `infer_call`), and runtime evaluator.
+//! typechecker (`PureFunction` rules / `infer_call`), and runtime evaluator.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PureFunctionSpec {
+    pub function: PureFunction,
     pub name: &'static str,
     pub min_arity: usize,
     pub max_arity: Option<usize>,
@@ -13,8 +14,14 @@ pub(crate) struct PureFunctionSpec {
 
 impl PureFunctionSpec {
     #[inline]
-    pub(crate) const fn exact(name: &'static str, arity: usize, arity_label: &'static str) -> Self {
+    const fn exact(
+        function: PureFunction,
+        name: &'static str,
+        arity: usize,
+        arity_label: &'static str,
+    ) -> Self {
         Self {
+            function,
             name,
             min_arity: arity,
             max_arity: Some(arity),
@@ -23,13 +30,15 @@ impl PureFunctionSpec {
     }
 
     #[inline]
-    pub(crate) const fn range(
+    const fn range(
+        function: PureFunction,
         name: &'static str,
         min_arity: usize,
         max_arity: usize,
         arity_label: &'static str,
     ) -> Self {
         Self {
+            function,
             name,
             min_arity,
             max_arity: Some(max_arity),
@@ -38,12 +47,14 @@ impl PureFunctionSpec {
     }
 
     #[inline]
-    pub(crate) const fn variadic(
+    const fn variadic(
+        function: PureFunction,
         name: &'static str,
         min_arity: usize,
         arity_label: &'static str,
     ) -> Self {
         Self {
+            function,
             name,
             min_arity,
             max_arity: None,
@@ -57,82 +68,94 @@ impl PureFunctionSpec {
     }
 }
 
-/// Lexicographically sorted catalog of all built-in pure Forma functions.
-pub(crate) const PURE_FUNCTIONS: &[PureFunctionSpec] = &[
-    PureFunctionSpec::exact("Bool", 1, "1"),
-    PureFunctionSpec::exact("Number", 1, "1"),
-    PureFunctionSpec::exact("String", 1, "1"),
-    PureFunctionSpec::exact("abs", 1, "1"),
-    PureFunctionSpec::exact("all", 1, "1"),
-    PureFunctionSpec::exact("alpha", 2, "2"),
-    PureFunctionSpec::exact("any", 1, "1"),
-    PureFunctionSpec::exact("avg", 1, "1"),
-    PureFunctionSpec::exact("capitalize", 1, "1"),
-    PureFunctionSpec::exact("ceil", 1, "1"),
-    PureFunctionSpec::exact("chunk", 2, "2"),
-    PureFunctionSpec::exact("clamp", 3, "3"),
-    PureFunctionSpec::variadic("coalesce", 1, ">= 1"),
-    PureFunctionSpec::exact("compact", 1, "1"),
-    PureFunctionSpec::exact("contains", 2, "2"),
-    PureFunctionSpec::exact("contrast", 2, "2"),
-    PureFunctionSpec::exact("count", 1, "1"),
-    PureFunctionSpec::exact("darken", 2, "2"),
-    PureFunctionSpec::exact("desaturate", 2, "2"),
-    PureFunctionSpec::exact("endsWith", 2, "2"),
-    PureFunctionSpec::exact("entries", 1, "1"),
-    PureFunctionSpec::exact("find", 3, "3"),
-    PureFunctionSpec::exact("first", 1, "1"),
-    PureFunctionSpec::exact("flatten", 1, "1"),
-    PureFunctionSpec::exact("floor", 1, "1"),
-    PureFunctionSpec::range("formatNumber", 1, 2, "1..=2"),
-    PureFunctionSpec::exact("fromEntries", 1, "1"),
-    PureFunctionSpec::exact("groupBy", 2, "2"),
-    PureFunctionSpec::exact("includes", 2, "2"),
-    PureFunctionSpec::exact("indexOf", 2, "2"),
-    PureFunctionSpec::exact("invert", 1, "1"),
-    PureFunctionSpec::exact("isEmpty", 1, "1"),
-    PureFunctionSpec::range("isValid", 2, 3, "2..=3"),
-    PureFunctionSpec::range("join", 1, 2, "1..=2"),
-    PureFunctionSpec::exact("keys", 1, "1"),
-    PureFunctionSpec::exact("last", 1, "1"),
-    PureFunctionSpec::exact("len", 1, "1"),
-    PureFunctionSpec::exact("lerp", 3, "3"),
-    PureFunctionSpec::exact("lighten", 2, "2"),
-    PureFunctionSpec::exact("lower", 1, "1"),
-    PureFunctionSpec::variadic("max", 1, ">= 1"),
-    PureFunctionSpec::variadic("merge", 2, ">= 2"),
-    PureFunctionSpec::variadic("min", 1, ">= 1"),
-    PureFunctionSpec::range("mix", 2, 3, "2..=3"),
-    PureFunctionSpec::exact("omit", 2, "2"),
-    PureFunctionSpec::range("padEnd", 2, 3, "2..=3"),
-    PureFunctionSpec::range("padStart", 2, 3, "2..=3"),
-    PureFunctionSpec::exact("pick", 2, "2"),
-    PureFunctionSpec::exact("pluck", 2, "2"),
-    PureFunctionSpec::range("plural", 3, 4, "3..=4"),
-    PureFunctionSpec::exact("pow", 2, "2"),
-    PureFunctionSpec::exact("range", 2, "2"),
-    PureFunctionSpec::exact("remap", 5, "5"),
-    PureFunctionSpec::exact("repeat", 2, "2"),
-    PureFunctionSpec::exact("replace", 3, "3"),
-    PureFunctionSpec::exact("reverse", 1, "1"),
-    PureFunctionSpec::exact("round", 1, "1"),
-    PureFunctionSpec::exact("saturate", 2, "2"),
-    PureFunctionSpec::exact("sign", 1, "1"),
-    PureFunctionSpec::exact("skip", 2, "2"),
-    PureFunctionSpec::range("slice", 2, 3, "2..=3"),
-    PureFunctionSpec::range("sortBy", 1, 2, "1..=2"),
-    PureFunctionSpec::exact("split", 2, "2"),
-    PureFunctionSpec::exact("sqrt", 1, "1"),
-    PureFunctionSpec::exact("startsWith", 2, "2"),
-    PureFunctionSpec::exact("sum", 1, "1"),
-    PureFunctionSpec::exact("take", 2, "2"),
-    PureFunctionSpec::exact("trim", 1, "1"),
-    PureFunctionSpec::range("truncate", 2, 3, "2..=3"),
-    PureFunctionSpec::range("unique", 1, 2, "1..=2"),
-    PureFunctionSpec::exact("upper", 1, "1"),
-    PureFunctionSpec::exact("values", 1, "1"),
-    PureFunctionSpec::exact("zip", 2, "2"),
-];
+// Keep names and arities in one table; exhaustive matches on PureFunction
+// require evaluator and type rules for every entry.
+macro_rules! pure_functions {
+    ($($function:ident => $kind:ident($($args:expr),+);)+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum PureFunction { $($function),+ }
+
+        pub(crate) const PURE_FUNCTIONS: &[PureFunctionSpec] = &[
+            $(PureFunctionSpec::$kind(PureFunction::$function, $($args),+)),+
+        ];
+    };
+}
+
+pure_functions! {
+    ToBool => exact("Bool", 1, "1");
+    ToNumber => exact("Number", 1, "1");
+    ToString => exact("String", 1, "1");
+    Abs => exact("abs", 1, "1");
+    All => exact("all", 1, "1");
+    Alpha => exact("alpha", 2, "2");
+    Any => exact("any", 1, "1");
+    Avg => exact("avg", 1, "1");
+    Capitalize => exact("capitalize", 1, "1");
+    Ceil => exact("ceil", 1, "1");
+    Chunk => exact("chunk", 2, "2");
+    Clamp => exact("clamp", 3, "3");
+    Coalesce => variadic("coalesce", 1, ">= 1");
+    Compact => exact("compact", 1, "1");
+    Contains => exact("contains", 2, "2");
+    Contrast => exact("contrast", 2, "2");
+    Count => exact("count", 1, "1");
+    Darken => exact("darken", 2, "2");
+    Desaturate => exact("desaturate", 2, "2");
+    EndsWith => exact("endsWith", 2, "2");
+    Entries => exact("entries", 1, "1");
+    Find => exact("find", 3, "3");
+    First => exact("first", 1, "1");
+    Flatten => exact("flatten", 1, "1");
+    Floor => exact("floor", 1, "1");
+    FormatNumber => range("formatNumber", 1, 2, "1..=2");
+    FromEntries => exact("fromEntries", 1, "1");
+    GroupBy => exact("groupBy", 2, "2");
+    Includes => exact("includes", 2, "2");
+    IndexOf => exact("indexOf", 2, "2");
+    Invert => exact("invert", 1, "1");
+    IsEmpty => exact("isEmpty", 1, "1");
+    IsValid => range("isValid", 2, 3, "2..=3");
+    Join => range("join", 1, 2, "1..=2");
+    Keys => exact("keys", 1, "1");
+    Last => exact("last", 1, "1");
+    Len => exact("len", 1, "1");
+    Lerp => exact("lerp", 3, "3");
+    Lighten => exact("lighten", 2, "2");
+    Lower => exact("lower", 1, "1");
+    Max => variadic("max", 1, ">= 1");
+    Merge => variadic("merge", 2, ">= 2");
+    Min => variadic("min", 1, ">= 1");
+    Mix => range("mix", 2, 3, "2..=3");
+    Omit => exact("omit", 2, "2");
+    PadEnd => range("padEnd", 2, 3, "2..=3");
+    PadStart => range("padStart", 2, 3, "2..=3");
+    Pick => exact("pick", 2, "2");
+    Pluck => exact("pluck", 2, "2");
+    Plural => range("plural", 3, 4, "3..=4");
+    Pow => exact("pow", 2, "2");
+    Range => exact("range", 2, "2");
+    Remap => exact("remap", 5, "5");
+    Repeat => exact("repeat", 2, "2");
+    Replace => exact("replace", 3, "3");
+    Reverse => exact("reverse", 1, "1");
+    Round => exact("round", 1, "1");
+    Saturate => exact("saturate", 2, "2");
+    Sign => exact("sign", 1, "1");
+    Skip => exact("skip", 2, "2");
+    Slice => range("slice", 2, 3, "2..=3");
+    SortBy => range("sortBy", 1, 2, "1..=2");
+    Split => exact("split", 2, "2");
+    Sqrt => exact("sqrt", 1, "1");
+    StartsWith => exact("startsWith", 2, "2");
+    Sum => exact("sum", 1, "1");
+    Take => exact("take", 2, "2");
+    Trim => exact("trim", 1, "1");
+    Truncate => range("truncate", 2, 3, "2..=3");
+    Unique => range("unique", 1, 2, "1..=2");
+    Upper => exact("upper", 1, "1");
+    Values => exact("values", 1, "1");
+    Zip => exact("zip", 2, "2");
+}
 
 #[inline]
 pub(crate) fn lookup_pure_function(name: &str) -> Option<&'static PureFunctionSpec> {

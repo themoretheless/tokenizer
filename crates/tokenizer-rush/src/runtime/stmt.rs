@@ -246,6 +246,7 @@ impl<'s> Runtime<'_, 's> {
                         id.clone(),
                         Rc::new(StructConstraint {
                             module: self.module,
+                            source: self.current_source,
                             environment: captured,
                             field_names,
                             checks,
@@ -346,12 +347,15 @@ impl<'s> Runtime<'_, 's> {
             .expect("module stack reserved before execution");
         self.depth += 1;
         let previous_module = self.module.replace(name.text);
+        let previous_source =
+            std::mem::replace(&mut self.current_source, self.sources[&Some(name.text)]);
         let previous_references = std::mem::replace(
             &mut self.current_references,
             self.references[&Some(name.text)].clone(),
         );
         let result = self.scoped_module(&module.items, module_environment);
         self.module = previous_module;
+        self.current_source = previous_source;
         self.current_references = previous_references;
         self.depth -= 1;
         self.loading.pop();
@@ -429,6 +433,7 @@ impl<'s> Runtime<'_, 's> {
                 }),
             name: Some(name.text),
             module: self.module,
+            source: self.current_source,
             body: shared_body,
             environment: self.capture_excluding(statement.span, environment, excluded_defs)?,
             references: self.current_references.clone(),
@@ -531,6 +536,7 @@ impl<'s> Runtime<'_, 's> {
                         id,
                         Rc::new(StructConstraint {
                             module: existing.module,
+                            source: existing.source,
                             environment: captured,
                             field_names: existing.field_names.clone(),
                             checks: existing.checks.clone(),
@@ -569,6 +575,7 @@ impl<'s> Runtime<'_, 's> {
         };
         let mut scope = self.take_call_environment(&constraint.environment);
         let prev_module = std::mem::replace(&mut self.module, constraint.module);
+        let prev_source = std::mem::replace(&mut self.current_source, constraint.source);
         let result = (|| {
             for &field_name in &constraint.field_names {
                 if let Some(v) = fields.get(field_name) {
@@ -600,6 +607,7 @@ impl<'s> Runtime<'_, 's> {
             Ok(())
         })();
         self.module = prev_module;
+        self.current_source = prev_source;
         self.recycle_call_environment(scope);
         result
     }

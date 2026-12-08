@@ -717,13 +717,20 @@ impl<'s> Checker<'s> {
                 Shape::Record(fields)
             }
             ExprKind::Lambda { .. } => Shape::Unsupported,
-            ExprKind::Call { callee, arguments } => self.applied_result_shape(
-                callee,
-                &arguments
-                    .iter()
-                    .map(|arg| self.shape(arg))
-                    .collect::<Vec<_>>(),
-            ),
+            ExprKind::Call { callee, arguments } => {
+                // Shape every argument once: the `Some` special case used to
+                // shape the first argument a second time.
+                let supplied: Vec<Shape> = arguments.iter().map(|arg| self.shape(arg)).collect();
+                // `Some(x)` has a concrete Option shape even though the generic
+                // builtin table only knows `Option[Any]`; `??` needs the payload
+                // type to reject a mismatched fallback statically.
+                if self.known_builtin(callee) == Some(Builtin::Some)
+                    && let [Shape::Typed(inner)] = supplied.as_slice()
+                {
+                    return Shape::Typed(ValueType::Option(Box::new(inner.clone())));
+                }
+                self.applied_result_shape(callee, &supplied)
+            }
             ExprKind::Index { object, index } => {
                 let position = Self::literal_number(index)
                     .filter(|n| {
@@ -774,33 +781,38 @@ impl<'s> Checker<'s> {
                 result
             }
             ExprKind::Member { object, field } => {
-                if let Some(fields) = self.struct_fields(&self.shape(object)) {
+                // Shape the object once. Re-evaluating it in every branch made
+                // a chain of N accesses cost O(4^N): twelve levels spent 52 s
+                // in `rush --check`.
+                let object_shape = self.shape(object);
+                if let Some(fields) = self.struct_fields(&object_shape) {
                     return fields.get(field.text).cloned().unwrap_or(Shape::Unknown);
                 }
-                if let Shape::Record(fields) = self.shape(object) {
-                    return fields.get(field.text).cloned().unwrap_or(Shape::Unknown);
-                }
-                if let Shape::Typed(ValueType::Mesh) = self.shape(object) {
-                    return match field.text {
+                match object_shape {
+                    Shape::Record(fields) => {
+                        fields.get(field.text).cloned().unwrap_or(Shape::Unknown)
+                    }
+                    Shape::Typed(ValueType::Mesh) => match field.text {
                         "vertices" => Shape::Typed(ValueType::List(Box::new(ValueType::Vector(3)))),
                         "triangles" => Shape::Typed(ValueType::List(Box::new(ValueType::List(
                             Box::new(ValueType::Number),
                         )))),
                         _ => Shape::Unknown,
-                    };
-                }
-                if let (Shape::Typed(ValueType::Vector(size)), Some(swizzle)) = (
-                    self.shape(object),
-                    crate::catalog::parse_vector_swizzle(field.text),
-                ) && swizzle.max_index() < size
-                {
-                    if swizzle.len == 1 {
-                        Shape::Typed(ValueType::Number)
-                    } else {
-                        Shape::Typed(ValueType::Vector(swizzle.len as usize))
+                    },
+                    Shape::Typed(ValueType::Vector(size)) => {
+                        if let Some(swizzle) = crate::catalog::parse_vector_swizzle(field.text)
+                            && swizzle.max_index() < size
+                        {
+                            if swizzle.len == 1 {
+                                Shape::Typed(ValueType::Number)
+                            } else {
+                                Shape::Typed(ValueType::Vector(swizzle.len as usize))
+                            }
+                        } else {
+                            Shape::Unknown
+                        }
                     }
-                } else {
-                    Shape::Unknown
+                    _ => Shape::Unknown,
                 }
             }
             ExprKind::Unary {
@@ -820,6 +832,19 @@ impl<'s> Checker<'s> {
                     _ => Shape::Unknown,
                 }
             }
+            ExprKind::Binary {
+                left,
+                right,
+                operator: "??",
+            } => match self.shape(left) {
+                Shape::Typed(ValueType::Option(inner)) => Shape::Typed(*inner),
+                _ if matches!(&left.kind, ExprKind::Call { callee, arguments }
+                        if arguments.is_empty() && self.known_builtin(callee) == Some(Builtin::None)) =>
+                {
+                    self.shape(right)
+                }
+                _ => Shape::Unknown,
+            },
             ExprKind::Binary {
                 operator: "==" | "!=" | "<" | ">" | "<=" | ">=" | "and" | "or" | "&&" | "||",
                 ..

@@ -212,10 +212,10 @@ impl TypeContext {
             }
         }
         let empty_spans = SpanTable::default();
-        let inferred_dicts = {
+        let (inferred_dicts, non_null_defaults) = {
             let mut analyzer = Analyzer::new(doc, &empty_spans, self);
             analyzer.infer_declarations();
-            analyzer.dictionary_cache
+            (analyzer.dictionary_cache, analyzer.non_null_defaults)
         };
         for (cache_key, ty) in inferred_dicts {
             if !ty.known() {
@@ -295,7 +295,12 @@ impl TypeContext {
             if let Some(prop_defs) = doc["propDefinitions"].as_object() {
                 for (pname, pdef) in prop_defs {
                     if let Some(pty) = pdef["type"].as_str() {
-                        self.set_component_property(comp_name, pname, pty);
+                        if non_null_defaults.contains(pname) {
+                            let narrowed = non_null(parse_type(pty));
+                            self.set_component_property(comp_name, pname, &narrowed.display());
+                        } else {
+                            self.set_component_property(comp_name, pname, pty);
+                        }
                     }
                     self.set_required_component_property(
                         comp_name,
@@ -946,25 +951,6 @@ fn child_span_after(
     }
     best.map(|(_, span)| span)
 }
-fn pure_function_arity(name: &str) -> Option<(usize, Option<usize>, &'static str)> {
-    match name {
-        "coalesce" | "min" | "max" => Some((1, None, ">= 1")),
-        "merge" => Some((2, None, ">= 2")),
-        "remap" => Some((5, Some(5), "5")),
-        "clamp" | "replace" | "find" | "lerp" => Some((3, Some(3), "3")),
-        "plural" => Some((3, Some(4), "3..=4")),
-        "contains" | "includes" | "indexOf" | "startsWith" | "endsWith" | "split" | "take"
-        | "skip" | "range" | "pluck" | "alpha" | "lighten" | "darken" | "saturate"
-        | "desaturate" | "contrast" | "groupBy" | "pow" | "repeat" | "chunk" | "zip" | "pick"
-        | "omit" => Some((2, Some(2), "2")),
-        "slice" | "mix" | "isValid" | "padStart" | "padEnd" | "truncate" => {
-            Some((2, Some(3), "2..=3"))
-        }
-        "join" | "formatNumber" | "sortBy" | "unique" => Some((1, Some(2), "1..=2")),
-        _ if crate::frontend::is_pure_function(name) => Some((1, Some(1), "1")),
-        _ => None,
-    }
-}
 fn is_static_literal(val: &V) -> bool {
     matches!(val, V::Bool(_) | V::Number(_) | V::String(_) | V::Array(_))
 }
@@ -1113,10 +1099,19 @@ struct Analyzer<'a> {
     locals: HashMap<String, Ty>,
     narrowed: HashMap<String, Ty>,
     let_cache: HashMap<String, Ty>,
+    non_null_defaults: HashSet<String>,
+    /// While non-zero, diagnostics are collected but not reported. Used by the
+    /// silent narrowing fixpoint so a re-evaluation pass cannot duplicate or
+    /// prematurely report a default that the final pass judges.
+    quiet: usize,
+    default_types: HashMap<String, Ty>,
     dictionary_cache: HashMap<String, Ty>,
     visiting: HashSet<String>,
     expected: Option<Ty>,
     in_design_override: bool,
+    /// Component whose children are currently being walked; `forward` reads
+    /// its props.
+    enclosing_component: Option<String>,
 }
 fn contextual_list_element(expected: Option<&Ty>) -> Option<Ty> {
     match expected? {
@@ -1204,10 +1199,14 @@ impl<'a> Analyzer<'a> {
             locals: HashMap::new(),
             narrowed: HashMap::new(),
             let_cache: HashMap::new(),
+            non_null_defaults: HashSet::new(),
+            quiet: 0,
+            default_types: HashMap::new(),
             dictionary_cache: HashMap::new(),
             visiting: HashSet::new(),
             expected: None,
             in_design_override: false,
+            enclosing_component: None,
         }
     }
     fn enum_variants(&self, name: &str) -> Option<Vec<&str>> {
@@ -1262,6 +1261,14 @@ impl<'a> Analyzer<'a> {
                 let base = self.doc["base"].as_str()?;
                 self.context.property_type(base, name)
             })
+    }
+    fn read_prop_type(&self, name: &str) -> Option<Ty> {
+        let ty = parse_type(self.declared_prop_type_str(name)?);
+        Some(if self.non_null_defaults.contains(name) {
+            non_null(ty)
+        } else {
+            ty
+        })
     }
     fn declared_prop_constraints(&self, name: &str) -> Option<&V> {
         let local = &self.doc["propDefinitions"][name]["constraints"];
@@ -1401,6 +1408,9 @@ impl<'a> Analyzer<'a> {
         context: &str,
     ) {
         let Some(span) = span else { return };
+        if self.quiet > 0 {
+            return;
+        }
         self.diagnostics.push(json!({
             "code": code,
             "severity": "error",
@@ -1735,8 +1745,8 @@ impl<'a> Analyzer<'a> {
             {
                 return parse_type(ty);
             }
-            if let Some(ty) = self.declared_prop_type_str(head) {
-                return parse_type(ty);
+            if let Some(ty) = self.read_prop_type(head) {
+                return ty;
             }
             if self.doc["lets"].get(head).is_some() {
                 return self.infer_let(head);
@@ -1766,16 +1776,13 @@ impl<'a> Analyzer<'a> {
                 } else {
                     rest.split_once('.').unwrap_or((rest, ""))
                 };
-                let base = self
-                    .declared_prop_type_str(name)
-                    .map(parse_type)
-                    .or_else(|| {
-                        if self.doc["lets"].get(name).is_some() {
-                            Some(self.infer_let(name))
-                        } else {
-                            None
-                        }
-                    });
+                let base = self.read_prop_type(name).or_else(|| {
+                    if self.doc["lets"].get(name).is_some() {
+                        Some(self.infer_let(name))
+                    } else {
+                        None
+                    }
+                });
                 base.map_or(Ty::Unknown, |ty| {
                     if sub_rest.is_empty() {
                         ty
@@ -2365,7 +2372,7 @@ impl<'a> Analyzer<'a> {
         }
         if let Some(prop) = canon.strip_prefix("props.") {
             let (head, rest) = prop.split_once('.').unwrap_or((prop, ""));
-            let base = parse_type(self.declared_prop_type_str(head)?);
+            let base = self.read_prop_type(head)?;
             return Some(if rest.is_empty() {
                 base
             } else {
@@ -2852,7 +2859,7 @@ impl<'a> Analyzer<'a> {
         spans: &[Option<Span>],
         call_span: Option<Span>,
     ) -> Ty {
-        let Some((min_arity, max_arity, arity_label)) = pure_function_arity(name) else {
+        let Some(spec) = crate::builtins::lookup_pure_function(name) else {
             self.emit(
                 "unknown-function",
                 "чистая функция".into(),
@@ -2862,12 +2869,11 @@ impl<'a> Analyzer<'a> {
             );
             return Ty::Unknown;
         };
-        let arity_ok =
-            args.len() >= min_arity && max_arity.is_none_or(|max_len| args.len() <= max_len);
+        let arity_ok = spec.accepts_arity(args.len());
         if !arity_ok {
             self.emit(
                 "invalid-argument-count",
-                arity_label.into(),
+                spec.arity_label.into(),
                 args.len().to_string(),
                 call_span,
                 &format!("Вызов {name}"),
@@ -2895,8 +2901,9 @@ impl<'a> Analyzer<'a> {
                 Ty::Angle,
             ])
         };
-        let result = match name {
-            "String" => {
+        use crate::builtins::PureFunction::*;
+        let result = match spec.function {
+            ToString => {
                 if let Some(actual) = args.first()
                     && !self.is_scalar(actual)
                 {
@@ -2904,28 +2911,28 @@ impl<'a> Analyzer<'a> {
                 }
                 Ty::String
             }
-            "Number" => {
+            ToNumber => {
                 requirements.push(expected(0, union([Ty::Number, Ty::String])));
                 Ty::Number
             }
-            "Bool" => {
+            ToBool => {
                 requirements.push(expected(0, Ty::Bool));
                 Ty::Bool
             }
-            "len" => {
+            Len => {
                 requirements.push(expected(0, union([Ty::String, list_any(), object()])));
                 Ty::Int
             }
-            "isEmpty" => Ty::Bool,
-            "count" => {
+            IsEmpty => Ty::Bool,
+            Count => {
                 requirements.push(expected(0, list_any()));
                 Ty::Int
             }
-            "any" | "all" => {
+            Any | All => {
                 requirements.push(expected(0, Ty::List(Box::new(Ty::Bool))));
                 Ty::Bool
             }
-            "pluck" => {
+            Pluck => {
                 requirements.extend([expected(0, list_any()), expected(1, Ty::String)]);
                 if let (Some(Ty::List(item)), Some(field)) =
                     (args.first(), raw_args.get(1).and_then(V::as_str))
@@ -2948,7 +2955,7 @@ impl<'a> Analyzer<'a> {
                     list_any()
                 }
             }
-            "groupBy" => {
+            GroupBy => {
                 requirements.extend([expected(0, list_any()), expected(1, Ty::String)]);
                 if let (Some(Ty::List(item)), Some(field)) =
                     (args.first(), raw_args.get(1).and_then(V::as_str))
@@ -2961,7 +2968,7 @@ impl<'a> Analyzer<'a> {
                 }
                 Ty::List(Box::new(Ty::Object))
             }
-            "sortBy" | "unique" => {
+            SortBy | Unique => {
                 requirements.push(expected(0, list_any()));
                 if args.len() > 1 {
                     requirements.push(expected(1, Ty::String));
@@ -2977,26 +2984,26 @@ impl<'a> Analyzer<'a> {
                 }
                 args.first().cloned().unwrap_or(Ty::Unknown)
             }
-            "alpha" | "lighten" | "darken" | "saturate" | "desaturate" => {
+            Alpha | Lighten | Darken | Saturate | Desaturate => {
                 requirements.extend([expected(0, Ty::Color), expected(1, Ty::Number)]);
                 Ty::Color
             }
-            "invert" => {
+            Invert => {
                 requirements.push(expected(0, Ty::Color));
                 Ty::Color
             }
-            "contrast" => {
+            Contrast => {
                 requirements.extend([expected(0, Ty::Color), expected(1, Ty::Color)]);
                 Ty::Number
             }
-            "mix" => {
+            Mix => {
                 requirements.extend([expected(0, Ty::Color), expected(1, Ty::Color)]);
                 if args.len() > 2 {
                     requirements.push(expected(2, Ty::Number));
                 }
                 Ty::Color
             }
-            "min" | "max" => {
+            Min | Max => {
                 for index in 0..args.len() {
                     requirements.push(expected(index, Ty::Number));
                 }
@@ -3006,7 +3013,7 @@ impl<'a> Analyzer<'a> {
                     Ty::Number
                 }
             }
-            "clamp" => {
+            Clamp => {
                 for index in 0..3 {
                     requirements.push(expected(index, Ty::Number));
                 }
@@ -3031,13 +3038,13 @@ impl<'a> Analyzer<'a> {
                     Ty::Number
                 }
             }
-            "lerp" => {
+            Lerp => {
                 for index in 0..3 {
                     requirements.push(expected(index, Ty::Number));
                 }
                 Ty::Number
             }
-            "remap" => {
+            Remap => {
                 for index in 0..5 {
                     requirements.push(expected(index, Ty::Number));
                 }
@@ -3058,15 +3065,15 @@ impl<'a> Analyzer<'a> {
                 }
                 Ty::Number
             }
-            "pow" => {
+            Pow => {
                 requirements.extend([expected(0, Ty::Number), expected(1, Ty::Number)]);
                 Ty::Number
             }
-            "round" | "floor" | "ceil" | "sign" => {
+            Round | Floor | Ceil | Sign => {
                 requirements.push(expected(0, Ty::Number));
                 Ty::Int
             }
-            "abs" => {
+            Abs => {
                 requirements.push(expected(0, Ty::Number));
                 if args.first() == Some(&Ty::Int) {
                     Ty::Int
@@ -3074,30 +3081,30 @@ impl<'a> Analyzer<'a> {
                     Ty::Number
                 }
             }
-            "sqrt" => {
+            Sqrt => {
                 requirements.push(expected(0, Ty::Number));
                 Ty::Number
             }
-            "avg" | "sum" => {
+            Avg | Sum => {
                 requirements.push(expected(0, Ty::List(Box::new(Ty::Number))));
                 Ty::Number
             }
-            "trim" | "upper" | "lower" | "capitalize" => {
+            Trim | Upper | Lower | Capitalize => {
                 requirements.push(expected(0, Ty::String));
                 Ty::String
             }
-            "padStart" | "padEnd" | "truncate" => {
+            PadStart | PadEnd | Truncate => {
                 requirements.extend([expected(0, Ty::String), expected(1, Ty::Number)]);
                 if args.len() > 2 {
                     requirements.push(expected(2, Ty::String));
                 }
                 Ty::String
             }
-            "repeat" => {
+            Repeat => {
                 requirements.extend([expected(0, Ty::String), expected(1, Ty::Number)]);
                 Ty::String
             }
-            "contains" | "includes" | "indexOf" => {
+            Contains | Includes | IndexOf => {
                 if let Some(actual) = args.first() {
                     if actual == &Ty::String {
                         requirements.push(expected(1, Ty::String));
@@ -3107,7 +3114,7 @@ impl<'a> Analyzer<'a> {
                 }
                 if name == "indexOf" { Ty::Int } else { Ty::Bool }
             }
-            "startsWith" | "endsWith" | "split" => {
+            StartsWith | EndsWith | Split => {
                 requirements.extend([expected(0, Ty::String), expected(1, Ty::String)]);
                 if name == "split" {
                     Ty::List(Box::new(Ty::String))
@@ -3115,13 +3122,13 @@ impl<'a> Analyzer<'a> {
                     Ty::Bool
                 }
             }
-            "replace" => {
+            Replace => {
                 for index in 0..3 {
                     requirements.push(expected(index, Ty::String));
                 }
                 Ty::String
             }
-            "slice" => {
+            Slice => {
                 requirements.push(expected(0, union([Ty::String, list_any()])));
                 requirements.push(expected(1, Ty::Number));
                 if args.len() > 2 {
@@ -3129,33 +3136,33 @@ impl<'a> Analyzer<'a> {
                 }
                 args.first().cloned().unwrap_or(Ty::Unknown)
             }
-            "join" => {
+            Join => {
                 requirements.push(expected(0, list_any()));
                 if args.len() > 1 {
                     requirements.push(expected(1, Ty::String));
                 }
                 Ty::String
             }
-            "reverse" => {
+            Reverse => {
                 requirements.push(expected(0, union([Ty::String, list_any()])));
                 args.first().cloned().unwrap_or(Ty::Unknown)
             }
-            "take" | "skip" => {
+            Take | Skip => {
                 requirements.extend([expected(0, list_any()), expected(1, Ty::Number)]);
                 args.first().cloned().unwrap_or(Ty::Unknown)
             }
-            "range" => {
+            Range => {
                 requirements.extend([expected(0, Ty::Number), expected(1, Ty::Number)]);
                 Ty::List(Box::new(Ty::Int))
             }
-            "formatNumber" => {
+            FormatNumber => {
                 requirements.push(expected(0, Ty::Number));
                 if args.len() > 1 {
                     requirements.push(expected(1, Ty::Number));
                 }
                 Ty::String
             }
-            "find" => {
+            Find => {
                 requirements.extend([expected(0, list_any()), expected(1, Ty::String)]);
                 if let (Some(Ty::List(item)), Some(field)) =
                     (args.first(), raw_args.get(1).and_then(V::as_str))
@@ -3187,28 +3194,28 @@ impl<'a> Analyzer<'a> {
                     _ => Ty::Unknown,
                 }
             }
-            "compact" => {
+            Compact => {
                 requirements.push(expected(0, list_any()));
                 match args.first() {
                     Some(Ty::List(item)) => Ty::List(Box::new(non_null((**item).clone()))),
                     _ => list_any(),
                 }
             }
-            "flatten" => {
+            Flatten => {
                 requirements.push(expected(0, list_any()));
                 match args.first() {
                     Some(Ty::List(item)) => Ty::List(Box::new(unwrap_list_once(item))),
                     _ => list_any(),
                 }
             }
-            "chunk" => {
+            Chunk => {
                 requirements.extend([expected(0, list_any()), expected(1, Ty::Number)]);
                 match args.first() {
                     Some(Ty::List(item)) => Ty::List(Box::new(Ty::List(item.clone()))),
                     _ => Ty::Unknown,
                 }
             }
-            "zip" => {
+            Zip => {
                 requirements.extend([expected(0, list_any()), expected(1, list_any())]);
                 match (args.first(), args.get(1)) {
                     (Some(Ty::List(a)), Some(Ty::List(b))) => {
@@ -3220,25 +3227,25 @@ impl<'a> Analyzer<'a> {
                     _ => list_any(),
                 }
             }
-            "first" | "last" => {
+            First | Last => {
                 requirements.push(expected(0, list_any()));
                 match args.first() {
                     Some(Ty::List(item)) => union([(**item).clone(), Ty::Null]),
                     _ => Ty::Unknown,
                 }
             }
-            "keys" => {
+            Keys => {
                 requirements.push(expected(0, object()));
                 Ty::List(Box::new(Ty::String))
             }
-            "values" => {
+            Values => {
                 requirements.push(expected(0, object()));
                 match args.first() {
                     Some(Ty::Map(item) | Ty::Record(item)) => Ty::List(item.clone()),
                     _ => list_any(),
                 }
             }
-            "entries" => {
+            Entries => {
                 requirements.push(expected(0, object()));
                 match args.first() {
                     Some(Ty::Map(item) | Ty::Record(item)) => {
@@ -3250,11 +3257,11 @@ impl<'a> Analyzer<'a> {
                     _ => list_any(),
                 }
             }
-            "fromEntries" => {
+            FromEntries => {
                 requirements.push(expected(0, list_any()));
                 Ty::Record(Box::new(Ty::Unknown))
             }
-            "merge" => {
+            Merge => {
                 for index in 0..args.len() {
                     requirements.push(expected(index, object()));
                 }
@@ -3275,7 +3282,7 @@ impl<'a> Analyzer<'a> {
                     Ty::Record(Box::new(Ty::Unknown))
                 }
             }
-            "pick" | "omit" => {
+            Pick | Omit => {
                 requirements.extend([
                     expected(0, object()),
                     expected(1, Ty::List(Box::new(Ty::String))),
@@ -3316,8 +3323,8 @@ impl<'a> Analyzer<'a> {
                     _ => Ty::Record(Box::new(Ty::Unknown)),
                 }
             }
-            "coalesce" => union(args.iter().cloned().map(non_null)),
-            "plural" => {
+            Coalesce => union(args.iter().cloned().map(non_null)),
+            Plural => {
                 requirements.push(expected(0, Ty::Number));
                 for (index, arg) in args.iter().enumerate().skip(1) {
                     if !self.is_scalar(arg) {
@@ -3326,7 +3333,7 @@ impl<'a> Analyzer<'a> {
                 }
                 Ty::String
             }
-            "isValid" => {
+            IsValid => {
                 if args.len() == 2 {
                     requirements.push(expected(1, Ty::String));
                 } else {
@@ -3334,7 +3341,6 @@ impl<'a> Analyzer<'a> {
                 }
                 Ty::Bool
             }
-            _ => Ty::Unknown,
         };
         if arity_ok {
             for (index, expected) in requirements.into_iter().flatten() {
@@ -3352,10 +3358,10 @@ impl<'a> Analyzer<'a> {
         result
     }
     fn property_type(&self, node: &str, name: &str) -> Option<Ty> {
-        if node == self.doc["name"].as_str().unwrap_or("")
-            && let Some(ty) = self.declared_prop_type_str(name)
-        {
-            return Some(parse_type(ty));
+        if node == self.doc["name"].as_str().unwrap_or("") {
+            // Use the read type here as well: a sealed component's own
+            // explicit instance props must obey the same narrowed type.
+            return self.read_prop_type(name);
         }
         self.context.property_type(node, name).map(parse_type)
     }
@@ -3438,6 +3444,7 @@ impl<'a> Analyzer<'a> {
             &node["statementRanges"],
             node_type,
         );
+        self.walk_forwarded_props(node, node_type);
         if let Some(bindings) = node["bindings"].as_object() {
             for (name, path) in bindings {
                 let Some(path) = path.as_str() else { continue };
@@ -3616,6 +3623,47 @@ impl<'a> Analyzer<'a> {
             self.check_match_exhaustiveness(&subject_ty, branches, group_span);
         }
     }
+    /// `forward props { name }` copies the parent component's prop with the
+    /// same name. The value flows one way — parent to child — so only the
+    /// parent type must fit the child's expected type; a nullable parent prop
+    /// would otherwise silently feed a sealed child that reads it as non-null.
+    /// Widening the other way (an `Int` parent feeding a `Number` child) is
+    /// valid and must not be rejected.
+    fn walk_forwarded_props(&mut self, node: &V, node_type: &str) {
+        let Some(forward) = node["forward"].as_array() else {
+            return;
+        };
+        for key in forward.iter().filter_map(V::as_str) {
+            let expected = self.property_type(node_type, key);
+            let actual = match self.enclosing_component.as_deref() {
+                Some(parent) if parent == self.doc["name"].as_str().unwrap_or("") => self
+                    .read_prop_type(key)
+                    .or_else(|| self.default_types.get(key).cloned()),
+                Some(parent) => self.property_type(parent, key),
+                None => None,
+            };
+            // A missing parent type can mean an omitted base/module context,
+            // not a missing prop; the runtime reports unknown forwarded names.
+            let Some(actual) = actual else {
+                continue;
+            };
+            let Some(expected) = expected else {
+                // The child does not declare the prop; `forward` is a
+                // pass-through to a component that accepts arbitrary props.
+                continue;
+            };
+            if compatible(&actual, &expected) == Compatible::No {
+                self.emit(
+                    "incompatible-forward",
+                    expected.display(),
+                    actual.display(),
+                    node_range(node),
+                    &format!("forward {key}: тип родителя несовместим с {node_type}.{key}"),
+                );
+            }
+        }
+    }
+
     fn walk_props_fields(
         &mut self,
         props_val: &V,
@@ -3788,7 +3836,19 @@ impl<'a> Analyzer<'a> {
                 self.walk_props(node, node_type);
                 let saved_locals = self.locals.clone();
                 let saved_narrowed = self.narrowed.clone();
+                // `forward props` reads the enclosing *component instance's*
+                // props at run time, and a built-in wrapper (`Row`, `Box`, …)
+                // does not change that owner. Only a real component instance
+                // rebinds it.
+                let is_component = node_type == self.doc["name"].as_str().unwrap_or("")
+                    || self.context.registered_components.contains(node_type);
+                let saved_parent = if is_component {
+                    self.enclosing_component.replace(node_type.to_owned())
+                } else {
+                    self.enclosing_component.clone()
+                };
                 self.walk_nodes(&node["children"]);
+                self.enclosing_component = saved_parent;
                 self.locals = saved_locals;
                 self.narrowed = saved_narrowed;
             }
@@ -3803,6 +3863,59 @@ impl<'a> Analyzer<'a> {
         let doc = self.doc;
         if let Some(defaults) = doc["defaults"].as_object() {
             let node_type = doc["name"].as_str().unwrap_or("");
+            // A sealed component narrows a prop only when its default is
+            // provably non-null. A default may read another prop, so the set is
+            // a fixpoint: re-evaluate until no new prop qualifies. Diagnostics
+            // are muted here and reported once by the pass below, which runs
+            // with the final set, so the order of declarations cannot change
+            // the result.
+            if doc["sealed"].as_bool() == Some(true) {
+                self.quiet += 1;
+                loop {
+                    let before = self.non_null_defaults.len();
+                    self.let_cache.clear();
+                    for (name, value) in defaults {
+                        if doc["lets"].get(name).is_some() {
+                            continue;
+                        }
+                        let Some(expected) = self.property_type(node_type, name) else {
+                            continue;
+                        };
+                        let range = ast_range(&doc["defaultRanges"][name]);
+                        let val_span = root_span(self.spans, value, range).or(range);
+                        let actual = self.infer_expected(value, expected.clone(), range);
+                        let ok = self.check(
+                            &actual,
+                            &expected,
+                            "incompatible-binding",
+                            val_span,
+                            format_args!("Default {node_type}.{name}"),
+                        );
+                        let valid = ok
+                            && self.declared_prop_constraints(name).cloned().is_none_or(
+                                |constraints| {
+                                    self.check_static_constraints(
+                                        value,
+                                        &constraints,
+                                        val_span,
+                                        &format!("Default {node_type}.{name}"),
+                                    )
+                                },
+                            );
+                        if valid
+                            && !matches!(actual, Ty::Any | Ty::Unknown)
+                            && !is_nullable(&actual)
+                            && matches!(compatible(&actual, &expected), Compatible::Yes)
+                        {
+                            self.non_null_defaults.insert(name.clone());
+                        }
+                    }
+                    if self.non_null_defaults.len() == before {
+                        break;
+                    }
+                }
+                self.quiet -= 1;
+            }
             for (name, value) in defaults {
                 if doc["lets"].get(name).is_some() {
                     self.infer_let(name);
@@ -3812,6 +3925,7 @@ impl<'a> Analyzer<'a> {
                 let val_span = root_span(self.spans, value, range).or(range);
                 if let Some(expected) = self.property_type(node_type, name) {
                     let actual = self.infer_expected(value, expected.clone(), range);
+                    self.default_types.insert(name.clone(), actual.clone());
                     let ok = self.check(
                         &actual,
                         &expected,
@@ -3819,16 +3933,28 @@ impl<'a> Analyzer<'a> {
                         val_span,
                         format_args!("Default {node_type}.{name}"),
                     );
-                    if ok && let Some(constraints) = self.declared_prop_constraints(name).cloned() {
-                        self.check_static_constraints(
-                            value,
-                            &constraints,
-                            val_span,
-                            &format!("Default {node_type}.{name}"),
+                    let valid = ok
+                        && self.declared_prop_constraints(name).cloned().is_none_or(
+                            |constraints| {
+                                self.check_static_constraints(
+                                    value,
+                                    &constraints,
+                                    val_span,
+                                    &format!("Default {node_type}.{name}"),
+                                )
+                            },
                         );
+                    if doc["sealed"].as_bool() == Some(true)
+                        && valid
+                        && !matches!(actual, Ty::Any | Ty::Unknown)
+                        && !is_nullable(&actual)
+                        && matches!(compatible(&actual, &expected), Compatible::Yes)
+                    {
+                        self.non_null_defaults.insert(name.clone());
                     }
                 } else {
-                    self.infer_root(value, range);
+                    let actual = self.infer_root(value, range);
+                    self.default_types.insert(name.clone(), actual);
                 }
             }
         }
@@ -3892,6 +4018,11 @@ impl<'a> Analyzer<'a> {
     fn run(&mut self) {
         let doc = self.doc;
         self.infer_declarations();
+        // The document itself is the component that owns the top-level nodes;
+        // `forward` inside them reads these props.
+        if let Some(name) = doc["name"].as_str().filter(|name| !name.is_empty()) {
+            self.enclosing_component = Some(name.to_owned());
+        }
         self.walk_nodes(&doc["nodes"]);
         self.walk_groups(&doc["matches"], doc["name"].as_str().unwrap_or(""));
         if let Some(values) = doc["slots"].as_object() {

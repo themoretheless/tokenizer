@@ -453,7 +453,10 @@ impl<'s> Runtime<'_, 's> {
                 };
                 self.charge(text.len(), span)?;
                 return Ok(match json::parse(text) {
-                    Ok(val) => Value::Variant("Ok", vec![val]),
+                    Ok(val) => {
+                        self.value_size_limited(&val, span, 0, crate::MAX_BUILTIN_VALUE_DEPTH)?;
+                        Value::Variant("Ok", vec![val])
+                    }
                     Err(err) => Value::Variant("Err", vec![Value::String(err)]),
                 });
             }
@@ -476,6 +479,7 @@ impl<'s> Runtime<'_, 's> {
                     )
                 })?;
                 self.charge(encoded.len(), span)?;
+                self.string_growth(0, encoded.len(), span)?;
                 return Ok(Value::String(encoded));
             }
 
@@ -788,6 +792,11 @@ impl<'s> Runtime<'_, 's> {
                         self.cell_regions.get(index).copied() == Some(region)
                             && self.cell_ids[index].upgrade().is_some()
                     });
+                    // A slot freed and reused inside one run is appended once
+                    // per allocation; collapse those stamps before deriving the
+                    // live count so one survivor is never counted twice.
+                    frame.cells.sort_unstable();
+                    frame.cells.dedup();
                     frame.live = frame.cells.len();
                     let overflow = frame.budget.is_some_and(|budget| frame.live > budget);
                     let leaked = strict
@@ -1022,6 +1031,7 @@ impl<'s> Runtime<'_, 's> {
         let count = if variant.is_none() { 1 } else { types.len() };
         Ok(Value::Function(Rc::new(Closure {
             module: self.module,
+            source: self.current_source,
             name: Some(name.text),
             parameters: (0..count)
                 .map(|_| Expr {
@@ -1180,9 +1190,11 @@ impl<'s> Runtime<'_, 's> {
             return Err(error);
         }
         let previous_module = self.module;
+        let previous_source = self.current_source;
         let previous_references =
             std::mem::replace(&mut self.current_references, function.references.clone());
         self.module = function.module;
+        self.current_source = function.source;
         for ((parameter, param_ty), argument) in function
             .parameters
             .iter()
@@ -1195,6 +1207,7 @@ impl<'s> Runtime<'_, 's> {
             };
             if let Err(error) = self.bind_pattern(parameter, &coerced_arg, &mut environment) {
                 self.module = previous_module;
+                self.current_source = previous_source;
                 self.current_references = previous_references;
                 self.recycle_call_environment(environment);
                 return Err(error);
@@ -1202,6 +1215,7 @@ impl<'s> Runtime<'_, 's> {
         }
         if matches!(&*function.body, FunctionBody::Block(_)) && self.depth >= self.max_depth {
             self.module = previous_module;
+            self.current_source = previous_source;
             self.current_references = previous_references;
             self.recycle_call_environment(environment);
             return self.error(span, "Execution limit exceeded");
@@ -1242,6 +1256,7 @@ impl<'s> Runtime<'_, 's> {
             result
         };
         self.module = previous_module;
+        self.current_source = previous_source;
         self.current_references = previous_references;
         self.recycle_call_environment(environment);
         // exit_region reclaims dead cells internally before sweeping; without

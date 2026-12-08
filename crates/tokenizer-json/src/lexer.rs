@@ -451,6 +451,10 @@ impl<'source> Lexer<'source> {
                 let start = self.cursor;
                 self.cursor = self.source.len();
                 self.push(SyntaxKind::Error, start, self.cursor);
+                // The cover token must read as an error: the host facade uses
+                // that flag to recognise an already-capped stream and skips a
+                // second truncation and a duplicate limit diagnostic.
+                self.mark_last_error();
                 self.problem(LexDiagnosticKind::TokenLimitExceeded, start, self.cursor);
                 self.truncated = true;
                 break;
@@ -589,6 +593,47 @@ impl<'source> Lexer<'source> {
             b'\'' | b'v' if self.options.json5 => {
                 self.cursor += 1;
                 true
+            }
+            b'0' if self.options.json5 => {
+                self.cursor += 1;
+                // JSON5 allows `\0` only when a decimal digit does not follow;
+                // `\01` would be an octal escape the grammar does not have.
+                if self
+                    .bytes()
+                    .get(self.cursor)
+                    .is_some_and(|byte| byte.is_ascii_digit())
+                {
+                    self.problem(LexDiagnosticKind::InvalidEscape, start, self.cursor);
+                    false
+                } else {
+                    true
+                }
+            }
+            b'x' if self.options.json5 => {
+                self.cursor += 1;
+                let digits_start = self.cursor;
+                let end = digits_start + 2;
+                if end <= self.source.len()
+                    && self.bytes()[digits_start..end]
+                        .iter()
+                        .all(u8::is_ascii_hexdigit)
+                {
+                    self.cursor = end;
+                    true
+                } else {
+                    self.cursor = digits_start;
+                    while self.cursor < self.source.len()
+                        && self.bytes()[self.cursor].is_ascii_hexdigit()
+                    {
+                        self.cursor += 1;
+                    }
+                    self.problem(
+                        LexDiagnosticKind::InvalidEscape,
+                        start,
+                        self.cursor.max(start + 2),
+                    );
+                    false
+                }
             }
             b'\'' | b'v' => {
                 self.cursor += 1;
@@ -744,7 +789,7 @@ impl<'source> Lexer<'source> {
             }
         }
         if !saw_digit {
-            self.cursor = (cursor + 1).max(start + 1).min(self.source.len());
+            self.cursor = cursor.max(next_boundary(self.source, start));
             self.push(SyntaxKind::Error, start, self.cursor);
             self.problem(LexDiagnosticKind::UnexpectedCharacter, start, self.cursor);
             self.mark_last_error();
@@ -851,7 +896,6 @@ impl<'source> Lexer<'source> {
     /// JSON5's `\\u{1F600}` form: braces, one to six hex digits, no leading
     /// `+`/`-`, and a code point that actually exists.
     fn scan_braced_unicode_escape(&mut self, start: usize) -> bool {
-        let open = self.cursor;
         self.cursor += 1;
         let digits_start = self.cursor;
         while self
@@ -863,11 +907,7 @@ impl<'source> Lexer<'source> {
         }
         let digits = self.cursor - digits_start;
         if self.bytes().get(self.cursor) != Some(&b'}') || digits == 0 || digits > 6 {
-            self.problem(
-                LexDiagnosticKind::InvalidUnicodeEscape,
-                start,
-                self.cursor.max(open + 2),
-            );
+            self.problem(LexDiagnosticKind::InvalidUnicodeEscape, start, self.cursor);
             return false;
         }
         self.cursor += 1;
@@ -1166,6 +1206,26 @@ mod tests {
             );
         }
         assert!(lex("1x").has_errors());
+    }
+
+    #[test]
+    fn json5_recovers_at_utf8_boundaries() {
+        for source in ["+é", ".Ж", r#""\u{😀}""#] {
+            let lexed = lex_with(source, LexerOptions::json5());
+            assert!(lexed.has_errors(), "{source}");
+            let rebuilt: String = lexed
+                .tokens()
+                .iter()
+                .map(|token| token.text(source).unwrap())
+                .collect();
+            assert_eq!(rebuilt, source);
+            assert!(
+                lexed
+                    .diagnostics()
+                    .iter()
+                    .all(|d| d.span.is_valid_for(source))
+            );
+        }
     }
 
     #[test]

@@ -325,7 +325,15 @@ impl<'source> Number<'source> {
         }
         let value: f64 = self.raw.parse().map_err(|_| NumberError::InvalidFloat)?;
         if value.is_finite() {
-            if value == 0.0 && self.raw.bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
+            // A zero exponent or zero fractional digits are still exactly zero:
+            // only a non-zero mantissa can underflow to zero.
+            let mantissa = self
+                .raw
+                .trim_start_matches('-')
+                .split(['e', 'E'])
+                .next()
+                .unwrap_or(self.raw);
+            if value == 0.0 && mantissa.bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
                 Err(NumberError::Underflow)
             } else {
                 Ok(value)
@@ -431,6 +439,15 @@ mod tests {
             valid: true,
         };
         assert_eq!(tiny.as_f64(), Err(NumberError::Underflow));
+
+        for raw in ["0e5", "0.0e9999", "0.000e-999", "-0.0e5"] {
+            let exact_zero = Number {
+                raw,
+                span: Span::new(0, raw.len()),
+                valid: true,
+            };
+            assert_eq!(exact_zero.as_f64(), Ok(0.0), "{raw}");
+        }
 
         let decimal = Number {
             raw: "1.0",

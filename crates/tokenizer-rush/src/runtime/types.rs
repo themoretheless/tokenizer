@@ -777,6 +777,7 @@ impl<'s> Value<'s> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Closure<'s> {
     pub(super) module: Option<&'s str>,
+    pub(super) source: &'s str,
     pub(super) parameters: Vec<Expr<'s>>,
     pub(super) parameter_types: Vec<Option<ValueType>>,
     pub(super) result_type: Option<ValueType>,

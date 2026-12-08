@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use crate::{
     LexToken, LexerOptions, Parse, ParseOptions, SemanticKind, SyntaxKind, TokenFlags, lex_with,
-    parse_jsonl, parse_with, tokenize_with,
+    parse_with, tokenize_with,
 };
 use themoretheless_tokenizer_core::{
     Capabilities, DialectDescriptor, DialectId, HostAnalysisOptions, HostDiagnostic, HostError,
@@ -47,6 +47,19 @@ pub static DESCRIPTOR: LanguageDescriptor = LanguageDescriptor {
 
 pub static ENGINE: JsonHost = JsonHost;
 
+fn bounded_lexer_options(base: LexerOptions, opts: &HostAnalysisOptions) -> LexerOptions {
+    base.max_tokens(opts.limits.max_tokens)
+        .max_diagnostics(opts.limits.max_diagnostics)
+        .max_input_bytes(opts.limits.max_input_bytes)
+}
+
+fn bounded_parse_options(base: ParseOptions, opts: &HostAnalysisOptions) -> ParseOptions {
+    base.max_tokens(opts.limits.max_tokens)
+        .max_diagnostics(opts.limits.max_diagnostics)
+        .max_depth(opts.limits.max_depth)
+        .max_input_bytes(opts.limits.max_input_bytes)
+}
+
 impl HostLanguage for JsonHost {
     fn descriptor(&self) -> &'static LanguageDescriptor {
         &DESCRIPTOR
@@ -54,11 +67,11 @@ impl HostLanguage for JsonHost {
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
         let dialect = self.check_entry(source, opts)?;
-        let options = match dialect {
+        let base = match dialect {
             DialectId::JSONC => LexerOptions::jsonc(),
             _ => LexerOptions::strict(),
         };
-        let result = lex_with(source, options);
+        let result = lex_with(source, bounded_lexer_options(base, opts));
         let mut tokens = Vec::with_capacity(result.tokens().len());
         for token in result.tokens() {
             tokens.push(HostToken {
@@ -90,11 +103,11 @@ impl HostLanguage for JsonHost {
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
         let dialect = self.check_entry(source, opts)?;
-        let options = match dialect {
+        let base = match dialect {
             DialectId::JSONC => ParseOptions::jsonc(),
             _ => ParseOptions::strict(),
         };
-        let result = tokenize_with(source, options);
+        let result = tokenize_with(source, bounded_parse_options(base, opts));
         let mut tokens = Vec::with_capacity(result.tokens.len());
         for token in &result.tokens {
             tokens.push(HostToken {
@@ -288,8 +301,12 @@ pub static JSON5_DESCRIPTOR: LanguageDescriptor = language_descriptor(
         .union(Capabilities::VALIDATE),
 );
 
-fn json5_tokenization(source: &str, semantic: bool) -> HostTokenization {
-    let parsed = parse_with(source, ParseOptions::json5());
+fn json5_tokenization(
+    source: &str,
+    semantic: bool,
+    opts: &HostAnalysisOptions,
+) -> HostTokenization {
+    let parsed = parse_with(source, bounded_parse_options(ParseOptions::json5(), opts));
     let mut tokens = Vec::with_capacity(parsed.lexed().tokens().len());
     push_parse(&parsed, 0, &mut tokens, semantic);
     let mut diagnostics = Vec::with_capacity(parsed.diagnostics().len());
@@ -308,7 +325,7 @@ impl HostLanguage for Json5Host {
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(json5_tokenization(source, false))
+        Ok(json5_tokenization(source, false, opts))
     }
 
     fn semantic_tokens(
@@ -317,7 +334,7 @@ impl HostLanguage for Json5Host {
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(json5_tokenization(source, true))
+        Ok(json5_tokenization(source, true, opts))
     }
 
     fn diagnose(
@@ -350,15 +367,24 @@ pub static JSONL_DESCRIPTOR: LanguageDescriptor = language_descriptor(
         .union(Capabilities::VALIDATE),
 );
 
-fn jsonl_tokenization(source: &str, semantic: bool) -> HostTokenization {
-    let document = parse_jsonl(source);
+fn jsonl_tokenization(
+    source: &str,
+    semantic: bool,
+    opts: &HostAnalysisOptions,
+) -> HostTokenization {
+    let document =
+        crate::parse_records(source, bounded_parse_options(ParseOptions::strict(), opts));
     let records = document.records();
     let breaks = document.line_breaks();
     let est_tokens: usize = records
         .iter()
         .map(|r| r.parsed().lexed().tokens().len())
         .sum::<usize>()
-        + breaks.len();
+        .saturating_add(breaks.len())
+        // Never reserve more than the output budget before truncation; a
+        // token-dense document would otherwise allocate its full token vector
+        // just to cut it down afterwards.
+        .min(opts.limits.max_tokens.saturating_add(1));
     let mut tokens = Vec::with_capacity(est_tokens);
     let mut diagnostics = Vec::new();
 
@@ -382,15 +408,99 @@ fn jsonl_tokenization(source: &str, semantic: bool) -> HostTokenization {
         } else {
             let record = &records[rec_idx];
             push_parse(record.parsed(), record.span.start, &mut tokens, semantic);
-            push_diagnostics(record.parsed(), record.span.start, &mut diagnostics);
             rec_idx += 1;
         }
+    }
+
+    // `Jsonl::diagnostics` already carries every record diagnostic in document
+    // coordinates, plus document-level limit markers; use it as the single
+    // source of truth instead of re-emitting per-record messages.
+    for diagnostic in document.diagnostics() {
+        diagnostics.push(HostDiagnostic {
+            code: Cow::Borrowed(diagnostic.kind.code()),
+            message: Cow::Owned(diagnostic.kind.to_string()),
+            span: HostSpan::from(diagnostic.span),
+            severity: Severity::Error,
+        });
+    }
+
+    // The record loop can stop early or skip records once the diagnostic budget
+    // is spent, which leaves holes in the stream; the lossless contract wants
+    // every byte covered, so each hole becomes one `error` token.
+    let mut covered: Vec<HostToken> = Vec::with_capacity(tokens.len());
+    let mut cursor = 0_usize;
+    let mut holey = false;
+    for token in tokens.drain(..) {
+        if token.span.start > cursor {
+            holey = true;
+            covered.push(HostToken {
+                kind: Cow::Borrowed("error"),
+                span: HostSpan {
+                    start: cursor,
+                    end: token.span.start,
+                },
+                error: true,
+            });
+        }
+        cursor = cursor.max(token.span.end);
+        covered.push(token);
+    }
+    if cursor < source.len() {
+        holey = true;
+        covered.push(HostToken {
+            kind: Cow::Borrowed("error"),
+            span: HostSpan {
+                start: cursor,
+                end: source.len(),
+            },
+            error: true,
+        });
+    }
+    tokens = covered;
+
+    let mut truncated = false;
+    let token_limit = opts.limits.max_tokens;
+    if tokens.len() > token_limit {
+        let start = tokens
+            .get(token_limit)
+            .map_or(0, |token| token.span.start)
+            .min(source.len());
+        tokens.truncate(token_limit);
+        tokens.push(HostToken {
+            kind: Cow::Borrowed("error"),
+            span: HostSpan {
+                start,
+                end: source.len(),
+            },
+            error: true,
+        });
+        diagnostics.push(HostDiagnostic {
+            code: Cow::Borrowed("token-limit-exceeded"),
+            message: Cow::Borrowed("the configured JSONL token limit was exceeded"),
+            span: HostSpan {
+                start,
+                end: source.len(),
+            },
+            severity: Severity::Error,
+        });
+        truncated = true;
+    }
+    let diagnostic_limit = opts.limits.max_diagnostics;
+    if diagnostics.len() > diagnostic_limit {
+        diagnostics.truncate(diagnostic_limit);
+        diagnostics.push(HostDiagnostic {
+            code: Cow::Borrowed("too-many-diagnostics"),
+            message: Cow::Borrowed("additional diagnostics were omitted"),
+            span: HostSpan { start: 0, end: 0 },
+            severity: Severity::Error,
+        });
+        truncated = true;
     }
 
     HostTokenization {
         tokens,
         diagnostics,
-        valid: document.is_valid(),
+        valid: document.is_valid() && !truncated && !holey,
     }
 }
 
@@ -401,7 +511,7 @@ impl HostLanguage for JsonlHost {
 
     fn lex(&self, source: &str, opts: &HostAnalysisOptions) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(jsonl_tokenization(source, false))
+        Ok(jsonl_tokenization(source, false, opts))
     }
 
     fn semantic_tokens(
@@ -410,7 +520,7 @@ impl HostLanguage for JsonlHost {
         opts: &HostAnalysisOptions,
     ) -> Result<HostTokenization, HostError> {
         let _ = self.check_entry(source, opts)?;
-        Ok(jsonl_tokenization(source, true))
+        Ok(jsonl_tokenization(source, true, opts))
     }
 
     fn diagnose(
@@ -419,5 +529,162 @@ impl HostLanguage for JsonlHost {
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
         Ok(self.lex(source, opts)?.diagnostics)
+    }
+}
+
+#[cfg(test)]
+mod host_limit_tests {
+    use super::*;
+    use themoretheless_tokenizer_core::InputLimits;
+    use themoretheless_tokenizer_core::verify_lossless_spans;
+
+    #[test]
+    fn host_honours_token_diagnostic_and_depth_limits() {
+        let opts = HostAnalysisOptions {
+            limits: InputLimits::conservative()
+                .max_tokens(2)
+                .max_diagnostics(1)
+                .max_depth(1),
+            ..HostAnalysisOptions::default()
+        };
+
+        let lexed = ENGINE.lex("[1,2,3,4,5,6]", &opts).unwrap();
+        assert!(
+            lexed.tokens.len() <= 3,
+            "token cap leaked: {}",
+            lexed.tokens.len()
+        );
+        assert!(
+            lexed
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "token-limit-exceeded")
+        );
+
+        let nested = format!("{}0{}", "[".repeat(10), "]".repeat(10));
+        let semantic = ENGINE.semantic_tokens(&nested, &opts).unwrap();
+        assert!(!semantic.valid);
+        assert!(
+            semantic
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "nesting-limit-exceeded"),
+            "expected nesting-limit, got {:?}",
+            semantic
+                .diagnostics
+                .iter()
+                .map(|d| d.code.as_ref())
+                .collect::<Vec<_>>()
+        );
+
+        let json5 = JSON5_ENGINE.semantic_tokens(&nested, &opts).unwrap();
+        assert!(!json5.valid);
+        assert!(
+            json5
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "nesting-limit-exceeded")
+        );
+
+        let mut jsonl_opts = opts.clone();
+        jsonl_opts.limits.max_diagnostics = 16;
+        let jsonl = JSONL_ENGINE.lex(&"\n".repeat(100), &jsonl_opts).unwrap();
+        assert!(jsonl.tokens.len() <= 3, "{}", jsonl.tokens.len());
+        assert!(jsonl.diagnostics.len() <= 17, "{}", jsonl.diagnostics.len());
+        assert!(!jsonl.valid);
+        assert!(
+            jsonl
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "token-limit-exceeded")
+        );
+    }
+
+    #[test]
+    fn a_capped_stream_reports_the_limit_once() {
+        use themoretheless_tokenizer_core::TokenLayer;
+        let opts = HostAnalysisOptions {
+            limits: InputLimits::conservative().max_tokens(2),
+            ..HostAnalysisOptions::default()
+        };
+        for engine in [&ENGINE as &dyn HostLanguage, &JSON5_ENGINE] {
+            let result = engine
+                .tokenize_layer("[1,2,3,4,5,6]", &opts, TokenLayer::Syntax)
+                .unwrap();
+            assert!(result.tokens.len() <= 3, "{}", result.tokens.len());
+            let cover = result.tokens.last().expect("cover");
+            assert_eq!(cover.kind.as_ref(), "error");
+            assert!(cover.error, "the cover token must be flagged as an error");
+            assert_eq!(
+                result
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.code == "token-limit-exceeded")
+                    .count(),
+                1,
+                "{:?}",
+                result
+                    .diagnostics
+                    .iter()
+                    .map(|d| d.code.as_ref())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn jsonl_host_covers_every_byte_under_a_tight_budget() {
+        for (label, source, limits) in [
+            (
+                "line budget",
+                "\n".repeat(100),
+                InputLimits::conservative()
+                    .max_tokens(2)
+                    .max_diagnostics(16),
+            ),
+            (
+                "dropped records",
+                "{\n".repeat(60),
+                InputLimits::conservative()
+                    .max_tokens(64)
+                    .max_diagnostics(2),
+            ),
+            (
+                "zero tokens",
+                "1\n2\n3\n".repeat(12),
+                InputLimits::conservative().max_tokens(0),
+            ),
+            (
+                // The truncated line itself starts with a multi-byte
+                // character, so the marker must round up past it.
+                "multi-byte line after the budget",
+                "1\n\u{e9}x\n".to_string(),
+                InputLimits::conservative().max_tokens(1).max_diagnostics(4),
+            ),
+        ] {
+            let opts = HostAnalysisOptions {
+                limits,
+                ..HostAnalysisOptions::default()
+            };
+            let lexed = JSONL_ENGINE.lex(&source, &opts).unwrap();
+            for diagnostic in &lexed.diagnostics {
+                let span = Span::new(diagnostic.span.start, diagnostic.span.end);
+                assert!(
+                    span.is_valid_for(&source),
+                    "{label}: diagnostic {diagnostic:?} splits a character in {source:?}"
+                );
+            }
+            let spans: Vec<Span> = lexed
+                .tokens
+                .iter()
+                .map(|token| Span::new(token.span.start, token.span.end))
+                .collect();
+            let violation = verify_lossless_spans(&source, spans.clone()).err();
+            assert_eq!(
+                violation.map(|failure| format!("{failure:?}")),
+                None,
+                "{label}: {spans:?}"
+            );
+        }
     }
 }

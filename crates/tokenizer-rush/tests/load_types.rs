@@ -11,7 +11,7 @@ fn loading_checks_unexecuted_code() {
         ),
         ("fn unused() { return 'text' - 1 }", "arithmetic-operands"),
         ("false and (1 + true == 2)", "arithmetic-operands"),
-        ("if false { [1] + [2] }", "arithmetic-operands"),
+        ("if false { [1] - [2] }", "arithmetic-operands"),
     ] {
         let analysis = analyze_calls(source);
         assert!(
@@ -32,6 +32,7 @@ fn known_locals_propagate_into_operations() {
     for source in [
         "let x = 1; let y = x + 2; fn f(n: number) -> number { return n }; f(y)",
         "'hello' + ' world'",
+        "[1] + [2]",
         "vec3(1,2,3) * 2",
         "degrees(90) + degrees(45)",
         "fn f(x) { return x + 1 }; f(2)",

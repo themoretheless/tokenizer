@@ -680,3 +680,125 @@ fn rgba_hex_colors_safe_ranges_and_nested_struct_contracts_work() {
     .unwrap();
     assert_eq!(tok_val, json!(16.0));
 }
+
+#[test]
+fn deeply_nested_type_annotations_are_rejected_instead_of_overflowing() {
+    let source = format!(
+        "component C {{ prop x: {}String{} = []; Text {{ text: String(props.x); }} }}",
+        "List<".repeat(5_000),
+        ">".repeat(5_000)
+    );
+    let error = parse(&source).expect_err("deep type must be rejected");
+    assert!(
+        error.message.contains("глубины типа"),
+        "unexpected error: {}",
+        error.message
+    );
+    let shallow = format!(
+        "component C {{ prop x: {}String{} = []; Text {{ text: String(props.x); }} }}",
+        "List<".repeat(8),
+        ">".repeat(8)
+    );
+    assert!(parse(&shallow).is_ok());
+}
+
+#[test]
+fn unicode_colors_and_huge_ranges_report_diagnostics_instead_of_panicking() {
+    let mut resolver = |_: &str, _: bool| Ok(serde_json::Value::Null);
+    for expression in ["alpha('#€', 0.5)", "invert('#éé')", "mix('#😀😀', '#fff')"] {
+        let ast = parse_expression(expression).unwrap();
+        let error = evaluate::evaluate(&ast, &mut resolver).expect_err(expression);
+        assert_eq!(error.code, "invalid-color", "{expression}: {error:?}");
+    }
+    for expression in ["range(-1e300, 1e300)", "0..=1e300", "-1e300..0"] {
+        let ast = parse_expression(expression).unwrap();
+        let error = evaluate::evaluate(&ast, &mut resolver).expect_err(expression);
+        assert_eq!(error.code, "size-limit", "{expression}: {error:?}");
+    }
+    let ast = parse_expression("range(0, 3)").unwrap();
+    assert_eq!(
+        evaluate::evaluate(&ast, &mut resolver).unwrap(),
+        serde_json::json!([0, 1, 2])
+    );
+}
+
+#[test]
+fn deeply_nested_control_nodes_are_rejected_instead_of_overflowing() {
+    let mut chain = String::from("component C { ");
+    for _ in 0..4_000 {
+        chain.push_str("if true {} else ");
+    }
+    chain.push_str("{ } }");
+    let error = parse(&chain).expect_err("a deep else-if chain must be rejected");
+    assert!(
+        error.message.contains("глубины вложенности"),
+        "unexpected error: {}",
+        error.message
+    );
+
+    let mut shallow = String::from("component C { ");
+    for _ in 0..10 {
+        shallow.push_str("if true {} else ");
+    }
+    shallow.push_str("{ } }");
+    assert!(parse(&shallow).is_ok(), "{shallow}");
+
+    // `match` re-enters `child()` through its branch children, a second
+    // recursion path that `node()` never counted.
+    let mut nested = String::from("component C { ");
+    nested.push_str(&"match props.x { A => { ".repeat(4_000));
+    nested.push_str(&"} }".repeat(4_000));
+    nested.push_str(" }");
+    let error = parse(&nested).expect_err("deeply nested matches must be rejected");
+    assert!(
+        error.message.contains("глубины вложенности"),
+        "unexpected error: {}",
+        error.message
+    );
+}
+
+#[test]
+fn sort_by_is_deterministic_when_keys_are_incomparable() {
+    // Numbers sort numerically and strings lexicographically, as before.
+    let mut numbers = |_: &str, _: bool| Ok(json!([3, 1, 2]));
+    let sorted =
+        evaluate::evaluate(&parse_expression("sortBy(state.x)").unwrap(), &mut numbers).unwrap();
+    assert_eq!(sorted, json!([1, 2, 3]));
+    let mut strings = |_: &str, _: bool| Ok(json!(["b", "a"]));
+    let sorted =
+        evaluate::evaluate(&parse_expression("sortBy(state.x)").unwrap(), &mut strings).unwrap();
+    assert_eq!(sorted, json!(["a", "b"]));
+
+    // `compare` cannot order a number against a missing key; the sort must
+    // still terminate with a stable, deterministic order and keep every item.
+    let items: Vec<Value> = (0..64)
+        .map(|i| {
+            if i % 2 == 0 {
+                json!({"k": i})
+            } else {
+                json!({"j": i})
+            }
+        })
+        .collect();
+    let mut mixed = |path: &str, _: bool| {
+        assert_eq!(path, "state.items");
+        Ok(Value::Array(items.clone()))
+    };
+    let sorted = evaluate::evaluate(
+        &parse_expression("sortBy(state.items, 'k')").unwrap(),
+        &mut mixed,
+    )
+    .unwrap();
+    let sorted = sorted.as_array().unwrap();
+    assert_eq!(sorted.len(), 64);
+    let keys: Vec<_> = sorted
+        .iter()
+        .map(|item| item.get("k").cloned().unwrap_or(Value::Null))
+        .collect();
+    let present: Vec<_> = keys.iter().filter_map(Value::as_u64).collect();
+    assert_eq!(present, (0..64).step_by(2).collect::<Vec<_>>());
+    assert!(
+        keys.iter().take(32).all(Value::is_null),
+        "missing keys must sort as one deterministic group: {sorted:?}"
+    );
+}

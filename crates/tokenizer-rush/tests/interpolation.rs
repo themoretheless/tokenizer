@@ -1,4 +1,4 @@
-use themoretheless_tokenizer_rush::{Value, evaluate, format_source};
+use themoretheless_tokenizer_rush::{Value, evaluate, format_source, parse};
 
 fn run(source: &str) -> Value<'_> {
     evaluate(source, 10000).expect("Evaluation failed")
@@ -88,4 +88,20 @@ fn test_format_source_preserves_interpolation() {
     let code = "let x = 10\nlet msg = f\"Value: {x + 1} and {{raw}}\"\n";
     let formatted = format_source(code).expect("Format failed");
     assert!(formatted.contains("f\"Value: {x + 1} and {{raw}}\""));
+}
+
+#[test]
+fn malformed_interpolation_is_rejected_before_formatting() {
+    for source in [
+        r#"f"unclosed {n""#,
+        r#"f"empty {} here""#,
+        r#"f"binding {let x = 1}""#,
+    ] {
+        let parsed = parse(source);
+        assert!(!parsed.is_valid(), "analysis accepted: {source}");
+        assert!(
+            format_source(source).is_err(),
+            "formatter accepted: {source}"
+        );
+    }
 }
