@@ -82,6 +82,11 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The Forma host adapter reports checker diagnostics with their own severity.
+  It classified errors by an `incompatible-`/`unknown-` prefix, so
+  `invalid-range`, `out-of-range` and `missing-required-prop` reached hosts as
+  warnings while the document stayed `valid: true`; warnings now keep their
+  warning severity and a checker error marks the document invalid.
 - Forma `#[sealed]` narrowing no longer depends on declaration order. A default
   that reads another prop (`prop b: String? = props.a`) was narrowed only when
   `a` happened to be declared first, so the same component accepted an explicit
