@@ -87,6 +87,7 @@ vtt = ["srt"]
 json5 = ["json"]
 jsonl = ["json"]
 rush = ["dep:themoretheless-tokenizer-rush"]
+rush-jit = ["rush", "themoretheless-tokenizer-rush/jit"]
 
 # Consolidated table-driven programming & query languages (`crates/tokenizer-languages`)
 sql = ["dep:themoretheless-tokenizer-languages", "themoretheless-tokenizer-languages/sql"]

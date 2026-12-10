@@ -40,6 +40,7 @@ pub(super) struct VmRegions {
     pub(super) persistent: Vec<(String, VmRegionFrame)>,
     pub(super) frame_pool: Vec<VmRegionFrame>,
     pub(super) stats: Vec<RegionStats>,
+    pub(super) last_stats_idx: Option<usize>,
     pub(super) next_id: u32,
     pub(super) reusable_slots: usize,
     pub(super) tracked_stack_cells: usize,
@@ -56,8 +57,17 @@ impl VmRegions {
         !self.active.is_empty() || !self.persistent.is_empty()
     }
 
+    #[inline]
     fn stats_index(&mut self, name: Option<&str>) -> usize {
-        match self
+        if let Some(idx) = self.last_stats_idx
+            && self
+                .stats
+                .get(idx)
+                .is_some_and(|entry| entry.name.as_deref() == name)
+        {
+            return idx;
+        }
+        let index = match self
             .stats
             .iter()
             .position(|entry| entry.name.as_deref() == name)
@@ -71,7 +81,9 @@ impl VmRegions {
                 });
                 index
             }
-        }
+        };
+        self.last_stats_idx = Some(index);
+        index
     }
 
     fn mint_frame(

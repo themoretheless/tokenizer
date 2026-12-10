@@ -25,6 +25,7 @@ mod format;
 pub use format::{FormatError, format_source};
 mod lexer;
 mod parser;
+mod simd_scan;
 mod string_literal;
 pub use ast::*;
 
@@ -56,6 +57,8 @@ pub(crate) mod memory;
 pub(crate) mod ops;
 #[cfg(feature = "runtime")]
 mod runtime;
+#[cfg(feature = "runtime")]
+pub(crate) mod simd_math;
 #[cfg(feature = "runtime")]
 pub use runtime::{
     CallFrame, CancellationToken, Closure, CoroutineId, CoroutineScheduler, CoroutineState,

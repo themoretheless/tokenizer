@@ -31,13 +31,10 @@ pub(crate) fn run(source: &str, limits: InputLimits) -> (Lexed, bool) {
             i = source.len();
             kind = SyntaxKind::Error;
         } else if c.is_ascii_whitespace() {
-            i += c.len_utf8();
-            while i < source.len() && source.as_bytes()[i].is_ascii_whitespace() {
-                i += 1;
-            }
+            i = crate::simd_scan::skip_ascii_whitespace(source.as_bytes(), i + c.len_utf8());
             kind = SyntaxKind::Whitespace;
         } else if rest.starts_with("//") || (i == 0 && rest.starts_with("#!")) {
-            i += rest.find(['\r', '\n']).unwrap_or(rest.len());
+            i = crate::simd_scan::find_line_break(source.as_bytes(), i);
             kind = SyntaxKind::LineComment;
         } else if let Some(comment) = rest.strip_prefix("/*") {
             if let Some(end) = comment.find("*/") {
@@ -61,14 +58,40 @@ pub(crate) fn run(source: &str, limits: InputLimits) -> (Lexed, bool) {
             };
             i += 1;
             let mut closed = false;
-            let mut brace_depth: usize = 0;
-            while i < source.len() {
-                let next = source[i..].chars().next().unwrap();
-                if matches!(next, '\n' | '\r') {
-                    break;
+            if !is_format {
+                let bytes = source.as_bytes();
+                let quote_byte = quote as u8;
+                while i < bytes.len() {
+                    i = crate::simd_scan::scan_plain_string(bytes, i, quote_byte);
+                    if i >= bytes.len() {
+                        break;
+                    }
+                    let b = bytes[i];
+                    if b == b'\n' || b == b'\r' {
+                        break;
+                    }
+                    i += 1;
+                    if b == quote_byte {
+                        closed = true;
+                        break;
+                    }
+                    // b == b'\\'
+                    if i < bytes.len() {
+                        let escaped = source[i..].chars().next().unwrap();
+                        if matches!(escaped, '\n' | '\r') {
+                            break;
+                        }
+                        i += escaped.len_utf8();
+                    }
                 }
-                i += next.len_utf8();
-                if is_format {
+            } else {
+                let mut brace_depth: usize = 0;
+                while i < source.len() {
+                    let next = source[i..].chars().next().unwrap();
+                    if matches!(next, '\n' | '\r') {
+                        break;
+                    }
+                    i += next.len_utf8();
                     if brace_depth > 0 && (next == '"' || next == '\'') {
                         let inner_quote = next;
                         while i < source.len() {
@@ -102,17 +125,17 @@ pub(crate) fn run(source: &str, limits: InputLimits) -> (Lexed, bool) {
                         }
                         continue;
                     }
-                }
-                if next == quote && brace_depth == 0 {
-                    closed = true;
-                    break;
-                }
-                if next == '\\' && i < source.len() {
-                    let escaped = source[i..].chars().next().unwrap();
-                    if matches!(escaped, '\n' | '\r') {
+                    if next == quote && brace_depth == 0 {
+                        closed = true;
                         break;
                     }
-                    i += escaped.len_utf8();
+                    if next == '\\' && i < source.len() {
+                        let escaped = source[i..].chars().next().unwrap();
+                        if matches!(escaped, '\n' | '\r') {
+                            break;
+                        }
+                        i += escaped.len_utf8();
+                    }
                 }
             }
             if !closed {
@@ -205,20 +228,16 @@ pub(crate) fn run(source: &str, limits: InputLimits) -> (Lexed, bool) {
         } else if c.is_alphabetic() || c == '_' || c == '$' {
             i += c.len_utf8();
             let bytes = source.as_bytes();
-            while i < bytes.len() {
-                let b = bytes[i];
-                if b.is_ascii_alphanumeric() || b == b'_' {
-                    i += 1;
-                } else if !b.is_ascii() {
+            loop {
+                i = crate::simd_scan::skip_ascii_ident_continue(bytes, i);
+                if i < bytes.len() && !bytes[i].is_ascii() {
                     let ch = source[i..].chars().next().unwrap();
                     if ch.is_alphanumeric() {
                         i += ch.len_utf8();
-                    } else {
-                        break;
+                        continue;
                     }
-                } else {
-                    break;
                 }
+                break;
             }
             let text = &source[start..i];
             if text == "$" {

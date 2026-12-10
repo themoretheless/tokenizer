@@ -180,24 +180,64 @@ fn bench_case<F: FnMut() -> f64>(spec: BenchSpec<F>) {
     );
 
     let rust_us = measure(rust_iters, native_fn);
-    let vm_us = measure(vm_iters, || value_as_f64(&vm.execute(budget).unwrap()));
-    let ast_us = measure(ast_iters, || {
-        value_as_f64(&ast.run(budget, &cancel, &[]).unwrap())
-    });
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    {
+        assert!(
+            vm.compile_jit(),
+            "{name}: expected JIT compilation to succeed"
+        );
+        let jit_val = value_as_f64(&vm.execute(budget).expect("JIT execution succeeds"));
+        assert!(
+            (expected - jit_val).abs() < 1e-9,
+            "{name}: Rust={expected} vs JIT={jit_val}"
+        );
+        let jit_iters = (rust_iters / 2).max(100);
+        let jit_us = measure(jit_iters, || value_as_f64(&vm.execute(budget).unwrap()));
+        let vm_us = measure(vm_iters, || value_as_f64(&vm.execute_vm(budget).unwrap()));
+        let ast_us = measure(ast_iters, || {
+            value_as_f64(&ast.run(budget, &cancel, &[]).unwrap())
+        });
+        let jit_compile_us = measure(compile_iters, || {
+            let prog = BytecodeProgram::compile(black_box(source)).unwrap();
+            assert!(prog.compile_jit());
+            prog
+        });
+        let vm_compile_us = measure(compile_iters, || {
+            BytecodeProgram::compile(black_box(source)).unwrap()
+        });
+        let ast_compile_us = measure(compile_iters, || {
+            Program::compile(black_box(source)).unwrap()
+        });
 
-    let vm_compile_us = measure(compile_iters, || {
-        BytecodeProgram::compile(black_box(source)).unwrap()
-    });
-    let ast_compile_us = measure(compile_iters, || {
-        Program::compile(black_box(source)).unwrap()
-    });
+        println!(
+            "{name}\t{rust_us:.4}\t{jit_us:.4}\t{vm_us:.3}\t{ast_us:.3}\t{:.2}x\t{:.1}x\t{:.1}x\t{jit_compile_us:.2}\t{vm_compile_us:.2}\t{ast_compile_us:.2}",
+            jit_us / rust_us,
+            vm_us / jit_us,
+            vm_us / rust_us,
+        );
+    }
 
-    println!(
-        "{name}\t{rust_us:.4}\t{vm_us:.3}\t{ast_us:.3}\t{:.1}x\t{:.1}x\t{:.2}x\t{vm_compile_us:.2}\t{ast_compile_us:.2}",
-        vm_us / rust_us,
-        ast_us / rust_us,
-        ast_us / vm_us,
-    );
+    #[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
+    {
+        let vm_us = measure(vm_iters, || value_as_f64(&vm.execute_vm(budget).unwrap()));
+        let ast_us = measure(ast_iters, || {
+            value_as_f64(&ast.run(budget, &cancel, &[]).unwrap())
+        });
+
+        let vm_compile_us = measure(compile_iters, || {
+            BytecodeProgram::compile(black_box(source)).unwrap()
+        });
+        let ast_compile_us = measure(compile_iters, || {
+            Program::compile(black_box(source)).unwrap()
+        });
+
+        println!(
+            "{name}\t{rust_us:.4}\t{vm_us:.3}\t{ast_us:.3}\t{:.1}x\t{:.1}x\t{:.2}x\t{vm_compile_us:.2}\t{ast_compile_us:.2}",
+            vm_us / rust_us,
+            ast_us / rust_us,
+            ast_us / vm_us,
+        );
+    }
 }
 
 fn main() {
@@ -213,6 +253,11 @@ fn main() {
         std::env::consts::ARCH,
         std::env::var_os("RUSH_BENCH_CPU_TIME").is_some(),
     );
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    println!(
+        "scenario\tRust (us)\tJIT (us)\tVM (us)\tAST (us)\tJIT/Rust\tVM/JIT\tVM/Rust\tJIT compile (us)\tVM compile (us)\tAST compile (us)"
+    );
+    #[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
     println!(
         "scenario\tRust (us)\tVM (us)\tAST (us)\tVM/Rust\tAST/Rust\tAST/VM\tVM compile (us)\tAST compile (us)"
     );

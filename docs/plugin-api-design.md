@@ -1,10 +1,10 @@
 # Plugin API design: multi-language syntax engines
 
-**Status:** design contract (synthesized from ~40 plan-agent API slices + existing crate surface)  
-**Package today:** `themoretheless-tokenizer` (single crate: JSON full engine + URL highlight/validate)  
-**Target:** workspace of `tokenizer-core` + one crate per language + thin facade
+**Status:** design contract (implemented across Wave 0–7 workspace; deferred extensions tracked in [`../PLAN.md`](../PLAN.md))
 
-This document is the API source of truth for the plugin architecture. It is design only; no implementation is implied beyond what already ships.
+**Workspace today:** `tokenizer-core` + engine crates (71 registered engines across languages, formats, Rush and Forma) + thin `themoretheless-tokenizer` facade
+
+This document is the API source of truth for the implemented plugin architecture; deferred future extensions are tracked in [`../PLAN.md`](../PLAN.md).
 
 ---
 

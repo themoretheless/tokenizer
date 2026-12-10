@@ -1616,8 +1616,10 @@ before entering a function body.
 
 Use `Program::compile_strict` for one script, `validate_strict_modules` for a registered
 project, or `rush --check main.r --strict --module model=model.r`. Ordinary compilation
-retains dynamic compatibility. Generic and higher-order function contracts remain outside
-this strict mode; use explicit supported value annotations at dynamic boundaries.
+retains dynamic compatibility. Generic contracts and automatic callback inference for
+`map`/`filter`/`fold` remain outside this strict mode; explicit `Fn[tuple[T, ...], R]`
+annotations on user-defined and host higher-order functions are supported and checked
+before execution. Use explicit supported value annotations at dynamic boundaries.
 
 `analyze_editor_project`, `import_completions` and `rename_project_symbol` expose project
 navigation, module completion and checked edits spanning `.r` documents. References carry

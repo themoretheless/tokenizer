@@ -14,11 +14,39 @@ use std::sync::{
 };
 use themoretheless_tokenizer_core::Span;
 
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VecLen {
+    Zero = 0,
+    One = 1,
+    Two = 2,
+    Three = 3,
+    Four = 4,
+}
+
+impl VecLen {
+    #[inline(always)]
+    const fn as_usize(self) -> usize {
+        self as usize
+    }
+
+    #[inline(always)]
+    const fn from_usize(len: usize) -> Self {
+        match len {
+            0 => Self::Zero,
+            1 => Self::One,
+            2 => Self::Two,
+            3 => Self::Three,
+            _ => Self::Four,
+        }
+    }
+}
+
 /// Unboxed inline numeric vector (`vec2`, `vec3`, `vec4`) stored directly on the stack
 /// without heap allocation.
 #[derive(Clone, Copy)]
 pub struct InlineVec {
-    len: u8,
+    len: VecLen,
     data: [f64; 4],
 }
 
@@ -33,7 +61,7 @@ impl InlineVec {
     #[inline]
     pub const fn new() -> Self {
         Self {
-            len: 0,
+            len: VecLen::Zero,
             data: [0.0; 4],
         }
     }
@@ -41,7 +69,7 @@ impl InlineVec {
     #[inline]
     pub const fn vec2(x: f64, y: f64) -> Self {
         Self {
-            len: 2,
+            len: VecLen::Two,
             data: [x, y, 0.0, 0.0],
         }
     }
@@ -49,7 +77,7 @@ impl InlineVec {
     #[inline]
     pub const fn vec3(x: f64, y: f64, z: f64) -> Self {
         Self {
-            len: 3,
+            len: VecLen::Three,
             data: [x, y, z, 0.0],
         }
     }
@@ -57,7 +85,7 @@ impl InlineVec {
     #[inline]
     pub const fn vec4(x: f64, y: f64, z: f64, w: f64) -> Self {
         Self {
-            len: 4,
+            len: VecLen::Four,
             data: [x, y, z, w],
         }
     }
@@ -69,44 +97,61 @@ impl InlineVec {
         let mut data = [0.0; 4];
         data[..len].copy_from_slice(&slice[..len]);
         Self {
-            len: len as u8,
+            len: VecLen::from_usize(len),
             data,
         }
     }
 
     #[inline]
+    pub(crate) fn from_raw(len: usize, mut data: [f64; 4]) -> Self {
+        let len = len.min(4);
+        for slot in &mut data[len..] {
+            *slot = 0.0;
+        }
+        Self {
+            len: VecLen::from_usize(len),
+            data,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn raw_data(&self) -> &[f64; 4] {
+        &self.data
+    }
+
+    #[inline]
     pub const fn len(&self) -> usize {
-        self.len as usize
+        self.len.as_usize()
     }
 
     #[inline]
     pub const fn is_empty(&self) -> bool {
-        self.len == 0
+        matches!(self.len, VecLen::Zero)
     }
 
     #[inline]
     pub const fn capacity(&self) -> usize {
-        self.len as usize
+        self.len.as_usize()
     }
 
     #[inline]
     pub fn push(&mut self, value: f64) {
-        debug_assert!((self.len as usize) < 4, "InlineVec capacity exceeded");
-        let idx = self.len as usize;
+        let idx = self.len.as_usize();
+        debug_assert!(idx < 4, "InlineVec capacity exceeded");
         if idx < 4 {
             self.data[idx] = value;
-            self.len += 1;
+            self.len = VecLen::from_usize(idx + 1);
         }
     }
 
     #[inline]
     pub fn as_slice(&self) -> &[f64] {
-        &self.data[..self.len as usize]
+        &self.data[..self.len.as_usize()]
     }
 
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [f64] {
-        &mut self.data[..self.len as usize]
+        &mut self.data[..self.len.as_usize()]
     }
 }
 
@@ -249,11 +294,12 @@ pub type RecordShape = Rc<[String]>;
 /// Dense slotted storage for Rush records and struct payloads.
 ///
 /// Field names are stored in a shared sorted [`RecordShape`] (`Rc<[String]>`),
-/// while field values live in a contiguous `Vec<Value<'s>>` indexed by slot position.
+/// while field values live in a copy-on-write `Rc<[Value<'s>]>` indexed by
+/// slot position so cloning records and structs is O(1).
 #[derive(Clone)]
 pub struct RecordMap<'s> {
     shape: RecordShape,
-    values: Vec<Value<'s>>,
+    values: Rc<[Value<'s>]>,
 }
 
 impl<'s> Default for RecordMap<'s> {
@@ -263,17 +309,42 @@ impl<'s> Default for RecordMap<'s> {
     }
 }
 
+fn take_values_vec<'s>(mut values: Rc<[Value<'s>]>) -> Vec<Value<'s>> {
+    if let Some(slice) = Rc::get_mut(&mut values) {
+        let mut out = Vec::with_capacity(slice.len());
+        for slot in slice.iter_mut() {
+            out.push(std::mem::replace(slot, Value::Null));
+        }
+        out
+    } else {
+        values.to_vec()
+    }
+}
+
 impl<'s> RecordMap<'s> {
     #[inline]
     pub fn new() -> Self {
         Self {
             shape: Rc::from([] as [String; 0]),
-            values: Vec::new(),
+            values: Rc::from([] as [Value<'s>; 0]),
         }
     }
 
     #[inline]
     pub fn from_shape_and_values(shape: RecordShape, values: Vec<Value<'s>>) -> Self {
+        debug_assert_eq!(shape.len(), values.len());
+        Self {
+            shape,
+            values: Rc::from(values),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_shape_and_iter(
+        shape: RecordShape,
+        iter: impl ExactSizeIterator<Item = Value<'s>>,
+    ) -> Self {
+        let values: Rc<[Value<'s>]> = iter.collect();
         debug_assert_eq!(shape.len(), values.len());
         Self { shape, values }
     }
@@ -288,13 +359,21 @@ impl<'s> RecordMap<'s> {
         }
         Self {
             shape: Rc::from(keys),
-            values,
+            values: Rc::from(values),
         }
     }
 
     #[inline]
+    fn make_values_mut(&mut self) -> &mut [Value<'s>] {
+        if Rc::get_mut(&mut self.values).is_none() {
+            self.values = Rc::from(&*self.values);
+        }
+        Rc::get_mut(&mut self.values).expect("values Rc is uniquely owned")
+    }
+
+    #[inline]
     pub fn into_parts(self) -> (RecordShape, Vec<Value<'s>>) {
-        (self.shape, self.values)
+        (self.shape, take_values_vec(self.values))
     }
 
     #[inline]
@@ -330,7 +409,7 @@ impl<'s> RecordMap<'s> {
 
     #[inline]
     pub fn values_mut_slice(&mut self) -> &mut [Value<'s>] {
-        &mut self.values
+        self.make_values_mut()
     }
 
     #[inline]
@@ -357,7 +436,7 @@ impl<'s> RecordMap<'s> {
     #[inline]
     pub fn get_mut<Q: AsRef<str> + ?Sized>(&mut self, key: &Q) -> Option<&mut Value<'s>> {
         let slot = self.slot_of(key.as_ref())?;
-        self.values.get_mut(slot)
+        self.make_values_mut().get_mut(slot)
     }
 
     #[inline]
@@ -367,7 +446,10 @@ impl<'s> RecordMap<'s> {
 
     #[inline]
     pub fn get_slot_mut(&mut self, slot: usize) -> Option<&mut Value<'s>> {
-        self.values.get_mut(slot)
+        if slot >= self.values.len() {
+            return None;
+        }
+        self.make_values_mut().get_mut(slot)
     }
 
     #[inline]
@@ -396,10 +478,10 @@ impl<'s> RecordMap<'s> {
     pub fn get_mut_with_hint(&mut self, key: &str, hint: u32) -> Option<(u32, &mut Value<'s>)> {
         let h = hint as usize;
         if self.shape.get(h).is_some_and(|k| k.as_str() == key) {
-            return Some((hint, &mut self.values[h]));
+            return Some((hint, &mut self.make_values_mut()[h]));
         }
         let slot = self.slot_of(key)?;
-        Some((slot as u32, &mut self.values[slot]))
+        Some((slot as u32, &mut self.make_values_mut()[slot]))
     }
 
     pub fn insert(&mut self, key: String, value: Value<'s>) -> Option<Value<'s>> {
@@ -407,14 +489,19 @@ impl<'s> RecordMap<'s> {
             .shape
             .binary_search_by(|k| k.as_str().cmp(key.as_str()))
         {
-            Ok(slot) => Some(std::mem::replace(&mut self.values[slot], value)),
+            Ok(slot) => Some(std::mem::replace(&mut self.make_values_mut()[slot], value)),
             Err(insert_idx) => {
                 let mut new_keys = Vec::with_capacity(self.shape.len() + 1);
                 new_keys.extend_from_slice(&self.shape[..insert_idx]);
                 new_keys.push(key);
                 new_keys.extend_from_slice(&self.shape[insert_idx..]);
                 self.shape = Rc::from(new_keys);
-                self.values.insert(insert_idx, value);
+                let mut old_values = take_values_vec(std::mem::replace(
+                    &mut self.values,
+                    Rc::from([] as [Value<'s>; 0]),
+                ));
+                old_values.insert(insert_idx, value);
+                self.values = Rc::from(old_values);
                 None
             }
         }
@@ -426,7 +513,13 @@ impl<'s> RecordMap<'s> {
         new_keys.extend_from_slice(&self.shape[..slot]);
         new_keys.extend_from_slice(&self.shape[slot + 1..]);
         self.shape = Rc::from(new_keys);
-        Some(self.values.remove(slot))
+        let mut old_values = take_values_vec(std::mem::replace(
+            &mut self.values,
+            Rc::from([] as [Value<'s>; 0]),
+        ));
+        let removed = old_values.remove(slot);
+        self.values = Rc::from(old_values);
+        Some(removed)
     }
 
     #[inline]
@@ -441,7 +534,7 @@ impl<'s> RecordMap<'s> {
 
     #[inline]
     pub fn values_mut(&mut self) -> std::slice::IterMut<'_, Value<'s>> {
-        self.values.iter_mut()
+        self.make_values_mut().iter_mut()
     }
 
     #[inline]
@@ -455,7 +548,12 @@ impl<'s> RecordMap<'s> {
     pub fn iter_mut(
         &mut self,
     ) -> std::iter::Zip<std::slice::Iter<'_, String>, std::slice::IterMut<'_, Value<'s>>> {
-        self.shape.iter().zip(self.values.iter_mut())
+        let values = Rc::get_mut(&mut self.values);
+        if values.is_none() {
+            self.values = Rc::from(&*self.values);
+        }
+        let values = Rc::get_mut(&mut self.values).expect("values Rc is uniquely owned");
+        self.shape.iter().zip(values.iter_mut())
     }
 }
 
@@ -492,7 +590,7 @@ impl<'s> From<BTreeMap<String, Value<'s>>> for RecordMap<'s> {
         }
         Self {
             shape: Rc::from(keys),
-            values,
+            values: Rc::from(values),
         }
     }
 }
@@ -520,7 +618,7 @@ impl<'s> FromIterator<(String, Value<'s>)> for RecordMap<'s> {
         }
         Self {
             shape: Rc::from(keys),
-            values,
+            values: Rc::from(values),
         }
     }
 }
@@ -531,7 +629,7 @@ impl<'s> IntoIterator for RecordMap<'s> {
 
     fn into_iter(self) -> Self::IntoIter {
         let keys: Vec<String> = self.shape.iter().cloned().collect();
-        keys.into_iter().zip(self.values)
+        keys.into_iter().zip(take_values_vec(self.values))
     }
 }
 
@@ -858,6 +956,12 @@ impl CancellationToken {
 
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "jit")]
+    #[inline]
+    pub(crate) fn as_atomic_ptr(&self) -> *const AtomicBool {
+        Arc::as_ptr(&self.0)
     }
 }
 
@@ -1334,5 +1438,18 @@ pub(crate) fn int_f64_cmp(i: i64, f: f64) -> Option<std::cmp::Ordering> {
             }
         }
         ord => Some(ord),
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    #[test]
+    fn value_size_uses_inline_vec_niche() {
+        assert_eq!(std::mem::size_of::<super::InlineVec>(), 40);
+        assert!(
+            std::mem::size_of::<super::Value<'static>>() <= 48,
+            "Value size regressed to {}",
+            std::mem::size_of::<super::Value<'static>>()
+        );
     }
 }

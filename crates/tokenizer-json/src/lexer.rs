@@ -77,6 +77,10 @@ impl TokenFlags {
     pub const JSON5_NUMBER: Self = Self(4);
     /// This number was written as `0x…`.
     pub const HEX_NUMBER: Self = Self(8);
+    /// The string token spells at least one `\` escape. A string without this
+    /// flag and without [`Self::HAS_ERROR`] is terminated, unescaped, and free
+    /// of control bytes, so its decoded value is its inner slice.
+    pub const HAS_ESCAPE: Self = Self(16);
 
     #[must_use]
     pub const fn is_empty(self) -> bool {
@@ -514,27 +518,40 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_whitespace(&mut self, start: usize) {
-        self.cursor += 1;
-        while self
-            .bytes()
-            .get(self.cursor)
-            .is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-        {
-            self.cursor += 1;
+        let bytes = self.source.as_bytes();
+        let mut cursor = start + 1;
+        while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t' | b'\r' | b'\n') {
+            cursor += 1;
         }
-        self.push(SyntaxKind::Whitespace, start, self.cursor);
+        self.cursor = cursor;
+        self.push(SyntaxKind::Whitespace, start, cursor);
     }
 
     fn scan_string(&mut self, start: usize) {
-        let quote = self.bytes()[start];
+        let source = self.source;
+        let bytes = source.as_bytes();
+        let quote = bytes[start];
         let mut valid = true;
+        let mut escaped = false;
         self.cursor += 1;
-        while self.cursor < self.source.len() {
-            match self.bytes()[self.cursor] {
-                b'\\' => valid &= self.scan_escape(),
+        while self.cursor < bytes.len() {
+            // Ordinary string content is scanned eight bytes at a time; only
+            // the closing quote, a backslash, and C0 controls stop the skip.
+            self.cursor += plain_string_prefix(&bytes[self.cursor..], quote);
+            let Some(&byte) = bytes.get(self.cursor) else {
+                break;
+            };
+            match byte {
+                b'\\' => {
+                    escaped = true;
+                    valid &= self.scan_escape();
+                }
                 byte if byte == quote => {
                     self.cursor += 1;
                     self.push(SyntaxKind::String, start, self.cursor);
+                    if escaped {
+                        self.mark_last_flag(TokenFlags::HAS_ESCAPE);
+                    }
                     if quote == b'\'' {
                         self.mark_last_flag(TokenFlags::SINGLE_QUOTED);
                     }
@@ -544,7 +561,7 @@ impl<'source> Lexer<'source> {
                     return;
                 }
                 b'\r' | b'\n' => {
-                    let control_end = line_break_end(self.bytes(), self.cursor);
+                    let control_end = line_break_end(bytes, self.cursor);
                     self.problem(
                         LexDiagnosticKind::UnescapedControlCharacter,
                         self.cursor,
@@ -552,6 +569,9 @@ impl<'source> Lexer<'source> {
                     );
                     self.problem(LexDiagnosticKind::UnterminatedString, start, self.cursor);
                     self.push(SyntaxKind::String, start, self.cursor);
+                    if escaped {
+                        self.mark_last_flag(TokenFlags::HAS_ESCAPE);
+                    }
                     self.mark_last_error();
                     return;
                 }
@@ -566,7 +586,9 @@ impl<'source> Lexer<'source> {
                     );
                 }
                 0x20..=0x7f => self.cursor += 1,
-                _ => self.cursor = next_boundary(self.source, self.cursor),
+                // The wide skip can land inside a multi-byte sequence; that is
+                // harmless because every byte that can end the scan is ASCII.
+                _ => self.cursor = skip_utf8_character(bytes, self.cursor),
             }
         }
         self.problem(
@@ -575,6 +597,9 @@ impl<'source> Lexer<'source> {
             self.source.len(),
         );
         self.push(SyntaxKind::String, start, self.cursor);
+        if escaped {
+            self.mark_last_flag(TokenFlags::HAS_ESCAPE);
+        }
         self.mark_last_error();
     }
 
@@ -845,51 +870,74 @@ impl<'source> Lexer<'source> {
             self.scan_json5_number(start);
             return;
         }
-        self.cursor = start;
-        if self.bytes().get(self.cursor) == Some(&b'-') {
-            self.cursor += 1;
+        let bytes = self.source.as_bytes();
+        let mut cursor = start;
+        if bytes.get(cursor) == Some(&b'-') {
+            cursor += 1;
         }
-        while self
-            .bytes()
-            .get(self.cursor)
-            .is_some_and(u8::is_ascii_digit)
-        {
-            self.cursor += 1;
-        }
-        if self.bytes().get(self.cursor) == Some(&b'.') {
-            self.cursor += 1;
-            while self
-                .bytes()
-                .get(self.cursor)
-                .is_some_and(u8::is_ascii_digit)
-            {
-                self.cursor += 1;
+        let mut issue: Option<(NumberIssue, usize, usize)> = None;
+        match bytes.get(cursor) {
+            Some(b'0') => {
+                cursor += 1;
+                if cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                    issue = Some((NumberIssue::LeadingZero, cursor, cursor + 1));
+                    cursor += 1;
+                    while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                        cursor += 1;
+                    }
+                }
+            }
+            Some(b'1'..=b'9') => {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                    cursor += 1;
+                }
+            }
+            _ => {
+                // Span end is resolved once any trailing `.` or exponent is consumed.
+                issue = Some((NumberIssue::MissingInteger, start, 0));
             }
         }
-        if matches!(self.bytes().get(self.cursor), Some(b'e' | b'E')) {
-            self.cursor += 1;
-            if matches!(self.bytes().get(self.cursor), Some(b'+' | b'-')) {
-                self.cursor += 1;
+        if bytes.get(cursor) == Some(&b'.') {
+            let decimal_point = cursor;
+            cursor += 1;
+            let digits = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
             }
-            while self
-                .bytes()
-                .get(self.cursor)
-                .is_some_and(u8::is_ascii_digit)
-            {
-                self.cursor += 1;
+            if cursor == digits && issue.is_none() {
+                issue = Some((
+                    NumberIssue::MissingFractionDigits,
+                    decimal_point,
+                    decimal_point + 1,
+                ));
             }
         }
-        let end = self.cursor;
+        if bytes.get(cursor).is_some_and(|b| matches!(b, b'e' | b'E')) {
+            let exponent = cursor;
+            cursor += 1;
+            if bytes.get(cursor).is_some_and(|b| matches!(b, b'+' | b'-')) {
+                cursor += 1;
+            }
+            let digits = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor == digits && issue.is_none() {
+                issue = Some((NumberIssue::MissingExponentDigits, exponent, cursor));
+            }
+        }
+        let end = cursor;
+        self.cursor = end;
         self.push(SyntaxKind::Number, start, end);
-        if let Err((issue, relative_start, relative_end)) =
-            validate_number(&self.source[start..end])
-        {
+        if let Some((kind, err_start, err_end)) = issue {
+            let err_end = if kind == NumberIssue::MissingInteger {
+                end.max(start + 1)
+            } else {
+                err_end
+            };
             self.mark_last_error();
-            self.problem(
-                LexDiagnosticKind::InvalidNumber(issue),
-                start + relative_start,
-                start + relative_end,
-            );
+            self.problem(LexDiagnosticKind::InvalidNumber(kind), err_start, err_end);
         }
     }
 
@@ -942,15 +990,17 @@ impl<'source> Lexer<'source> {
                 }
             }
         }
-        let kind = match text {
-            "true" => SyntaxKind::True,
-            "false" => SyntaxKind::False,
-            "null" => SyntaxKind::Null,
+        let end = self.cursor;
+        let bytes = self.source.as_bytes();
+        let kind = match (end - start, bytes[start]) {
+            (4, b't') if bytes[start..end] == *b"true" => SyntaxKind::True,
+            (5, b'f') if bytes[start..end] == *b"false" => SyntaxKind::False,
+            (4, b'n') if bytes[start..end] == *b"null" => SyntaxKind::Null,
             _ => SyntaxKind::Error,
         };
-        self.push(kind, start, self.cursor);
+        self.push(kind, start, end);
         if kind == SyntaxKind::Error {
-            self.problem(LexDiagnosticKind::UnexpectedToken, start, self.cursor);
+            self.problem(LexDiagnosticKind::UnexpectedToken, start, end);
         }
     }
 
@@ -958,12 +1008,9 @@ impl<'source> Lexer<'source> {
     /// the scan widens to `char` boundaries only in that mode.
     fn word_end(&self, start: usize) -> usize {
         if !self.options.json5 {
+            let bytes = self.source.as_bytes();
             let mut cursor = start + 1;
-            while self
-                .bytes()
-                .get(cursor)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-            {
+            while cursor < bytes.len() && WORD_BYTE[bytes[cursor] as usize] {
                 cursor += 1;
             }
             return cursor;
@@ -1060,69 +1107,79 @@ fn next_boundary(source: &str, start: usize) -> usize {
     start + source[start..].chars().next().map_or(1, char::len_utf8)
 }
 
+/// Bytes that continue a strict JSON bare word: ASCII alphanumerics and `_`.
+static WORD_BYTE: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let ascii = byte as u8;
+        table[byte] = (ascii >= b'0' && ascii <= b'9')
+            || (ascii >= b'a' && ascii <= b'z')
+            || (ascii >= b'A' && ascii <= b'Z')
+            || ascii == b'_';
+        byte += 1;
+    }
+    table
+};
+
+/// One bit per byte lane of a 64-bit SWAR word.
+const SWAR_ONES: u64 = 0x0101_0101_0101_0101;
+const SWAR_HIGHS: u64 = 0x8080_8080_8080_8080;
+
+/// Marks every byte lane of `word` equal to `needle`.
+///
+/// Subtraction borrows across lanes, so a lane directly after a match can be
+/// flagged spuriously. A real match is never missed, and callers re-check the
+/// byte they stop on, which keeps an early stop harmless.
+#[inline]
+const fn swar_byte_eq(word: u64, needle: u8) -> u64 {
+    let zeroed = word ^ (SWAR_ONES * needle as u64);
+    zeroed.wrapping_sub(SWAR_ONES) & !zeroed & SWAR_HIGHS
+}
+
+/// Marks every byte lane of `word` below `limit` (`limit <= 0x80`).
+#[inline]
+const fn swar_byte_lt(word: u64, limit: u8) -> u64 {
+    word.wrapping_sub(SWAR_ONES * limit as u64) & !word & SWAR_HIGHS
+}
+
+/// Counts leading bytes in `bytes` that are ordinary string content: neither
+/// `quote`, nor `\`, nor a C0 control byte. Bytes inside multi-byte sequences
+/// are ordinary content too.
+#[inline]
+fn plain_string_prefix(bytes: &[u8], quote: u8) -> usize {
+    let mut cursor = 0;
+    while cursor + 8 <= bytes.len() {
+        let window: [u8; 8] = bytes[cursor..cursor + 8]
+            .try_into()
+            .expect("an eight-byte window");
+        let word = u64::from_le_bytes(window);
+        let stop = swar_byte_eq(word, quote) | swar_byte_eq(word, b'\\') | swar_byte_lt(word, 0x20);
+        if stop != 0 {
+            return cursor + (stop.trailing_zeros() / 8) as usize;
+        }
+        cursor += 8;
+    }
+    cursor
+}
+
+/// Returns the next UTF-8 boundary at or after `cursor`, tolerating a cursor
+/// that already points inside a multi-byte sequence.
+#[inline]
+fn skip_utf8_character(bytes: &[u8], cursor: usize) -> usize {
+    let mut next = cursor + 1;
+    while next < bytes.len() && bytes[next] & 0xC0 == 0x80 {
+        next += 1;
+    }
+    next
+}
+
 pub(crate) fn line_break_end(bytes: &[u8], cursor: usize) -> usize {
     if bytes.get(cursor) == Some(&b'\r') && bytes.get(cursor + 1) == Some(&b'\n') {
         cursor + 2
     } else {
         cursor + 1
     }
-}
-
-fn validate_number(text: &str) -> Result<(), (NumberIssue, usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut cursor = 0;
-    if bytes.get(cursor) == Some(&b'-') {
-        cursor += 1;
-    }
-    match bytes.get(cursor) {
-        Some(b'0') => {
-            cursor += 1;
-            if bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
-                return Err((NumberIssue::LeadingZero, cursor, cursor + 1));
-            }
-        }
-        Some(b'1'..=b'9') => {
-            cursor += 1;
-            while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
-                cursor += 1;
-            }
-        }
-        _ => return Err((NumberIssue::MissingInteger, 0, text.len().max(1))),
-    }
-
-    if bytes.get(cursor) == Some(&b'.') {
-        let decimal_point = cursor;
-        cursor += 1;
-        let digits = cursor;
-        while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
-            cursor += 1;
-        }
-        if cursor == digits {
-            return Err((
-                NumberIssue::MissingFractionDigits,
-                decimal_point,
-                decimal_point + 1,
-            ));
-        }
-    }
-
-    if matches!(bytes.get(cursor), Some(b'e' | b'E')) {
-        let exponent = cursor;
-        cursor += 1;
-        if matches!(bytes.get(cursor), Some(b'+' | b'-')) {
-            cursor += 1;
-        }
-        let digits = cursor;
-        while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
-            cursor += 1;
-        }
-        if cursor == digits {
-            return Err((NumberIssue::MissingExponentDigits, exponent, cursor));
-        }
-    }
-
-    debug_assert_eq!(cursor, bytes.len());
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1330,6 +1387,74 @@ mod tests {
         ] {
             assert_eq!(lex(source).diagnostics()[0].span, span, "{source}");
         }
+    }
+
+    #[test]
+    fn wide_string_scanning_keeps_exact_spans_and_diagnostics() {
+        const FILLER: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+        for index in 0..FILLER.len() {
+            // A control byte anywhere in a long string yields exactly one
+            // diagnostic anchored at that byte, and the token stays lossless.
+            let mut injected = String::from(FILLER);
+            injected.insert(index, '\u{1}');
+            let source = format!("\"{injected}\"");
+            let lexed = lex(&source);
+            assert_lossless(&source, &lexed);
+            assert_eq!(lexed.diagnostics().len(), 1, "control at {index}");
+            assert_eq!(
+                lexed.diagnostics()[0].kind,
+                LexDiagnosticKind::UnescapedControlCharacter
+            );
+            assert_eq!(lexed.diagnostics()[0].span, Span::new(index + 1, index + 2));
+            assert!(lexed.tokens()[0].has_error());
+
+            // Multi-byte characters are ordinary content at every offset.
+            let mut wide = String::from(FILLER);
+            wide.insert_str(index, "é😀Ж");
+            let source = format!("\"{wide}\"");
+            let lexed = lex(&source);
+            assert_lossless(&source, &lexed);
+            assert!(lexed.diagnostics().is_empty(), "wide at {index}");
+            assert_eq!(lexed.tokens().len(), 1);
+
+            // A backslash escape is recognised wherever it lands.
+            let mut escaped = String::from(FILLER);
+            escaped.insert_str(index, "\\n");
+            let source = format!("\"{escaped}\"");
+            let lexed = lex(&source);
+            assert_lossless(&source, &lexed);
+            assert!(lexed.diagnostics().is_empty(), "escape at {index}");
+            assert_eq!(lexed.tokens().len(), 1);
+        }
+
+        let long = format!("\"{}\"", "x".repeat(4096));
+        let lexed = lex(&long);
+        assert_lossless(&long, &lexed);
+        assert_eq!(lexed.tokens().len(), 1);
+        assert!(lexed.diagnostics().is_empty());
+
+        let unterminated = format!("\"{}", "y".repeat(4096));
+        let lexed = lex(&unterminated);
+        assert_lossless(&unterminated, &lexed);
+        assert_eq!(lexed.tokens()[0].span.end, unterminated.len());
+        assert_eq!(
+            lexed.diagnostics()[0].kind,
+            LexDiagnosticKind::UnterminatedString
+        );
+    }
+
+    #[test]
+    fn escape_flag_marks_only_strings_with_escapes() {
+        let source = r#"["plain","esc\n","\u0041","a\\b",""]"#;
+        let lexed = lex(source);
+        let flags: Vec<bool> = lexed
+            .tokens()
+            .iter()
+            .filter(|token| token.kind == SyntaxKind::String)
+            .map(|token| token.flags.contains(TokenFlags::HAS_ESCAPE))
+            .collect();
+        assert_eq!(flags, vec![false, true, true, true, false]);
+        assert_lossless(source, &lexed);
     }
 
     #[test]

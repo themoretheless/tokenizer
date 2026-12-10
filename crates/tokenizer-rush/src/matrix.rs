@@ -14,12 +14,7 @@ impl Matrix4 {
         &self.0
     }
     pub(crate) fn multiply(&self, other: &Self) -> Option<Self> {
-        let mut rows = [[0.; 4]; 4];
-        for (i, row) in rows.iter_mut().enumerate() {
-            for (j, cell) in row.iter_mut().enumerate() {
-                *cell = (0..4).map(|k| self.0[i][k] * other.0[k][j]).sum();
-            }
-        }
+        let rows = crate::simd_math::mat4_mul(&self.0, &other.0);
         if rows.iter().flatten().all(|n| n.is_finite()) {
             Some(Self(rows))
         } else {
@@ -31,10 +26,7 @@ impl Matrix4 {
             return None;
         }
         let input = [vector[0], vector[1], vector[2], if point { 1. } else { 0. }];
-        let mut output = [0.; 4];
-        for (i, value) in output.iter_mut().enumerate() {
-            *value = self.0[i].iter().zip(input).map(|(a, b)| a * b).sum();
-        }
+        let output = crate::simd_math::mat4_apply(&self.0, input);
         if !output.iter().all(|n| n.is_finite()) || (point && output[3] == 0.) {
             return None;
         }
