@@ -109,7 +109,82 @@ impl<'c> Vm<'c> {
                         }
                         Ok(acc)
                     }
-                    Value::Range { .. } | Value::BytecodeSequence(_) => {
+                    Value::BytecodeSequence(seq_rc) => {
+                        let seq = downcast_sequence(seq_rc);
+                        if let BytecodeSequenceSource::Range { start, end, step } = seq.source
+                            && seq.stages.iter().all(|s| {
+                                matches!(
+                                    s.kind,
+                                    BytecodeStageKind::Map | BytecodeStageKind::Filter
+                                )
+                            })
+                        {
+                            let mut acc = initial.clone();
+                            let mut index: usize = 0;
+                            let mut previous: Option<f64> = None;
+                            let fast_unit = step == 1.0
+                                && start.abs() <= 4_503_599_627_370_496.0
+                                && end.abs() <= 4_503_599_627_370_496.0;
+                            'candidate: loop {
+                                if self.fuel == 0 {
+                                    return Err(self.error(span, "Execution limit exceeded"));
+                                }
+                                self.fuel -= 1;
+                                let current = if fast_unit {
+                                    let c = start + (index as f64);
+                                    if c >= end {
+                                        break;
+                                    }
+                                    c
+                                } else {
+                                    let c = (index as f64).mul_add(step, start);
+                                    if previous == Some(c) || !c.is_finite() {
+                                        return Err(
+                                            self.error(span, "Range cannot advance finitely")
+                                        );
+                                    }
+                                    if if step > 0.0 { c >= end } else { c <= end } {
+                                        break;
+                                    }
+                                    previous = Some(c);
+                                    c
+                                };
+                                index += 1;
+                                let mut item = Value::Number(current);
+                                for stage in &seq.stages {
+                                    let res = self.invoke_callable(
+                                        &stage.callback,
+                                        std::slice::from_ref(&item),
+                                        stage.span,
+                                    )?;
+                                    match stage.kind {
+                                        BytecodeStageKind::Filter => {
+                                            let Value::Bool(keep) = res else {
+                                                return Err(self.error(
+                                                    stage.span,
+                                                    "Filter callback must return a boolean",
+                                                ));
+                                            };
+                                            if !keep {
+                                                continue 'candidate;
+                                            }
+                                        }
+                                        BytecodeStageKind::Map => item = res,
+                                        _ => unreachable!(),
+                                    }
+                                }
+                                acc = self.invoke_callable(callback, &[acc, item], span)?;
+                            }
+                            return Ok(acc);
+                        }
+                        let mut iter = BytecodeIterator::new(source, span)?;
+                        let mut acc = initial.clone();
+                        while let Some(item) = iter.next(self, span)? {
+                            acc = self.invoke_callable(callback, &[acc, item], span)?;
+                        }
+                        Ok(acc)
+                    }
+                    Value::Range { .. } => {
                         let mut iter = BytecodeIterator::new(source, span)?;
                         let mut acc = initial.clone();
                         while let Some(item) = iter.next(self, span)? {
@@ -351,7 +426,7 @@ impl<'c> Vm<'c> {
                 if args.len() != 2 {
                     return Err(self.error(span, "arena_run requires an arena and a callable"));
                 }
-                self.exec_arena_run_parts(args[0].clone(), args[1].clone(), span)
+                self.exec_arena_run_parts(&args[0], &args[1], span)
             }
             other => {
                 let value = eval_pure_builtin(other, args).map_err(|msg| self.error(span, msg))?;
@@ -363,20 +438,39 @@ impl<'c> Vm<'c> {
 
     pub(super) fn exec_arena_run_parts(
         &mut self,
-        descriptor: Value<'static>,
-        callback: Value<'static>,
+        descriptor: &Value<'static>,
+        callback: &Value<'static>,
         span: Span,
     ) -> Result<Value<'static>, RuntimeError> {
-        let Value::Record(fields) = &descriptor else {
+        let Value::Record(fields) = descriptor else {
             return Err(self.error(span, "an arena record from arena(...) is required"));
         };
-        let Some(Value::String(name)) = fields.get("name") else {
+        let (budget_val, name_val, persistent_val, strict_val) = match fields.keys_slice() {
+            [k0, k1, k2, k3]
+                if k0 == "budget" && k1 == "name" && k2 == "persistent" && k3 == "strict" =>
+            {
+                let vals = fields.values_slice();
+                (
+                    Some(&vals[0]),
+                    Some(&vals[1]),
+                    Some(&vals[2]),
+                    Some(&vals[3]),
+                )
+            }
+            _ => (
+                fields.get("budget"),
+                fields.get("name"),
+                fields.get("persistent"),
+                fields.get("strict"),
+            ),
+        };
+        let Some(Value::String(name)) = name_val else {
             return Err(self.error(span, "arena record requires a name string"));
         };
         if !matches!(callback, Value::BytecodeFunction(_) | Value::Builtin(_)) {
             return Err(self.error(span, "arena_run requires a callable"));
         }
-        let budget = match fields.get("budget") {
+        let budget = match budget_val {
             None | Some(Value::Null) => None,
             Some(v) => match v.as_usize_index() {
                 Some(b) => Some(b),
@@ -385,8 +479,8 @@ impl<'c> Vm<'c> {
                 }
             },
         };
-        let strict = matches!(fields.get("strict"), Some(Value::Bool(true)));
-        if matches!(fields.get("persistent"), Some(Value::Bool(true))) {
+        let strict = matches!(strict_val, Some(Value::Bool(true)));
+        if matches!(persistent_val, Some(Value::Bool(true))) {
             if self.regions.is_active_persistent(name) {
                 return Err(self.error(span, "persistent arena is already active"));
             }
@@ -396,11 +490,7 @@ impl<'c> Vm<'c> {
             let result = match &callback {
                 Value::BytecodeFunction(handle) => {
                     let closure = downcast_closure(handle);
-                    if closure.function.arity == 0 {
-                        self.run_closure(&closure, &[])
-                    } else {
-                        self.invoke_callable(&callback, &[], span)
-                    }
+                    self.run_closure(&closure, &[])
                 }
                 _ => self.invoke_callable(&callback, &[], span),
             };
@@ -414,16 +504,12 @@ impl<'c> Vm<'c> {
         let region = self
             .regions
             .enter_region(budget, Some(name), strict, true, self.frames.len());
-        let result = match &callback {
+        let result = match callback {
             Value::BytecodeFunction(handle) => {
                 let closure = downcast_closure(handle);
-                if closure.function.arity == 0 {
-                    self.run_closure(&closure, &[])
-                } else {
-                    self.invoke_callable(&callback, &[], span)
-                }
+                self.run_closure(&closure, &[])
             }
-            _ => self.invoke_callable(&callback, &[], span),
+            _ => self.invoke_callable(callback, &[], span),
         };
         let exit = self.regions.exit_region(Some(region));
         let value = result?;

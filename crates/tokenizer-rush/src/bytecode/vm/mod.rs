@@ -177,6 +177,17 @@ impl<'c> Vm<'c> {
     ) -> Result<Value<'static>, RuntimeError> {
         let value = crate::runtime::builtins::eval_pure_builtin(builtin, args)
             .map_err(|message| self.error(span, message))?;
+        if matches!(
+            value,
+            Value::Number(_)
+                | Value::Int(_)
+                | Value::Bool(_)
+                | Value::Null
+                | Value::Vector(_)
+                | Value::Angle(_)
+        ) {
+            return Ok(value);
+        }
         // The variant constructors only wrap an existing argument; the
         // tree-walk charges nothing for them, so charging here would reject
         // `Some(1)` under an allocation budget the interpreter accepts.

@@ -258,12 +258,10 @@ pub(crate) fn eval_math_builtin<'s>(
             if a.len() == b.len() && t.as_f64().is_some() =>
         {
             let t = t.as_f64().unwrap();
-            return check_vector_finite(
-                a.iter()
-                    .zip(b)
-                    .map(|(a, b)| a * (1.0 - t) + b * t)
-                    .collect(),
-            );
+            return check_vector_finite(crate::InlineVec::from_raw(
+                a.len(),
+                crate::simd_math::vec_lerp(*a.raw_data(), *b.raw_data(), t, a.len()),
+            ));
         }
         (Builtin::Lerp, [a, b, t])
             if a.as_f64().is_some() && b.as_f64().is_some() && t.as_f64().is_some() =>
@@ -311,12 +309,7 @@ pub(crate) fn eval_math_builtin<'s>(
             t * t * (3.0 - 2.0 * t)
         }
         (Builtin::Dot, [Value::Vector(a), Value::Vector(b)]) if a.len() == b.len() => {
-            match (a.as_slice(), b.as_slice()) {
-                ([a0, a1], [b0, b1]) => a0 * b0 + a1 * b1,
-                ([a0, a1, a2], [b0, b1, b2]) => a0 * b0 + a1 * b1 + a2 * b2,
-                ([a0, a1, a2, a3], [b0, b1, b2, b3]) => a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3,
-                _ => a.iter().zip(b).map(|(a, b)| a * b).sum(),
-            }
+            crate::simd_math::vec_dot(*a.raw_data(), *b.raw_data(), a.len())
         }
         (Builtin::Length | Builtin::Normalize, [Value::Vector(v)]) => {
             if builtin == Builtin::Normalize {

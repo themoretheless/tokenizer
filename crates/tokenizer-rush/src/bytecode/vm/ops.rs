@@ -38,10 +38,10 @@ impl<'c> Vm<'c> {
                         }
                     }
                     (Some(Value::Vector(a)), Value::Vector(b)) if a.len() == b.len() => {
-                        let mut next = *a;
-                        for (x, y) in next.iter_mut().zip(b.as_slice()) {
-                            *x += *y;
-                        }
+                        let next = crate::InlineVec::from_raw(
+                            a.len(),
+                            crate::simd_math::vec_add(*a.raw_data(), *b.raw_data(), a.len()),
+                        );
                         if next.iter().all(|x| x.is_finite()) {
                             *a = next;
                             return Ok(());
@@ -70,10 +70,10 @@ impl<'c> Vm<'c> {
                         }
                     }
                     (Some(Value::Vector(a)), Value::Vector(b)) if a.len() == b.len() => {
-                        let mut next = *a;
-                        for (x, y) in next.iter_mut().zip(b.as_slice()) {
-                            *x -= *y;
-                        }
+                        let next = crate::InlineVec::from_raw(
+                            a.len(),
+                            crate::simd_math::vec_sub(*a.raw_data(), *b.raw_data(), a.len()),
+                        );
                         if next.iter().all(|x| x.is_finite()) {
                             *a = next;
                             return Ok(());
@@ -102,10 +102,10 @@ impl<'c> Vm<'c> {
                         }
                     }
                     (Some(Value::Vector(a)), Value::Number(b)) => {
-                        let mut next = *a;
-                        for x in &mut next {
-                            *x *= *b;
-                        }
+                        let next = crate::InlineVec::from_raw(
+                            a.len(),
+                            crate::simd_math::vec_scale(*a.raw_data(), *b, a.len()),
+                        );
                         if next.iter().all(|x| x.is_finite()) {
                             *a = next;
                             return Ok(());
@@ -121,10 +121,10 @@ impl<'c> Vm<'c> {
                 let right = self.stack.pop().unwrap();
                 if let (Some(Value::Vector(a)), Value::Number(b)) = (self.stack.last_mut(), &right)
                 {
-                    let mut next = *a;
-                    for x in &mut next {
-                        *x /= *b;
-                    }
+                    let next = crate::InlineVec::from_raw(
+                        a.len(),
+                        crate::simd_math::vec_div_scalar(*a.raw_data(), *b, a.len()),
+                    );
                     if next.iter().all(|x| x.is_finite()) {
                         *a = next;
                         return Ok(());
@@ -191,10 +191,10 @@ impl<'c> Vm<'c> {
                         }
                     }
                     Some(Value::Vector(v)) => {
-                        let mut next = *v;
-                        for x in &mut next {
-                            *x = -*x;
-                        }
+                        let next = crate::InlineVec::from_raw(
+                            v.len(),
+                            crate::simd_math::vec_neg(*v.raw_data(), v.len()),
+                        );
                         if next.iter().all(|x| x.is_finite()) {
                             *v = next;
                             return Ok(());
@@ -921,10 +921,10 @@ impl<'c> Vm<'c> {
                         }
                     }
                     (Some(Value::Vector(a)), Value::Vector(b)) if a.len() == b.len() => {
-                        let mut next = *a;
-                        for (x, y) in next.iter_mut().zip(b.as_slice()) {
-                            *x += *y;
-                        }
+                        let next = crate::InlineVec::from_raw(
+                            a.len(),
+                            crate::simd_math::vec_add(*a.raw_data(), *b.raw_data(), a.len()),
+                        );
                         if next.iter().all(|x| x.is_finite()) {
                             *a = next;
                             self.stack.push(Value::Vector(next));
@@ -953,10 +953,10 @@ impl<'c> Vm<'c> {
                         }
                     }
                     (Some(Value::Vector(a)), Value::Vector(b)) if a.len() == b.len() => {
-                        let mut next = *a;
-                        for (x, y) in next.iter_mut().zip(b.as_slice()) {
-                            *x += *y;
-                        }
+                        let next = crate::InlineVec::from_raw(
+                            a.len(),
+                            crate::simd_math::vec_add(*a.raw_data(), *b.raw_data(), a.len()),
+                        );
                         if next.iter().all(|x| x.is_finite()) {
                             *a = next;
                             return Ok(());

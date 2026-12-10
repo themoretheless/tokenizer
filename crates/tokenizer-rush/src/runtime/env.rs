@@ -93,11 +93,15 @@ impl<'s> Environment<'s> {
     pub(crate) fn get(&self, name: &str) -> Option<&Binding<'s>> {
         let mut current = self;
         loop {
-            if let Ok(index) = current
-                .bindings
-                .binary_search_by_key(&name, |(key, _)| *key)
-            {
-                return Some(&current.bindings[index].1);
+            let bindings = &current.bindings;
+            if bindings.len() <= 8 {
+                for (key, binding) in bindings.iter() {
+                    if *key == name {
+                        return Some(binding);
+                    }
+                }
+            } else if let Ok(index) = bindings.binary_search_by_key(&name, |(key, _)| *key) {
+                return Some(&bindings[index].1);
             }
             current = current.parent.as_deref()?;
         }

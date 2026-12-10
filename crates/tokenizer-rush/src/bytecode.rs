@@ -7,6 +7,8 @@
 
 pub mod compiler;
 pub mod iterator;
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+pub mod jit;
 mod native;
 pub mod opcode;
 mod scalar_file;
@@ -28,9 +30,21 @@ pub use opcode::{
 pub use vm::Vm;
 
 /// Compiled bytecode program ready for execution.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct BytecodeProgram {
     entry: Rc<BytecodeClosure>,
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    jit_cache: std::cell::RefCell<Option<Option<Rc<jit::JitProgram>>>>,
+}
+
+impl Clone for BytecodeProgram {
+    fn clone(&self) -> Self {
+        Self {
+            entry: self.entry.clone(),
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            jit_cache: std::cell::RefCell::new(None),
+        }
+    }
 }
 
 impl From<Chunk> for BytecodeProgram {
@@ -45,6 +59,8 @@ impl From<Chunk> for BytecodeProgram {
                 }),
                 upvalues: Vec::new(),
             }),
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            jit_cache: std::cell::RefCell::new(None),
         }
     }
 }
@@ -59,6 +75,10 @@ impl Deref for BytecodeProgram {
 
 impl DerefMut for BytecodeProgram {
     fn deref_mut(&mut self) -> &mut BytecodeFunction {
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        {
+            self.jit_cache.borrow_mut().take();
+        }
         Rc::make_mut(&mut Rc::make_mut(&mut self.entry).function)
     }
 }
@@ -102,10 +122,59 @@ impl BytecodeProgram {
         }
     }
 
-    /// Execute the compiled bytecode program with a step budget limit.
-    pub fn execute(&self, budget: usize) -> Result<Value<'static>, RuntimeError> {
+    /// Compile and cache the native Cranelift JIT artifact if eligible.
+    /// Returns `true` when the program runs on the native JIT backend.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn compile_jit(&self) -> bool {
+        self.cached_jit().is_some()
+    }
+
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    fn cached_jit(&self) -> Option<Rc<jit::JitProgram>> {
+        if let Some(cached) = self.jit_cache.borrow().as_ref() {
+            return cached.clone();
+        }
+        let compiled = jit::JitProgram::compile(&self.entry.function).map(Rc::new);
+        *self.jit_cache.borrow_mut() = Some(compiled.clone());
+        compiled
+    }
+
+    /// Execute the compiled bytecode program using the pure Bytecode VM (bypassing JIT).
+    pub fn execute_vm(&self, budget: usize) -> Result<Value<'static>, RuntimeError> {
         let mut vm = Vm::new(budget);
         vm.run_closure(&self.entry, &[])
+    }
+
+    /// Execute the compiled bytecode program using the pure Bytecode VM with explicit limits.
+    pub fn execute_vm_with_limits(
+        &self,
+        limits: ExecutionLimits,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value<'static>, RuntimeError> {
+        if !limits.use_vm {
+            return Err(RuntimeError {
+                module: None,
+                span: themoretheless_tokenizer_core::Span::new(0, 0),
+                message: "Bytecode VM execution is disabled".into(),
+                stack: Vec::new(),
+                location: None,
+            });
+        }
+        let mut vm = Vm::with_limits(limits, cancel);
+        vm.run_closure(&self.entry, &[])
+    }
+
+    /// Execute the compiled bytecode program with a step budget limit.
+    pub fn execute(&self, budget: usize) -> Result<Value<'static>, RuntimeError> {
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        if let Some(jit) = self.cached_jit() {
+            let limits = ExecutionLimits {
+                max_depth: 512,
+                ..ExecutionLimits::new(budget)
+            };
+            return jit.execute(limits, None);
+        }
+        self.execute_vm(budget)
     }
 
     /// Execute the compiled bytecode program with explicit `ExecutionLimits` and optional `CancellationToken`.
@@ -123,8 +192,11 @@ impl BytecodeProgram {
                 location: None,
             });
         }
-        let mut vm = Vm::with_limits(limits, cancel);
-        vm.run_closure(&self.entry, &[])
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        if let Some(jit) = self.cached_jit() {
+            return jit.execute(limits, cancel);
+        }
+        self.execute_vm_with_limits(limits, cancel)
     }
 }
 

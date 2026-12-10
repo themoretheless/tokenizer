@@ -101,12 +101,13 @@ pub(crate) fn eval_unary_value<'s>(
                 Err("Non-finite arithmetic result")
             }
         }
-        ("-", Value::Vector(mut values)) => {
-            for v in &mut values {
-                *v = -*v;
-            }
-            if values.iter().all(|x| x.is_finite()) {
-                Ok(Value::Vector(values))
+        ("-", Value::Vector(values)) => {
+            let next = crate::InlineVec::from_raw(
+                values.len(),
+                crate::simd_math::vec_neg(*values.raw_data(), values.len()),
+            );
+            if next.iter().all(|x| x.is_finite()) {
+                Ok(Value::Vector(next))
             } else {
                 Err("Non-finite vector result")
             }
@@ -395,88 +396,61 @@ pub(crate) fn eval_binary_values<'s>(
             .multiply(&b)
             .map(|matrix| Value::Matrix(Box::new(matrix)))
             .ok_or("Matrix multiplication overflow"),
-        (Value::Vector(mut a), Value::Vector(b), "+") if a.len() == b.len() => {
-            for (x, y) in a.iter_mut().zip(&b) {
-                *x += *y;
-            }
-            if a.iter().all(|x| x.is_finite()) {
-                Ok(Value::Vector(a))
-            } else {
-                Err("Non-finite vector result")
-            }
+        (Value::Vector(a), Value::Vector(b), "+") if a.len() == b.len() => {
+            let next = crate::InlineVec::from_raw(
+                a.len(),
+                crate::simd_math::vec_add(*a.raw_data(), *b.raw_data(), a.len()),
+            );
+            check_vector_finite(next).map_err(|_| "Non-finite vector result")
         }
-        (Value::Vector(mut a), Value::Vector(b), "-") if a.len() == b.len() => {
-            for (x, y) in a.iter_mut().zip(&b) {
-                *x -= *y;
-            }
-            if a.iter().all(|x| x.is_finite()) {
-                Ok(Value::Vector(a))
-            } else {
-                Err("Non-finite vector result")
-            }
+        (Value::Vector(a), Value::Vector(b), "-") if a.len() == b.len() => {
+            let next = crate::InlineVec::from_raw(
+                a.len(),
+                crate::simd_math::vec_sub(*a.raw_data(), *b.raw_data(), a.len()),
+            );
+            check_vector_finite(next).map_err(|_| "Non-finite vector result")
         }
-        (Value::Vector(mut a), Value::Number(b), "*") => {
-            for x in &mut a {
-                *x *= b;
-            }
-            if a.iter().all(|x| x.is_finite()) {
-                Ok(Value::Vector(a))
-            } else {
-                Err("Non-finite vector result")
-            }
+        (Value::Vector(a), Value::Number(b), "*") => {
+            let next = crate::InlineVec::from_raw(
+                a.len(),
+                crate::simd_math::vec_scale(*a.raw_data(), b, a.len()),
+            );
+            check_vector_finite(next).map_err(|_| "Non-finite vector result")
         }
-        (Value::Vector(mut a), Value::Int(b), "*") => {
-            let b = b as f64;
-            for x in &mut a {
-                *x *= b;
-            }
-            if a.iter().all(|x| x.is_finite()) {
-                Ok(Value::Vector(a))
-            } else {
-                Err("Non-finite vector result")
-            }
+        (Value::Vector(a), Value::Int(b), "*") => {
+            let next = crate::InlineVec::from_raw(
+                a.len(),
+                crate::simd_math::vec_scale(*a.raw_data(), b as f64, a.len()),
+            );
+            check_vector_finite(next).map_err(|_| "Non-finite vector result")
         }
-        (Value::Vector(mut a), Value::Number(b), "/") => {
-            for x in &mut a {
-                *x /= b;
-            }
-            if a.iter().all(|x| x.is_finite()) {
-                Ok(Value::Vector(a))
-            } else {
-                Err("Non-finite vector result")
-            }
+        (Value::Vector(a), Value::Number(b), "/") => {
+            let next = crate::InlineVec::from_raw(
+                a.len(),
+                crate::simd_math::vec_div_scalar(*a.raw_data(), b, a.len()),
+            );
+            check_vector_finite(next).map_err(|_| "Non-finite vector result")
         }
-        (Value::Vector(mut a), Value::Int(b), "/") => {
-            let b = b as f64;
-            for x in &mut a {
-                *x /= b;
-            }
-            if a.iter().all(|x| x.is_finite()) {
-                Ok(Value::Vector(a))
-            } else {
-                Err("Non-finite vector result")
-            }
+        (Value::Vector(a), Value::Int(b), "/") => {
+            let next = crate::InlineVec::from_raw(
+                a.len(),
+                crate::simd_math::vec_div_scalar(*a.raw_data(), b as f64, a.len()),
+            );
+            check_vector_finite(next).map_err(|_| "Non-finite vector result")
         }
-        (Value::Number(a), Value::Vector(mut b), "*") => {
-            for x in &mut b {
-                *x *= a;
-            }
-            if b.iter().all(|x| x.is_finite()) {
-                Ok(Value::Vector(b))
-            } else {
-                Err("Non-finite vector result")
-            }
+        (Value::Number(a), Value::Vector(b), "*") => {
+            let next = crate::InlineVec::from_raw(
+                b.len(),
+                crate::simd_math::vec_scale(*b.raw_data(), a, b.len()),
+            );
+            check_vector_finite(next).map_err(|_| "Non-finite vector result")
         }
-        (Value::Int(a), Value::Vector(mut b), "*") => {
-            let a = a as f64;
-            for x in &mut b {
-                *x *= a;
-            }
-            if b.iter().all(|x| x.is_finite()) {
-                Ok(Value::Vector(b))
-            } else {
-                Err("Non-finite vector result")
-            }
+        (Value::Int(a), Value::Vector(b), "*") => {
+            let next = crate::InlineVec::from_raw(
+                b.len(),
+                crate::simd_math::vec_scale(*b.raw_data(), a as f64, b.len()),
+            );
+            check_vector_finite(next).map_err(|_| "Non-finite vector result")
         }
         (Value::Vector(_), _, _) | (_, Value::Vector(_), _) => {
             Err("Invalid vector operands or dimensions")

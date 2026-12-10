@@ -23,6 +23,34 @@ fn contains_userdata(value: &Value<'static>) -> bool {
     }
 }
 
+#[inline]
+fn validate_and_coerce_struct_fields(
+    values: &mut [Value<'static>],
+    fields: &[(String, ValueType)],
+) -> Result<(), &'static str> {
+    for (val, (_, ty)) in values.iter_mut().zip(fields) {
+        if !ty.accepts(val) {
+            return Err("Struct fields do not match declaration");
+        }
+        if matches!(
+            (ty, &*val),
+            (ValueType::Int, Value::Number(_))
+                | (ValueType::Number, Value::Int(_))
+                | (
+                    ValueType::List(_)
+                        | ValueType::Tuple(_)
+                        | ValueType::Option(_)
+                        | ValueType::Result(..),
+                    _,
+                )
+        ) {
+            let v = std::mem::replace(val, Value::Null);
+            *val = v.coerce_for_type(ty);
+        }
+    }
+    Ok(())
+}
+
 #[inline(always)]
 fn read_finite_f64(val: &Value<'static>, span: Span, vm: &Vm<'_>) -> Result<f64, RuntimeError> {
     let Some(n) = val.as_f64() else {
@@ -166,7 +194,7 @@ impl<'c> Vm<'c> {
                             let descriptor = self.stack.pop().unwrap();
                             self.frames[frame_idx].ip = ip;
                             self.fuel = *fuel;
-                            let res = self.exec_arena_run_parts(descriptor, callback, span);
+                            let res = self.exec_arena_run_parts(&descriptor, &callback, span);
                             *fuel = self.fuel;
                             self.stack.push(res?);
                         } else {
@@ -879,14 +907,11 @@ impl<'c> Vm<'c> {
                         if let (Value::Vector(va), Value::Vector(vb)) = (&*slot, &b)
                             && va.len() == vb.len()
                         {
-                            let sum = match (va.as_slice(), vb.as_slice()) {
-                                ([a0, a1], [b0, b1]) => a0 * b0 + a1 * b1,
-                                ([a0, a1, a2], [b0, b1, b2]) => a0 * b0 + a1 * b1 + a2 * b2,
-                                ([a0, a1, a2, a3], [b0, b1, b2, b3]) => {
-                                    a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3
-                                }
-                                _ => va.iter().zip(vb).map(|(x, y)| x * y).sum(),
-                            };
+                            let sum = crate::simd_math::vec_dot(
+                                *va.raw_data(),
+                                *vb.raw_data(),
+                                va.len(),
+                            );
                             if !sum.is_finite() {
                                 return Err(self.error(span, "Non-finite mathematical result"));
                             }
@@ -939,16 +964,16 @@ impl<'c> Vm<'c> {
                         let len = desc.shape.len();
                         let shape = desc.shape.clone();
                         let start = self.stack.len() - len;
-                        let values = if let Some(perm) = &desc.source_to_slot {
+                        let rec = if let Some(perm) = &desc.source_to_slot {
                             let mut sorted_vals = vec![Value::Null; len];
                             for (src_i, val) in self.stack.drain(start..).enumerate() {
                                 sorted_vals[perm[src_i]] = val;
                             }
-                            sorted_vals
+                            RecordMap::from_shape_and_values(shape, sorted_vals)
                         } else {
-                            self.stack.split_off(start)
+                            RecordMap::from_shape_and_iter(shape, self.stack.drain(start..))
                         };
-                        let value = Value::Record(RecordMap::from_shape_and_values(shape, values));
+                        let value = Value::Record(rec);
                         self.charge_produced(&value, span)?;
                         self.stack.push(value);
                     }
@@ -966,40 +991,31 @@ impl<'c> Vm<'c> {
                             );
                         }
                         let start = self.stack.len() - len;
-                        let mut values = if let Some(perm) = &shape_desc.source_to_slot {
+                        let rec = if let Some(perm) = &shape_desc.source_to_slot {
                             let mut sorted_vals = vec![Value::Null; len];
                             for (src_i, val) in self.stack.drain(start..).enumerate() {
                                 sorted_vals[perm[src_i]] = val;
                             }
-                            sorted_vals
+                            validate_and_coerce_struct_fields(
+                                &mut sorted_vals,
+                                &struct_desc.fields,
+                            )
+                            .map_err(|msg| self.error(chunk.spans[instr_ip], msg))?;
+                            RecordMap::from_shape_and_values(struct_desc.shape.clone(), sorted_vals)
                         } else {
-                            self.stack.split_off(start)
+                            let res = validate_and_coerce_struct_fields(
+                                &mut self.stack[start..],
+                                &struct_desc.fields,
+                            );
+                            if let Err(msg) = res {
+                                self.stack.truncate(start);
+                                return Err(self.error(chunk.spans[instr_ip], msg));
+                            }
+                            RecordMap::from_shape_and_iter(
+                                struct_desc.shape.clone(),
+                                self.stack.drain(start..),
+                            )
                         };
-                        for (val, (_, ty)) in values.iter_mut().zip(&struct_desc.fields) {
-                            if !ty.accepts(val) {
-                                return Err(self.error(
-                                    chunk.spans[instr_ip],
-                                    "Struct fields do not match declaration",
-                                ));
-                            }
-                            if matches!(
-                                (ty, &*val),
-                                (ValueType::Int, Value::Number(_))
-                                    | (ValueType::Number, Value::Int(_))
-                                    | (
-                                        ValueType::List(_)
-                                            | ValueType::Tuple(_)
-                                            | ValueType::Option(_)
-                                            | ValueType::Result(..),
-                                        _,
-                                    )
-                            ) {
-                                let v = std::mem::replace(val, Value::Null);
-                                *val = v.coerce_for_type(ty);
-                            }
-                        }
-                        let rec =
-                            RecordMap::from_shape_and_values(struct_desc.shape.clone(), values);
                         if self.has_struct_validators
                             && let Some(validator) = self
                                 .struct_contracts
@@ -1183,9 +1199,9 @@ impl<'c> Vm<'c> {
                     Opcode::Call(arg_count) => {
                         let span = chunk.spans[instr_ip];
                         let callee_idx = self.stack.len() - arg_count - 1;
-                        let callee = self.stack[callee_idx].clone();
-                        match callee {
+                        match &self.stack[callee_idx] {
                             Value::Builtin(b) => {
+                                let b = *b;
                                 let arg_start = callee_idx + 1;
                                 if !is_higher_order_builtin(b) {
                                     let res = self.eval_pure_builtin_checked(
@@ -1206,7 +1222,7 @@ impl<'c> Vm<'c> {
                                 }
                             }
                             Value::BytecodeFunction(native) => {
-                                let target_closure = downcast_closure(&native);
+                                let target_closure = downcast_closure(native);
                                 if arg_count != target_closure.function.arity {
                                     return Err(self.error(
                                         span,
@@ -1875,23 +1891,41 @@ impl<'c> Vm<'c> {
                             ) => (*s, *e, *st, *i),
                             _ => unreachable!("corrupted ForRange state"),
                         };
-                        let current = (idx as f64).mul_add(step, start);
-                        if !current.is_finite()
-                            || (idx > 0 && current == ((idx - 1) as f64).mul_add(step, start))
+                        if step == 1.0
+                            && start.abs() <= 4_503_599_627_370_496.0
+                            && end.abs() <= 4_503_599_627_370_496.0
                         {
-                            return Err(
-                                self.error(chunk.spans[instr_ip], "Range cannot advance finitely")
-                            );
-                        }
-                        if (step > 0.0 && current >= end) || (step < 0.0 && current <= end) {
-                            ip = exit_jump;
-                        } else {
-                            self.stack[base + 3] = Value::Int(idx + 1);
-                            let bind_idx = stack_base + binding_slot as usize;
-                            if bind_idx >= self.stack.len() {
-                                self.stack.resize(bind_idx + 1, Value::Null);
+                            let current = start + (idx as f64);
+                            if current >= end {
+                                ip = exit_jump;
+                            } else {
+                                self.stack[base + 3] = Value::Int(idx + 1);
+                                let bind_idx = stack_base + binding_slot as usize;
+                                if bind_idx >= self.stack.len() {
+                                    self.stack.resize(bind_idx + 1, Value::Null);
+                                }
+                                self.stack[bind_idx] = Value::Number(current);
                             }
-                            self.stack[bind_idx] = Value::Number(current);
+                        } else {
+                            let current = (idx as f64).mul_add(step, start);
+                            if !current.is_finite()
+                                || (idx > 0 && current == ((idx - 1) as f64).mul_add(step, start))
+                            {
+                                return Err(self.error(
+                                    chunk.spans[instr_ip],
+                                    "Range cannot advance finitely",
+                                ));
+                            }
+                            if (step > 0.0 && current >= end) || (step < 0.0 && current <= end) {
+                                ip = exit_jump;
+                            } else {
+                                self.stack[base + 3] = Value::Int(idx + 1);
+                                let bind_idx = stack_base + binding_slot as usize;
+                                if bind_idx >= self.stack.len() {
+                                    self.stack.resize(bind_idx + 1, Value::Null);
+                                }
+                                self.stack[bind_idx] = Value::Number(current);
+                            }
                         }
                     }
                     Opcode::IterInit(slot) => {
