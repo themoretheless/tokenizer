@@ -215,7 +215,6 @@ fn bench_case<F: FnMut() -> f64>(spec: BenchSpec<F>) {
             vm_us / jit_us,
             vm_us / rust_us,
         );
-        return;
     }
 
     #[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
