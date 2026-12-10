@@ -489,7 +489,7 @@ impl<'c> Vm<'c> {
                     let closure = downcast_closure(handle);
                     self.run_closure(&closure, &[])
                 }
-                _ => self.invoke_callable(&callback, &[], span),
+                _ => self.invoke_callable(callback, &[], span),
             };
             let exit = self
                 .regions

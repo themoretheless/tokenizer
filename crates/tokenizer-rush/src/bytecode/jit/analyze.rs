@@ -329,13 +329,14 @@ impl Analyzer {
             });
         }
 
-        // Pre-scan which local slots of this function are captured by child closures.
+        // Pre-scan which local slots of this function are actually used by child closures.
         let mut captured_locals = BTreeSet::new();
         for op in code {
             if let Opcode::MakeClosure(fn_idx) = op {
                 let child = chunk.functions.get(*fn_idx as usize)?;
-                for desc in &child.upvalue_descriptors {
-                    if desc.is_local {
+                let used = used_upvalue_mask(child);
+                for (u_idx, desc) in child.upvalue_descriptors.iter().enumerate() {
+                    if desc.is_local && used[u_idx] {
                         captured_locals.insert(desc.index);
                     }
                 }
@@ -381,7 +382,9 @@ impl Analyzer {
                     block_starts: outcome.block_starts,
                 });
             }
-            if let Some(rt) = outcome.return_type {
+            if let Some(rt) = outcome.return_type
+                && !rt.contains_pending()
+            {
                 known_return = Some(rt);
             }
         }
@@ -545,8 +548,13 @@ impl Analyzer {
                 Opcode::MakeClosure(child_idx) => {
                     let child = chunk.functions.get(child_idx as usize)?.clone();
                     let raw_fn_id = self.intern_raw_fn(&child);
+                    let used = used_upvalue_mask(&child);
                     let mut child_upvals = Vec::with_capacity(child.upvalue_descriptors.len());
-                    for desc in &child.upvalue_descriptors {
+                    for (u_idx, desc) in child.upvalue_descriptors.iter().enumerate() {
+                        if !used[u_idx] {
+                            child_upvals.push(JitType::Null);
+                            continue;
+                        }
                         let ty = if desc.is_local {
                             if let Some(t) =
                                 locals.get(desc.index as usize).and_then(|o| o.as_ref())
@@ -688,7 +696,7 @@ impl Analyzer {
                 | Opcode::MulImm(imm)
                 | Opcode::ModImm(imm) => {
                     let v = stack.pop()?;
-                    let out = check_imm_f64_arith(&v, imm)?;
+                    let out = check_imm_f64_arith(op, &v, imm)?;
                     stack.push(out);
                     push_edge(pc + 1, &stack, &locals)?;
                 }
@@ -709,7 +717,7 @@ impl Analyzer {
                 | Opcode::LocalMulImm(slot, imm)
                 | Opcode::LocalModImm(slot, imm) => {
                     let v = locals.get(slot as usize)?.as_ref()?;
-                    let out = check_imm_f64_arith(v, imm)?;
+                    let out = check_imm_f64_arith(op, v, imm)?;
                     stack.push(out);
                     push_edge(pc + 1, &stack, &locals)?;
                 }
@@ -786,7 +794,7 @@ impl Analyzer {
                 }
                 Opcode::AddAssignLocalImm(slot, imm) | Opcode::StoreAddLocalImm(slot, imm) => {
                     let cur = locals.get(slot as usize)?.as_ref()?.clone();
-                    let out = check_imm_f64_arith(&cur, imm)?;
+                    let out = check_imm_f64_arith(Opcode::AddImm(imm), &cur, imm)?;
                     if out != cur {
                         return None;
                     }
@@ -1549,7 +1557,54 @@ fn set_local_checked(
     Some(())
 }
 
-fn check_imm_f64_arith(lhs: &JitType, imm: f64) -> Option<JitType> {
+fn used_upvalue_mask(func: &BytecodeFunction) -> Vec<bool> {
+    let mut used = vec![false; func.upvalue_descriptors.len()];
+    for op in &func.chunk.code {
+        match *op {
+            Opcode::GetUpvalue(idx)
+            | Opcode::SetUpvalue(idx)
+            | Opcode::StoreUpvalue(idx)
+            | Opcode::IndexSetUpvalue(idx)
+            | Opcode::MemberSetUpvalue(idx, _)
+            | Opcode::UpvalueIndexGet(idx)
+            | Opcode::UpvalueMemberGet(idx, _)
+            | Opcode::MoveUpvalue(idx) => {
+                if let Some(flag) = used.get_mut(idx as usize) {
+                    *flag = true;
+                }
+            }
+            Opcode::GetPath {
+                target: crate::bytecode::opcode::PathTarget::Upvalue(idx),
+                ..
+            }
+            | Opcode::SetPath {
+                target: crate::bytecode::opcode::PathTarget::Upvalue(idx),
+                ..
+            } => {
+                if let Some(flag) = used.get_mut(idx as usize) {
+                    *flag = true;
+                }
+            }
+            Opcode::MakeClosure(child_idx) => {
+                if let Some(child) = func.chunk.functions.get(child_idx as usize) {
+                    let child_used = used_upvalue_mask(child);
+                    for (cu_idx, desc) in child.upvalue_descriptors.iter().enumerate() {
+                        if !desc.is_local
+                            && child_used[cu_idx]
+                            && let Some(flag) = used.get_mut(desc.index as usize)
+                        {
+                            *flag = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    used
+}
+
+fn check_imm_f64_arith(op: Opcode, lhs: &JitType, imm: f64) -> Option<JitType> {
     match lhs {
         JitType::Float => Some(JitType::Float),
         JitType::Int => {
@@ -1558,6 +1613,9 @@ fn check_imm_f64_arith(lhs: &JitType, imm: f64) -> Option<JitType> {
             } else {
                 Some(JitType::Float)
             }
+        }
+        JitType::Vec(d) if matches!(op, Opcode::MulImm(_) | Opcode::LocalMulImm(_, _)) => {
+            Some(JitType::Vec(*d))
         }
         _ => None,
     }
@@ -1612,10 +1670,7 @@ pub(crate) fn resolve_member_get(
             if !(1..=4).contains(&swizzle_len) {
                 return None;
             }
-            let valid = if field
-                .bytes()
-                .all(|b| matches!(b, b'x' | b'y' | b'z' | b'w'))
-            {
+            let valid = if field.bytes().all(|b| matches!(b, b'w'..=b'z')) {
                 field.bytes().all(|b| match b {
                     b'x' => *dim >= 1,
                     b'y' => *dim >= 2,

@@ -405,7 +405,7 @@ mod tests {
                 );
             }
 
-            for term in [b'\n', b'\r'] {
+            for term in *b"\n\r" {
                 let mut buf = vec![b'x'; len];
                 buf.push(term);
                 buf.extend_from_slice(b"after");
@@ -417,7 +417,7 @@ mod tests {
                 }
             }
 
-            for quote in [b'"', b'\''] {
+            for quote in *b"\"'" {
                 for term in [quote, b'\\', b'\n', b'\r'] {
                     let mut buf = vec![b's'; len];
                     buf.push(term);

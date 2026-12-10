@@ -46,11 +46,9 @@ fn assert_values_close(a: &Value<'_>, b: &Value<'_>, ctx: &str) {
         (Value::Int(x), Value::Int(y)) => assert_eq!(x, y, "{ctx}"),
         (Value::Number(x), Value::Number(y)) => {
             assert!((x - y).abs() < 1e-9, "{ctx}: {x} vs {y}");
-            assert_eq!(
-                x.is_sign_negative(),
-                y.is_sign_negative() || *x != 0.0,
-                "{ctx}"
-            );
+            if *x == 0.0 && *y == 0.0 {
+                assert_eq!(x.is_sign_negative(), y.is_sign_negative(), "{ctx}");
+            }
         }
         (Value::Bool(x), Value::Bool(y)) => assert_eq!(x, y, "{ctx}"),
         (Value::Null, Value::Null) => {}

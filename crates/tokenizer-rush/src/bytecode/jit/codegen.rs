@@ -1592,7 +1592,6 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     stack_vals.push(res);
                 }
                 Opcode::Call(argc) | Opcode::TailCall(argc) => {
-                    let argc = argc as usize;
                     let start = stack_vals.len() - argc;
                     let args_vals: Vec<Vec<IrValue>> = stack_vals.drain(start..).collect();
                     let callee_vals = stack_vals.pop()?;
