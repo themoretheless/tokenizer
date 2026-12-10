@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use crate::{
     LexToken, LexerOptions, Parse, ParseOptions, SemanticKind, SyntaxKind, TokenFlags, lex_with,
-    parse_with, tokenize_with,
+    parser::parse_spans_with, tokenize_with,
 };
 use themoretheless_tokenizer_core::{
     Capabilities, DialectDescriptor, DialectId, HostAnalysisOptions, HostDiagnostic, HostError,
@@ -306,7 +306,7 @@ fn json5_tokenization(
     semantic: bool,
     opts: &HostAnalysisOptions,
 ) -> HostTokenization {
-    let parsed = parse_with(source, bounded_parse_options(ParseOptions::json5(), opts));
+    let parsed = parse_spans_with(source, bounded_parse_options(ParseOptions::json5(), opts));
     let mut tokens = Vec::with_capacity(parsed.lexed().tokens().len());
     push_parse(&parsed, 0, &mut tokens, semantic);
     let mut diagnostics = Vec::with_capacity(parsed.diagnostics().len());
@@ -342,7 +342,11 @@ impl HostLanguage for Json5Host {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        Ok(self.lex(source, opts)?.diagnostics)
+        let _ = self.check_entry(source, opts)?;
+        let parsed = parse_spans_with(source, bounded_parse_options(ParseOptions::json5(), opts));
+        let mut diagnostics = Vec::with_capacity(parsed.diagnostics().len());
+        push_diagnostics(&parsed, 0, &mut diagnostics);
+        Ok(diagnostics)
     }
 }
 
@@ -528,7 +532,11 @@ impl HostLanguage for JsonlHost {
         source: &str,
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
-        Ok(self.lex(source, opts)?.diagnostics)
+        let _ = self.check_entry(source, opts)?;
+        let parsed = parse_spans_with(source, bounded_parse_options(ParseOptions::json5(), opts));
+        let mut diagnostics = Vec::with_capacity(parsed.diagnostics().len());
+        push_diagnostics(&parsed, 0, &mut diagnostics);
+        Ok(diagnostics)
     }
 }
 
