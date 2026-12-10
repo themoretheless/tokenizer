@@ -626,10 +626,7 @@ impl Analyzer {
                 }
                 Opcode::Not => {
                     let v = stack.pop()?;
-                    if !matches!(
-                        v,
-                        JitType::Bool | JitType::Int | JitType::Float | JitType::Null
-                    ) {
+                    if v != JitType::Bool {
                         return None;
                     }
                     stack.push(JitType::Bool);
@@ -819,10 +816,7 @@ impl Analyzer {
                 }
                 Opcode::JumpIfFalse(target) | Opcode::JumpIfTrue(target) => {
                     let cond = stack.pop()?;
-                    if !matches!(
-                        cond,
-                        JitType::Bool | JitType::Int | JitType::Float | JitType::Null
-                    ) {
+                    if cond != JitType::Bool {
                         return None;
                     }
                     block_starts.insert(target);
