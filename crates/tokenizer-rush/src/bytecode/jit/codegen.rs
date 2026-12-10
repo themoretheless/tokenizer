@@ -69,8 +69,14 @@ pub(crate) fn compile_plan(plan: &JitProgramPlan) -> Option<JitProgram> {
         "rush_jit_coerce_f64_to_i64",
         super::rush_jit_coerce_f64_to_i64 as *const u8,
     );
-    jit_builder.symbol("rush_jit_int_f64_eq", super::rush_jit_int_f64_eq as *const u8);
-    jit_builder.symbol("rush_jit_int_f64_cmp", super::rush_jit_int_f64_cmp as *const u8);
+    jit_builder.symbol(
+        "rush_jit_int_f64_eq",
+        super::rush_jit_int_f64_eq as *const u8,
+    );
+    jit_builder.symbol(
+        "rush_jit_int_f64_cmp",
+        super::rush_jit_int_f64_cmp as *const u8,
+    );
     jit_builder.symbol(
         "rush_jit_alloc_cells",
         super::rush_jit_alloc_cells as *const u8,
@@ -86,9 +92,7 @@ pub(crate) fn compile_plan(plan: &JitProgramPlan) -> Option<JitProgram> {
     for (idx, fplan) in plan.functions.iter().enumerate() {
         let sig = build_fn_signature(fplan, ptr_ty, call_conv);
         let name = format!("rush_jit_fn_{idx}");
-        let id = module
-            .declare_function(&name, Linkage::Local, &sig)
-            .ok()?;
+        let id = module.declare_function(&name, Linkage::Local, &sig).ok()?;
         func_ids.push(id);
     }
 
@@ -405,13 +409,12 @@ fn compile_function(
     };
 
     let ret_ir_types = flatten_ir_types(&fplan.return_type, &fplan.structs, ptr_ty);
-    let range_tmp_slot = builder.create_sized_stack_slot(
-        cranelift_codegen::ir::StackSlotData::new(
+    let range_tmp_slot =
+        builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
             cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
             8,
             3,
-        ),
-    );
+        ));
 
     let entry_block = builder.create_block();
     builder.append_block_params_for_function_params(entry_block);
@@ -600,9 +603,12 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     }
 
     fn load_ctx_usize(&mut self, offset: usize) -> IrValue {
-        self.builder
-            .ins()
-            .load(self.ptr_ty, MemFlagsData::trusted(), self.ctx_ptr, offset as i32)
+        self.builder.ins().load(
+            self.ptr_ty,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            offset as i32,
+        )
     }
 
     fn store_ctx_usize(&mut self, offset: usize, val: IrValue) {
@@ -644,7 +650,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
 
     fn emit_cancel_check(&mut self, span: Span) {
         let cancel_ptr = self.load_ctx_usize(std::mem::offset_of!(JitCtx, cancel_flag));
-        let has_cancel = self.builder.ins().icmp_imm_s(IntCC::NotEqual, cancel_ptr, 0);
+        let has_cancel = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, cancel_ptr, 0);
         let check_blk = self.builder.create_block();
         let cont_blk = self.builder.create_block();
         self.builder
@@ -717,8 +726,14 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     }
 
     fn emit_check_f64_finite(&mut self, val: IrValue, err_code: u32, span: Span) {
-        let bits = self.builder.ins().bitcast(types::I64, MemFlagsData::new(), val);
-        let mask = self.builder.ins().iconst(types::I64, 0x7FF0_0000_0000_0000_i64);
+        let bits = self
+            .builder
+            .ins()
+            .bitcast(types::I64, MemFlagsData::new(), val);
+        let mask = self
+            .builder
+            .ins()
+            .iconst(types::I64, 0x7FF0_0000_0000_0000_i64);
         let masked = self.builder.ins().band(bits, mask);
         let non_fin = self.builder.ins().icmp(IntCC::Equal, masked, mask);
         let ok_blk = self.builder.create_block();
@@ -729,7 +744,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     fn emit_int_to_word(&mut self, ty: &JitType, val: IrValue) -> IrValue {
         match ty {
             JitType::Int | JitType::Null => val,
-            JitType::Float => self.builder.ins().bitcast(types::I64, MemFlagsData::new(), val),
+            JitType::Float => self
+                .builder
+                .ins()
+                .bitcast(types::I64, MemFlagsData::new(), val),
             JitType::Bool => self.builder.ins().uextend(types::I64, val),
             JitType::Closure { .. } => {
                 if self.ptr_ty == types::I64 {
@@ -745,7 +763,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     fn emit_word_to_val(&mut self, ty: &JitType, word: IrValue) -> IrValue {
         match ty {
             JitType::Int | JitType::Null => word,
-            JitType::Float => self.builder.ins().bitcast(types::F64, MemFlagsData::new(), word),
+            JitType::Float => self
+                .builder
+                .ins()
+                .bitcast(types::F64, MemFlagsData::new(), word),
             JitType::Bool => self.builder.ins().ireduce(types::I8, word),
             JitType::Closure { .. } => {
                 if self.ptr_ty == types::I64 {
@@ -929,10 +950,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         self.env_ptr,
                         (idx as i32) * (self.ptr_ty.bytes() as i32),
                     );
-                    let word = self
-                        .builder
-                        .ins()
-                        .load(types::I64, MemFlagsData::trusted(), cell_ptr, 0);
+                    let word =
+                        self.builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::trusted(), cell_ptr, 0);
                     stack_vals.push(vec![self.emit_word_to_val(ty, word)]);
                 }
                 Opcode::SetUpvalue(idx) => {
@@ -972,8 +993,11 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         let env_ptr = self.emit_alloc_cells(upval_count);
                         for (u_idx, desc) in child.upvalue_descriptors.iter().enumerate() {
                             let cell_ptr = if desc.is_local {
-                                let var = self.captured_cell_vars[&desc.index];
-                                self.builder.use_var(var)
+                                if let Some(&var) = self.captured_cell_vars.get(&desc.index) {
+                                    self.builder.use_var(var)
+                                } else {
+                                    self.builder.ins().iconst(self.ptr_ty, 0)
+                                }
                             } else {
                                 self.builder.ins().load(
                                     self.ptr_ty,
@@ -993,7 +1017,12 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     };
                     stack_vals.push(vec![env]);
                 }
-                Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod | Opcode::Pow => {
+                Opcode::Add
+                | Opcode::Sub
+                | Opcode::Mul
+                | Opcode::Div
+                | Opcode::Mod
+                | Opcode::Pow => {
                     let r_ty = &state.stack[state.stack.len() - 1];
                     let l_ty = &state.stack[state.stack.len() - 2];
                     let r = stack_vals.pop()?;
@@ -1088,9 +1117,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 | Opcode::MulImm(imm)
                 | Opcode::ModImm(imm) => {
                     let ty = state.stack.last()?;
-                    let v = stack_vals.pop()?[0];
-                    let out = self.emit_imm_f64_arith(op, ty, v, imm, span)?;
-                    stack_vals.push(vec![out]);
+                    let vals = stack_vals.pop()?;
+                    let out = self.emit_imm_f64_arith(op, ty, &vals, imm, span)?;
+                    stack_vals.push(out);
                 }
                 Opcode::EqualImm(imm)
                 | Opcode::LessImm(imm)
@@ -1116,7 +1145,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 | Opcode::LocalMulImm(slot, imm)
                 | Opcode::LocalModImm(slot, imm) => {
                     let ty = state.locals[slot as usize].as_ref()?;
-                    let v = self.load_local_vals(slot, ty)[0];
+                    let vals = self.load_local_vals(slot, ty);
                     let mapped_op = match op {
                         Opcode::LocalAddImm(..) => Opcode::AddImm(imm),
                         Opcode::LocalSubImm(..) => Opcode::SubImm(imm),
@@ -1124,8 +1153,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         Opcode::LocalModImm(..) => Opcode::ModImm(imm),
                         _ => unreachable!(),
                     };
-                    let out = self.emit_imm_f64_arith(mapped_op, ty, v, imm, span)?;
-                    stack_vals.push(vec![out]);
+                    let out = self.emit_imm_f64_arith(mapped_op, ty, &vals, imm, span)?;
+                    stack_vals.push(out);
                 }
                 Opcode::LocalEqualImm(slot, imm)
                 | Opcode::LocalLessImm(slot, imm)
@@ -1208,7 +1237,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let rhs = stack_vals.pop()?;
                     let lhs_ty = state.locals[slot as usize].as_ref()?;
                     let lhs = self.load_local_vals(slot, lhs_ty);
-                    let res = self.emit_binary_arith(Opcode::Add, lhs_ty, &lhs, rhs_ty, &rhs, span)?;
+                    let res =
+                        self.emit_binary_arith(Opcode::Add, lhs_ty, &lhs, rhs_ty, &rhs, span)?;
                     self.store_local_vals(slot, lhs_ty, &res);
                     if matches!(op, Opcode::AddAssignLocal(_)) {
                         stack_vals.push(res);
@@ -1216,11 +1246,11 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 }
                 Opcode::AddAssignLocalImm(slot, imm) | Opcode::StoreAddLocalImm(slot, imm) => {
                     let ty = state.locals[slot as usize].as_ref()?;
-                    let lhs = self.load_local_vals(slot, ty)[0];
-                    let out = self.emit_imm_f64_arith(Opcode::AddImm(imm), ty, lhs, imm, span)?;
-                    self.store_local_vals(slot, ty, &[out]);
+                    let lhs = self.load_local_vals(slot, ty);
+                    let out = self.emit_imm_f64_arith(Opcode::AddImm(imm), ty, &lhs, imm, span)?;
+                    self.store_local_vals(slot, ty, &out);
                     if matches!(op, Opcode::AddAssignLocalImm(..)) {
-                        stack_vals.push(vec![out]);
+                        stack_vals.push(out);
                     }
                 }
                 Opcode::AddAssignLocalIntImm(slot, imm)
@@ -1243,7 +1273,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let true_blk = self.blocks[&(pc + 1)];
                     let false_blk = self.blocks[&target];
                     let args = flatten_block_args(&stack_vals);
-                    self.builder.ins().brif(cond, true_blk, &args, false_blk, &args);
+                    self.builder
+                        .ins()
+                        .brif(cond, true_blk, &args, false_blk, &args);
                     return Some(());
                 }
                 Opcode::JumpIfTrue(target) => {
@@ -1253,7 +1285,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let true_blk = self.blocks[&target];
                     let false_blk = self.blocks[&(pc + 1)];
                     let args = flatten_block_args(&stack_vals);
-                    self.builder.ins().brif(cond, true_blk, &args, false_blk, &args);
+                    self.builder
+                        .ins()
+                        .brif(cond, true_blk, &args, false_blk, &args);
                     return Some(());
                 }
                 Opcode::JumpIfFalseLocalLessImm { slot, imm, target }
@@ -1272,7 +1306,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let true_blk = self.blocks[&(pc + 1)];
                     let false_blk = self.blocks[&target];
                     let args = flatten_block_args(&stack_vals);
-                    self.builder.ins().brif(cond, true_blk, &args, false_blk, &args);
+                    self.builder
+                        .ins()
+                        .brif(cond, true_blk, &args, false_blk, &args);
                     return Some(());
                 }
                 Opcode::JumpIfFalseEqualImm { imm, target } => {
@@ -1283,7 +1319,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let true_blk = self.blocks[&(pc + 1)];
                     let false_blk = self.blocks[&target];
                     let args = flatten_block_args(&stack_vals);
-                    self.builder.ins().brif(cond, true_blk, &args, false_blk, &args);
+                    self.builder
+                        .ins()
+                        .brif(cond, true_blk, &args, false_blk, &args);
                     return Some(());
                 }
                 Opcode::JumpIfFalseLocalLessIntImm { slot, imm, target }
@@ -1303,7 +1341,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let true_blk = self.blocks[&(pc + 1)];
                     let false_blk = self.blocks[&target];
                     let args = flatten_block_args(&stack_vals);
-                    self.builder.ins().brif(cond, true_blk, &args, false_blk, &args);
+                    self.builder
+                        .ins()
+                        .brif(cond, true_blk, &args, false_blk, &args);
                     return Some(());
                 }
                 Opcode::JumpIfFalseEqualIntImm { imm, target } => {
@@ -1313,7 +1353,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let true_blk = self.blocks[&(pc + 1)];
                     let false_blk = self.blocks[&target];
                     let args = flatten_block_args(&stack_vals);
-                    self.builder.ins().brif(cond, true_blk, &args, false_blk, &args);
+                    self.builder
+                        .ins()
+                        .brif(cond, true_blk, &args, false_blk, &args);
                     return Some(());
                 }
                 Opcode::RequireBool(_) => {}
@@ -1412,13 +1454,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         (self.builder.ins().f64const(1.0), 0i64)
                     };
                     stack_vals.truncate(start_idx);
-                    let step_out = self.emit_validate_range_bounds(
-                        start_f,
-                        end_f,
-                        step_in,
-                        has_step,
-                        span,
-                    );
+                    let step_out =
+                        self.emit_validate_range_bounds(start_f, end_f, step_in, has_step, span);
                     let zero_i = self.builder.ins().iconst(types::I64, 0);
                     self.store_local_vals(state_slot, &JitType::Float, &[start_f]);
                     self.store_local_vals(state_slot + 1, &JitType::Float, &[end_f]);
@@ -1435,8 +1472,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let step_f = self.load_local_vals(state_slot + 2, &JitType::Float)[0];
                     let idx_i = self.load_local_vals(state_slot + 3, &JitType::Int)[0];
 
-                    let current =
-                        self.emit_for_range_step_val(start_f, step_f, idx_i, span);
+                    let current = self.emit_for_range_step_val(start_f, step_f, idx_i, span);
 
                     // Check termination: step > 0 ? current >= end : current <= end.
                     let zero_f = self.builder.ins().f64const(0.0);
@@ -1444,10 +1480,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         .builder
                         .ins()
                         .fcmp(FloatCC::GreaterThan, step_f, zero_f);
-                    let ge_end = self
-                        .builder
-                        .ins()
-                        .fcmp(FloatCC::GreaterThanOrEqual, current, end_f);
+                    let ge_end =
+                        self.builder
+                            .ins()
+                            .fcmp(FloatCC::GreaterThanOrEqual, current, end_f);
                     let le_end = self
                         .builder
                         .ins()
@@ -1457,7 +1493,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let exit_blk = self.blocks[&exit_jump];
                     let body_blk = self.builder.create_block();
                     let args = flatten_block_args(&stack_vals);
-                    self.builder.ins().brif(done, exit_blk, &args, body_blk, &[]);
+                    self.builder
+                        .ins()
+                        .brif(done, exit_blk, &args, body_blk, &[]);
 
                     self.builder.switch_to_block(body_blk);
                     let next_idx = self.builder.ins().iadd_imm_s(idx_i, 1);
@@ -1469,7 +1507,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 }
                 Opcode::TrackMutLocal(_) => {
                     if self.prog_plan.any_arena {
-                        let budget = self.load_ctx_usize(std::mem::offset_of!(JitCtx, region_budget));
+                        let budget =
+                            self.load_ctx_usize(std::mem::offset_of!(JitCtx, region_budget));
                         let max_usize = self.builder.ins().iconst(self.ptr_ty, -1i64);
                         let in_region = self.builder.ins().icmp(IntCC::NotEqual, budget, max_usize);
                         let check_blk = self.builder.create_block();
@@ -1482,10 +1521,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         let live = self.load_ctx_usize(std::mem::offset_of!(JitCtx, region_live));
                         let next_live = self.builder.ins().iadd_imm_s(live, 1);
                         self.store_ctx_usize(std::mem::offset_of!(JitCtx, region_live), next_live);
-                        let exceeded = self
-                            .builder
-                            .ins()
-                            .icmp(IntCC::UnsignedGreaterThan, next_live, budget);
+                        let exceeded =
+                            self.builder
+                                .ins()
+                                .icmp(IntCC::UnsignedGreaterThan, next_live, budget);
                         self.emit_branch_trap(exceeded, ERR_REGION_BUDGET, span, cont_blk);
 
                         self.builder.switch_to_block(cont_blk);
@@ -1535,7 +1574,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     let env = self.load_local_vals(slot, callee_ty)[0];
                     let start = stack_vals.len() - argc;
                     let args_vals: Vec<Vec<IrValue>> = stack_vals.drain(start..).collect();
-                    let ResolvedCall::Direct(target_id) = self.plan.resolved_calls.get(&pc)?.clone()
+                    let ResolvedCall::Direct(target_id) =
+                        self.plan.resolved_calls.get(&pc)?.clone()
                     else {
                         return None;
                     };
@@ -1578,13 +1618,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         | ResolvedCall::ArenaRun { .. } => {
                             let callee_idx = state.stack.len() - argc - 1;
                             let arg_types = &state.stack[callee_idx + 1..];
-                            let res = self.emit_resolved_builtin(
-                                pc,
-                                resolved,
-                                arg_types,
-                                args_vals,
-                                span,
-                            )?;
+                            let res = self
+                                .emit_resolved_builtin(pc, resolved, arg_types, args_vals, span)?;
                             stack_vals.push(res);
                         }
                         ResolvedCall::SelfCall => return None,
@@ -1904,10 +1939,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         &mut self,
         op: Opcode,
         lhs_ty: &JitType,
-        lhs: IrValue,
+        lhs: &[IrValue],
         imm: f64,
         span: Span,
-    ) -> Option<IrValue> {
+    ) -> Option<Vec<IrValue>> {
         let bin_op = match op {
             Opcode::AddImm(_) => Opcode::Add,
             Opcode::SubImm(_) => Opcode::Sub,
@@ -1918,17 +1953,41 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         match lhs_ty {
             JitType::Float => {
                 let imm_v = self.builder.ins().f64const(imm);
-                Some(self.emit_f64_binary(bin_op, lhs, imm_v, Some(imm), span))
+                Some(vec![self.emit_f64_binary(
+                    bin_op,
+                    lhs[0],
+                    imm_v,
+                    Some(imm),
+                    span,
+                )])
             }
             JitType::Int => {
                 if is_safe_int_f64(imm) {
                     let imm_v = self.builder.ins().iconst(types::I64, imm as i64);
-                    Some(self.emit_int_binary(bin_op, lhs, imm_v, span))
+                    Some(vec![self.emit_int_binary(bin_op, lhs[0], imm_v, span)])
                 } else {
-                    let lf = self.builder.ins().fcvt_from_sint(types::F64, lhs);
+                    let lf = self.builder.ins().fcvt_from_sint(types::F64, lhs[0]);
                     let imm_v = self.builder.ins().f64const(imm);
-                    Some(self.emit_f64_binary(bin_op, lf, imm_v, Some(imm), span))
+                    Some(vec![self.emit_f64_binary(
+                        bin_op,
+                        lf,
+                        imm_v,
+                        Some(imm),
+                        span,
+                    )])
                 }
+            }
+            JitType::Vec(_) if bin_op == Opcode::Mul => {
+                let s = self.builder.ins().f64const(imm);
+                let out = lhs
+                    .iter()
+                    .map(|&a| {
+                        let v = self.builder.ins().fmul(a, s);
+                        self.emit_check_f64_finite(v, ERR_VEC_NON_FINITE, span);
+                        v
+                    })
+                    .collect();
+                Some(out)
             }
             _ => None,
         }
@@ -1944,9 +2003,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         span: Span,
     ) -> Option<Vec<IrValue>> {
         match (l_ty, r_ty) {
-            (JitType::Int, JitType::Int) => {
-                Some(vec![self.emit_int_binary(op, l[0], r[0], span)])
-            }
+            (JitType::Int, JitType::Int) => Some(vec![self.emit_int_binary(op, l[0], r[0], span)]),
             (JitType::Float, JitType::Float) => {
                 Some(vec![self.emit_f64_binary(op, l[0], r[0], None, span)])
             }
@@ -2051,10 +2108,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     (r, l, true)
                 };
                 if matches!(op, Opcode::Equal | Opcode::NotEqual) {
-                    let call = self
-                        .builder
-                        .ins()
-                        .call(self.rt.int_f64_eq, &[i_val, f_val]);
+                    let call = self.builder.ins().call(self.rt.int_f64_eq, &[i_val, f_val]);
                     let eq = self.builder.inst_results(call)[0];
                     if op == Opcode::Equal {
                         Some(eq)
@@ -2154,7 +2208,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         has_step: i64,
         span: Span,
     ) -> IrValue {
-        let out_ptr = self.builder.ins().stack_addr(self.ptr_ty, self.range_tmp_slot, 0);
+        let out_ptr = self
+            .builder
+            .ins()
+            .stack_addr(self.ptr_ty, self.range_tmp_slot, 0);
         let has_step_v = self.builder.ins().iconst(types::I8, has_step);
         let ss = self.builder.ins().iconst(types::I32, span.start as i64);
         let se = self.builder.ins().iconst(types::I32, span.end as i64);
@@ -2194,7 +2251,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         let current = self.builder.ins().fma(idx_f, step_f, start_f);
         self.emit_check_f64_finite(current, ERR_RANGE_ADVANCE, span);
 
-        let gt_zero = self.builder.ins().icmp_imm_s(IntCC::SignedGreaterThan, idx_i, 0);
+        let gt_zero = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThan, idx_i, 0);
         let check_prev_blk = self.builder.create_block();
         let ok_blk = self.builder.create_block();
         self.builder
@@ -2310,13 +2370,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     } else {
                         (self.builder.ins().f64const(1.0), 0i64)
                     };
-                    let step_out = self.emit_validate_range_bounds(
-                        start_f,
-                        end_f,
-                        step_in,
-                        has_step,
-                        span,
-                    );
+                    let step_out =
+                        self.emit_validate_range_bounds(start_f, end_f, step_in, has_step, span);
                     Some(vec![start_f, end_f, step_out])
                 }
                 Builtin::Map | Builtin::Filter => {
@@ -2338,10 +2393,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         }
                         Builtin::Sqrt => self.builder.ins().sqrt(x),
                         Builtin::Deg => {
-                            let factor = self
-                                .builder
-                                .ins()
-                                .f64const(std::f64::consts::PI / 180.0);
+                            let factor = self.builder.ins().f64const(std::f64::consts::PI / 180.0);
                             self.builder.ins().fmul(x, factor)
                         }
                         _ => unreachable!(),
@@ -2358,10 +2410,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         self.builder.switch_to_block(ok_blk);
                         let lt_lo = self.builder.ins().icmp(IntCC::SignedLessThan, x, lo);
                         let clamped_lo = self.builder.ins().select(lt_lo, lo, x);
-                        let gt_hi = self
-                            .builder
-                            .ins()
-                            .icmp(IntCC::SignedGreaterThan, clamped_lo, hi);
+                        let gt_hi =
+                            self.builder
+                                .ins()
+                                .icmp(IntCC::SignedGreaterThan, clamped_lo, hi);
                         let out = self.builder.ins().select(gt_hi, hi, clamped_lo);
                         Some(vec![out])
                     } else {
@@ -2467,12 +2519,15 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         JitType::Float => {
                             let min_f = self.builder.ins().f64const(i64::MIN as f64);
                             let max_f = self.builder.ins().f64const(9_223_372_036_854_775_808.0);
-                            let ge_min = self
-                                .builder
-                                .ins()
-                                .fcmp(FloatCC::GreaterThanOrEqual, v, min_f);
+                            let ge_min =
+                                self.builder
+                                    .ins()
+                                    .fcmp(FloatCC::GreaterThanOrEqual, v, min_f);
                             let lt_max = self.builder.ins().fcmp(FloatCC::LessThan, v, max_f);
-                            let bits = self.builder.ins().bitcast(types::I64, MemFlagsData::new(), v);
+                            let bits =
+                                self.builder
+                                    .ins()
+                                    .bitcast(types::I64, MemFlagsData::new(), v);
                             let mask = self
                                 .builder
                                 .ins()
@@ -2496,15 +2551,15 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     Some(vec![f])
                 }
                 Builtin::BitNot => Some(vec![self.builder.ins().bnot(args_vals[0][0])]),
-                Builtin::BitAnd => {
-                    Some(vec![self.builder.ins().band(args_vals[0][0], args_vals[1][0])])
-                }
-                Builtin::BitOr => {
-                    Some(vec![self.builder.ins().bor(args_vals[0][0], args_vals[1][0])])
-                }
-                Builtin::BitXor => {
-                    Some(vec![self.builder.ins().bxor(args_vals[0][0], args_vals[1][0])])
-                }
+                Builtin::BitAnd => Some(vec![
+                    self.builder.ins().band(args_vals[0][0], args_vals[1][0]),
+                ]),
+                Builtin::BitOr => Some(vec![
+                    self.builder.ins().bor(args_vals[0][0], args_vals[1][0]),
+                ]),
+                Builtin::BitXor => Some(vec![
+                    self.builder.ins().bxor(args_vals[0][0], args_vals[1][0]),
+                ]),
                 Builtin::Shl => Some(vec![self.emit_int_bitwise(
                     Opcode::Shl,
                     args_vals[0][0],
@@ -2544,15 +2599,16 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 acc_type,
                 ..
             } => {
-                let vars: Vec<Variable> = flatten_ir_types(acc_type, &self.plan.structs, self.ptr_ty)
-                    .into_iter()
-                    .zip(init_vals.iter())
-                    .map(|(t, &v)| {
-                        let var = self.builder.declare_var(t);
-                        self.builder.def_var(var, v);
-                        var
-                    })
-                    .collect();
+                let vars: Vec<Variable> =
+                    flatten_ir_types(acc_type, &self.plan.structs, self.ptr_ty)
+                        .into_iter()
+                        .zip(init_vals.iter())
+                        .map(|(t, &v)| {
+                            let var = self.builder.declare_var(t);
+                            self.builder.def_var(var, v);
+                            var
+                        })
+                        .collect();
                 (acc_type.clone(), vars)
             }
             PipelineTerminator::Sum { elem_type } => {
@@ -2621,9 +2677,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             match stage.kind {
                 PipelineStageKind::Filter => {
                     let cont_stage = self.builder.create_block();
-                    self.builder
-                        .ins()
-                        .brif(res, cont_stage, &[], hdr_blk, &[]);
+                    self.builder.ins().brif(res, cont_stage, &[], hdr_blk, &[]);
                     self.builder.switch_to_block(cont_stage);
                 }
                 PipelineStageKind::Map => {

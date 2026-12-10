@@ -92,10 +92,7 @@ impl JitType {
             Self::Struct(idx) => structs[*idx as usize].total_slots,
             Self::Range => 3,
             Self::Pipeline(stages) => 3 + stages.len(),
-            Self::Arena { .. }
-            | Self::ConstStr(_)
-            | Self::Builtin(_)
-            | Self::PendingLocal(_) => 0,
+            Self::Arena { .. } | Self::ConstStr(_) | Self::Builtin(_) | Self::PendingLocal(_) => 0,
         }
     }
 
@@ -433,41 +430,42 @@ impl Analyzer {
             let mut locals = state.locals;
             let op = code[pc];
 
-            let mut push_edge = |target: usize, st: &[JitType], locs: &[Option<JitType>]| -> Option<()> {
-                if target >= code.len() {
-                    return None;
-                }
-                match &mut insn_states[target] {
-                    None => {
-                        insn_states[target] = Some(InsnState {
-                            stack: st.to_vec(),
-                            locals: locs.to_vec(),
-                        });
-                        worklist.push_back(target);
-                        Some(())
+            let mut push_edge =
+                |target: usize, st: &[JitType], locs: &[Option<JitType>]| -> Option<()> {
+                    if target >= code.len() {
+                        return None;
                     }
-                    Some(existing) => {
-                        if existing.stack != st {
-                            return None;
-                        }
-                        let mut changed = false;
-                        for (e_slot, inc_slot) in existing.locals.iter_mut().zip(locs.iter()) {
-                            let merged = match (&*e_slot, inc_slot) {
-                                (Some(a), Some(b)) if a == b => Some(a.clone()),
-                                _ => None,
-                            };
-                            if *e_slot != merged {
-                                *e_slot = merged;
-                                changed = true;
-                            }
-                        }
-                        if changed {
+                    match &mut insn_states[target] {
+                        None => {
+                            insn_states[target] = Some(InsnState {
+                                stack: st.to_vec(),
+                                locals: locs.to_vec(),
+                            });
                             worklist.push_back(target);
+                            Some(())
                         }
-                        Some(())
+                        Some(existing) => {
+                            if existing.stack != st {
+                                return None;
+                            }
+                            let mut changed = false;
+                            for (e_slot, inc_slot) in existing.locals.iter_mut().zip(locs.iter()) {
+                                let merged = match (&*e_slot, inc_slot) {
+                                    (Some(a), Some(b)) if a == b => Some(a.clone()),
+                                    _ => None,
+                                };
+                                if *e_slot != merged {
+                                    *e_slot = merged;
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                worklist.push_back(target);
+                            }
+                            Some(())
+                        }
                     }
-                }
-            };
+                };
 
             match op {
                 Opcode::Constant(idx) => {
@@ -550,7 +548,8 @@ impl Analyzer {
                     let mut child_upvals = Vec::with_capacity(child.upvalue_descriptors.len());
                     for desc in &child.upvalue_descriptors {
                         let ty = if desc.is_local {
-                            if let Some(t) = locals.get(desc.index as usize).and_then(|o| o.as_ref())
+                            if let Some(t) =
+                                locals.get(desc.index as usize).and_then(|o| o.as_ref())
                             {
                                 if !t.is_captured_scalar() {
                                     return None;
@@ -580,7 +579,12 @@ impl Analyzer {
                     });
                     push_edge(pc + 1, &stack, &locals)?;
                 }
-                Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod | Opcode::Pow => {
+                Opcode::Add
+                | Opcode::Sub
+                | Opcode::Mul
+                | Opcode::Div
+                | Opcode::Mod
+                | Opcode::Pow => {
                     let r = stack.pop()?;
                     let l = stack.pop()?;
                     let out = check_binary_arith(op, &l, &r)?;
@@ -614,7 +618,10 @@ impl Analyzer {
                 }
                 Opcode::Not => {
                     let v = stack.pop()?;
-                    if !matches!(v, JitType::Bool | JitType::Int | JitType::Float | JitType::Null) {
+                    if !matches!(
+                        v,
+                        JitType::Bool | JitType::Int | JitType::Float | JitType::Null
+                    ) {
                         return None;
                     }
                     stack.push(JitType::Bool);
@@ -788,8 +795,7 @@ impl Analyzer {
                     }
                     push_edge(pc + 1, &stack, &locals)?;
                 }
-                Opcode::AddAssignLocalIntImm(slot, _)
-                | Opcode::StoreAddLocalIntImm(slot, _) => {
+                Opcode::AddAssignLocalIntImm(slot, _) | Opcode::StoreAddLocalIntImm(slot, _) => {
                     let cur = locals.get(slot as usize)?.as_ref()?.clone();
                     if cur != JitType::Int {
                         return None;
@@ -860,7 +866,9 @@ impl Analyzer {
                     push_edge(target, &stack, &locals)?;
                     push_edge(pc + 1, &stack, &locals)?;
                 }
-                Opcode::RequireBool(BoolRequirement::Condition | BoolRequirement::Operand | BoolRequirement::Guard) => {
+                Opcode::RequireBool(
+                    BoolRequirement::Condition | BoolRequirement::Operand | BoolRequirement::Guard,
+                ) => {
                     let top = stack.last()?;
                     if *top != JitType::Bool {
                         return None;
@@ -1031,8 +1039,7 @@ impl Analyzer {
                             needs_retry = true;
                         }
                     } else {
-                        let spec_id =
-                            self.analyze_fn(func, call_args, upvalue_types.to_vec())?;
+                        let spec_id = self.analyze_fn(func, call_args, upvalue_types.to_vec())?;
                         let rt = self.plans[spec_id].as_ref()?.return_type.clone();
                         resolved_calls.insert(pc, ResolvedCall::Direct(spec_id));
                         stack.push(rt);
@@ -1143,11 +1150,8 @@ impl Analyzer {
             ),
             JitType::Closure { fn_id, upvalues } => {
                 let child = self.all_raw_fns.get(*fn_id)?.clone();
-                let resolved_upvals = refresh_closure_upvals(
-                    upvalues,
-                    known_captured_types,
-                    needs_retry,
-                )?;
+                let resolved_upvals =
+                    refresh_closure_upvals(upvalues, known_captured_types, needs_retry)?;
                 let spec_id = self.analyze_fn(&child, call_args, resolved_upvals)?;
                 let ret = self.plans[spec_id].as_ref()?.return_type.clone();
                 resolved_calls.insert(pc, ResolvedCall::Direct(spec_id));
@@ -1187,13 +1191,11 @@ impl Analyzer {
                     _ => return None,
                 };
                 let child = self.all_raw_fns.get(*fn_id)?.clone();
-                let resolved_upvals = refresh_closure_upvals(
-                    upvalues,
-                    known_captured_types,
-                    needs_retry,
-                )?;
+                let resolved_upvals =
+                    refresh_closure_upvals(upvalues, known_captured_types, needs_retry)?;
                 let elem_type = pipeline_output_type(&stages);
-                let spec_id = self.analyze_fn(&child, vec![elem_type.clone()], resolved_upvals.clone())?;
+                let spec_id =
+                    self.analyze_fn(&child, vec![elem_type.clone()], resolved_upvals.clone())?;
                 let stage_ret = self.plans[spec_id].as_ref()?.return_type.clone();
                 if builtin == Builtin::Filter {
                     if stage_ret != JitType::Bool {
@@ -1232,17 +1234,11 @@ impl Analyzer {
                     return None;
                 }
                 let child = self.all_raw_fns.get(*fn_id)?.clone();
-                let resolved_upvals = refresh_closure_upvals(
-                    upvalues,
-                    known_captured_types,
-                    needs_retry,
-                )?;
+                let resolved_upvals =
+                    refresh_closure_upvals(upvalues, known_captured_types, needs_retry)?;
                 let elem_type = pipeline_output_type(&stages);
-                let spec_id = self.analyze_fn(
-                    &child,
-                    vec![init_ty.clone(), elem_type],
-                    resolved_upvals,
-                )?;
+                let spec_id =
+                    self.analyze_fn(&child, vec![init_ty.clone(), elem_type], resolved_upvals)?;
                 let ret_ty = self.plans[spec_id].as_ref()?.return_type.clone();
                 if &ret_ty != init_ty {
                     return None;
@@ -1320,11 +1316,8 @@ impl Analyzer {
                     return None;
                 };
                 let child = self.all_raw_fns.get(*fn_id)?.clone();
-                let resolved_upvals = refresh_closure_upvals(
-                    upvalues,
-                    known_captured_types,
-                    needs_retry,
-                )?;
+                let resolved_upvals =
+                    refresh_closure_upvals(upvalues, known_captured_types, needs_retry)?;
                 let spec_id = self.analyze_fn(&child, Vec::new(), resolved_upvals)?;
                 let ret_ty = self.plans[spec_id].as_ref()?.return_type.clone();
                 if *strict && !ret_ty.is_non_escaping_from_strict_arena() {
@@ -1586,9 +1579,7 @@ fn check_binary_arith(op: Opcode, l: &JitType, r: &JitType) -> Option<JitType> {
         (JitType::Vec(d), r) if is_num(r) && matches!(op, Opcode::Mul | Opcode::Div) => {
             Some(JitType::Vec(*d))
         }
-        (l, JitType::Vec(d)) if is_num(l) && matches!(op, Opcode::Mul) => {
-            Some(JitType::Vec(*d))
-        }
+        (l, JitType::Vec(d)) if is_num(l) && matches!(op, Opcode::Mul) => Some(JitType::Vec(*d)),
         _ => None,
     }
 }

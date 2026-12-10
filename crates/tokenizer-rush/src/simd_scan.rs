@@ -10,7 +10,11 @@ pub(crate) fn skip_ascii_whitespace(bytes: &[u8], start: usize) -> usize {
     if start >= bytes.len() {
         return bytes.len();
     }
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
     {
         // SAFETY: NEON is statically enabled by cfg and `start < bytes.len()`.
         return unsafe { skip_ascii_whitespace_neon(bytes, start) };
@@ -33,7 +37,11 @@ pub(crate) fn find_line_break(bytes: &[u8], start: usize) -> usize {
     if start >= bytes.len() {
         return bytes.len();
     }
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
     {
         // SAFETY: NEON is statically enabled by cfg and `start < bytes.len()`.
         return unsafe { find_line_break_neon(bytes, start) };
@@ -57,7 +65,11 @@ pub(crate) fn scan_plain_string(bytes: &[u8], start: usize, quote: u8) -> usize 
     if start >= bytes.len() {
         return bytes.len();
     }
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
     {
         // SAFETY: NEON is statically enabled by cfg and `start < bytes.len()`.
         return unsafe { scan_plain_string_neon(bytes, start, quote) };
@@ -80,7 +92,11 @@ pub(crate) fn skip_ascii_ident_continue(bytes: &[u8], start: usize) -> usize {
     if start >= bytes.len() {
         return bytes.len();
     }
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
     {
         // SAFETY: NEON is statically enabled by cfg and `start < bytes.len()`.
         return unsafe { skip_ascii_ident_continue_neon(bytes, start) };
@@ -96,7 +112,11 @@ pub(crate) fn skip_ascii_ident_continue(bytes: &[u8], start: usize) -> usize {
     swar::skip_ascii_ident_continue(bytes, start)
 }
 
-#[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 #[target_feature(enable = "neon")]
 #[inline]
 fn first_nonzero_lane_neon(mask: core::arch::aarch64::uint8x16_t) -> usize {
@@ -110,7 +130,11 @@ fn first_nonzero_lane_neon(mask: core::arch::aarch64::uint8x16_t) -> usize {
     8 + ((hi.trailing_zeros() as usize) >> 3)
 }
 
-#[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 #[target_feature(enable = "neon")]
 unsafe fn skip_ascii_whitespace_neon(bytes: &[u8], mut i: usize) -> usize {
     use core::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vmvnq_u8, vorrq_u8};
@@ -139,7 +163,11 @@ unsafe fn skip_ascii_whitespace_neon(bytes: &[u8], mut i: usize) -> usize {
     swar::skip_ascii_whitespace(bytes, i)
 }
 
-#[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 #[target_feature(enable = "neon")]
 unsafe fn find_line_break_neon(bytes: &[u8], mut i: usize) -> usize {
     use core::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vorrq_u8};
@@ -158,7 +186,11 @@ unsafe fn find_line_break_neon(bytes: &[u8], mut i: usize) -> usize {
     swar::find_line_break(bytes, i)
 }
 
-#[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 #[target_feature(enable = "neon")]
 unsafe fn scan_plain_string_neon(bytes: &[u8], mut i: usize, quote: u8) -> usize {
     use core::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vorrq_u8};
@@ -182,12 +214,15 @@ unsafe fn scan_plain_string_neon(bytes: &[u8], mut i: usize, quote: u8) -> usize
     swar::scan_plain_string(bytes, i, quote)
 }
 
-#[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 #[target_feature(enable = "neon")]
 unsafe fn skip_ascii_ident_continue_neon(bytes: &[u8], mut i: usize) -> usize {
     use core::arch::aarch64::{
-        vandq_u8, vceqq_u8, vcgeq_u8, vcleq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vmvnq_u8,
-        vorrq_u8,
+        vandq_u8, vceqq_u8, vcgeq_u8, vcleq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vmvnq_u8, vorrq_u8,
     };
     unsafe {
         let d0 = vdupq_n_u8(b'0');
@@ -316,12 +351,18 @@ unsafe fn skip_ascii_ident_continue_avx2(bytes: &[u8], mut i: usize) -> usize {
         let us = _mm256_set1_epi8(b'_' as i8);
         while i + 32 <= bytes.len() {
             let chunk = _mm256_loadu_si256(bytes.as_ptr().add(i).cast::<__m256i>());
-            let is_digit =
-                _mm256_andnot_si256(_mm256_cmpgt_epi8(chunk, d_hi), _mm256_cmpgt_epi8(chunk, d_lo));
-            let is_upper =
-                _mm256_andnot_si256(_mm256_cmpgt_epi8(chunk, u_hi), _mm256_cmpgt_epi8(chunk, u_lo));
-            let is_lower =
-                _mm256_andnot_si256(_mm256_cmpgt_epi8(chunk, l_hi), _mm256_cmpgt_epi8(chunk, l_lo));
+            let is_digit = _mm256_andnot_si256(
+                _mm256_cmpgt_epi8(chunk, d_hi),
+                _mm256_cmpgt_epi8(chunk, d_lo),
+            );
+            let is_upper = _mm256_andnot_si256(
+                _mm256_cmpgt_epi8(chunk, u_hi),
+                _mm256_cmpgt_epi8(chunk, u_lo),
+            );
+            let is_lower = _mm256_andnot_si256(
+                _mm256_cmpgt_epi8(chunk, l_hi),
+                _mm256_cmpgt_epi8(chunk, l_lo),
+            );
             let is_ident = _mm256_or_si256(
                 _mm256_or_si256(is_digit, is_upper),
                 _mm256_or_si256(is_lower, _mm256_cmpeq_epi8(chunk, us)),

@@ -304,18 +304,36 @@ mod diag_tests {
     #[test]
     fn diag_failing_cases() {
         let cases = [
-            ("fib", "fn fib(n: int) -> int { if n <= 1 { return n }\nreturn fib(n - 1) + fib(n - 2) }\nfib(18)"),
-            ("dive", "fn dive(n: int) -> int { if n <= 0 { return 0i }\nreturn dive(n - 1i) }\ndive(200i)"),
-            ("make_acc", "fn make_acc(init) { mut total = init\nfn inc(delta) { total += delta\nreturn total }\nreturn inc }\nconst c1 = make_acc(10)\nc1(1)"),
-            ("vec_full", "let v1 = vec3(1.0, 2.0, 3.0)\nlet v2 = vec3(4.0, -1.0, 2.0)\nlet v3 = (v1 + v2) * 2.0 - vec3(1.0, 1.0, 1.0)\nlet c = cross(v1, v2)\nlet l = lerp(v1, v2, 0.25)\nlet s = dot(v3, c) + dot(l.xy, vec2(3.0, 4.0)) + l.z\nlet m = clamp(sqrt(if s < 0.0 { -s } else { s }) + smoothstep(0.0, 10.0, 4.5) + deg(90.0), 0.0, 1000.0)\nlet p = range_iter(0, 20) | filter(x => x % 2 == 0) | map(x => x + 1) | sum\nlet cnt = range_iter(0, 20) | filter(x => x % 2 == 0) | count\nm + p + cnt"),
+            (
+                "fib",
+                "fn fib(n: int) -> int { if n <= 1 { return n }\nreturn fib(n - 1) + fib(n - 2) }\nfib(18)",
+            ),
+            (
+                "dive",
+                "fn dive(n: int) -> int { if n <= 0 { return 0i }\nreturn dive(n - 1i) }\ndive(200i)",
+            ),
+            (
+                "make_acc",
+                "fn make_acc(init) { mut total = init\nfn inc(delta) { total += delta\nreturn total }\nreturn inc }\nconst c1 = make_acc(10)\nc1(1)",
+            ),
+            (
+                "vec_full",
+                "let v1 = vec3(1.0, 2.0, 3.0)\nlet v2 = vec3(4.0, -1.0, 2.0)\nlet v3 = (v1 + v2) * 2.0 - vec3(1.0, 1.0, 1.0)\nlet c = cross(v1, v2)\nlet l = lerp(v1, v2, 0.25)\nlet s = dot(v3, c) + dot(l.xy, vec2(3.0, 4.0)) + l.z\nlet m = clamp(sqrt(if s < 0.0 { -s } else { s }) + smoothstep(0.0, 10.0, 4.5) + deg(90.0), 0.0, 1000.0)\nlet p = range_iter(0, 20) | filter(x => x % 2 == 0) | map(x => x + 1) | sum\nlet cnt = range_iter(0, 20) | filter(x => x % 2 == 0) | count\nm + p + cnt",
+            ),
         ];
         for (name, src) in cases {
             let bc = crate::BytecodeProgram::compile(src).unwrap();
             let a = analyze::analyze_program(&bc);
             if a.is_none() {
-                eprintln!("{name}: analyze_program = None\nmain code: {:?}", bc.chunk.code);
+                eprintln!(
+                    "{name}: analyze_program = None\nmain code: {:?}",
+                    bc.chunk.code
+                );
                 for (i, f) in bc.chunk.functions.iter().enumerate() {
-                    eprintln!("  fn[{i}] {:?} upvals={:?} code={:?}", f.name, f.upvalue_descriptors, f.chunk.code);
+                    eprintln!(
+                        "  fn[{i}] {:?} upvals={:?} code={:?}",
+                        f.name, f.upvalue_descriptors, f.chunk.code
+                    );
                 }
             } else {
                 let p = a.unwrap();

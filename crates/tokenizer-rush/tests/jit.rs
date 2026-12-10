@@ -46,7 +46,11 @@ fn assert_values_close(a: &Value<'_>, b: &Value<'_>, ctx: &str) {
         (Value::Int(x), Value::Int(y)) => assert_eq!(x, y, "{ctx}"),
         (Value::Number(x), Value::Number(y)) => {
             assert!((x - y).abs() < 1e-9, "{ctx}: {x} vs {y}");
-            assert_eq!(x.is_sign_negative(), y.is_sign_negative() || *x != 0.0, "{ctx}");
+            assert_eq!(
+                x.is_sign_negative(),
+                y.is_sign_negative() || *x != 0.0,
+                "{ctx}"
+            );
         }
         (Value::Bool(x), Value::Bool(y)) => assert_eq!(x, y, "{ctx}"),
         (Value::Null, Value::Null) => {}
@@ -190,7 +194,8 @@ let m = clamp(sqrt(abs_val(s)) + smoothstep(0.0, 10.0, 4.5) + deg(90.0), 0.0, 10
 let p = range_iter(0, 20) | filter(x => x % 2 == 0) | map(x => x + 1) | sum
 let cnt = range_iter(0, 20) | filter(x => x % 2 == 0) | count
 m + p + cnt
-"#.replace("abs_val(s)", "if s < 0.0 { -s } else { s }");
+"#
+    .replace("abs_val(s)", "if s < 0.0 { -s } else { s }");
     assert_jit_parity(&src, 50_000);
 }
 
@@ -253,13 +258,21 @@ fn jit_error_parity_for_arithmetic_and_range_failures() {
     assert_jit_err_parity("1.0 / 0.0", 1000, "Division by zero");
     assert_jit_err_parity("1.0 % 0.0", 1000, "Division by zero");
     assert_jit_err_parity("9223372036854775807i + 1i", 1000, "Integer overflow");
-    assert_jit_err_parity("(-9223372036854775807i - 1i) / -1i", 1000, "Integer overflow");
+    assert_jit_err_parity(
+        "(-9223372036854775807i - 1i) / -1i",
+        1000,
+        "Integer overflow",
+    );
     assert_jit_err_parity("-(-9223372036854775807i - 1i)", 1000, "Integer overflow");
     assert_jit_err_parity("1i << -1i", 1000, "Invalid shift count");
     assert_jit_err_parity("1i << 64i", 1000, "Invalid shift count");
     assert_jit_err_parity("2i ** -1i", 1000, "Negative exponent in integer power");
     assert_jit_err_parity("1e308 * 10.0", 1000, "Non-finite arithmetic result");
-    assert_jit_err_parity("for i in range_iter(0, 10, 0) {}", 1000, "Range step must be nonzero");
+    assert_jit_err_parity(
+        "for i in range_iter(0, 10, 0) {}",
+        1000,
+        "Range step must be nonzero",
+    );
 }
 
 #[test]

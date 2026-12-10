@@ -907,11 +907,8 @@ impl<'c> Vm<'c> {
                         if let (Value::Vector(va), Value::Vector(vb)) = (&*slot, &b)
                             && va.len() == vb.len()
                         {
-                            let sum = crate::simd_math::vec_dot(
-                                *va.raw_data(),
-                                *vb.raw_data(),
-                                va.len(),
-                            );
+                            let sum =
+                                crate::simd_math::vec_dot(*va.raw_data(), *vb.raw_data(), va.len());
                             if !sum.is_finite() {
                                 return Err(self.error(span, "Non-finite mathematical result"));
                             }

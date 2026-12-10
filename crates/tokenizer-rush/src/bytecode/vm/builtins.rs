@@ -113,10 +113,7 @@ impl<'c> Vm<'c> {
                         let seq = downcast_sequence(seq_rc);
                         if let BytecodeSequenceSource::Range { start, end, step } = seq.source
                             && seq.stages.iter().all(|s| {
-                                matches!(
-                                    s.kind,
-                                    BytecodeStageKind::Map | BytecodeStageKind::Filter
-                                )
+                                matches!(s.kind, BytecodeStageKind::Map | BytecodeStageKind::Filter)
                             })
                         {
                             let mut acc = initial.clone();

@@ -52,13 +52,13 @@ mod quaternion;
 #[cfg(feature = "runtime")]
 pub use quaternion::Quaternion;
 #[cfg(feature = "runtime")]
-pub(crate) mod simd_math;
-#[cfg(feature = "runtime")]
 pub(crate) mod memory;
 #[cfg(feature = "runtime")]
 pub(crate) mod ops;
 #[cfg(feature = "runtime")]
 mod runtime;
+#[cfg(feature = "runtime")]
+pub(crate) mod simd_math;
 #[cfg(feature = "runtime")]
 pub use runtime::{
     CallFrame, CancellationToken, Closure, CoroutineId, CoroutineScheduler, CoroutineState,

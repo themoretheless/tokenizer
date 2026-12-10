@@ -182,7 +182,10 @@ fn bench_case<F: FnMut() -> f64>(spec: BenchSpec<F>) {
     let rust_us = measure(rust_iters, native_fn);
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     {
-        assert!(vm.compile_jit(), "{name}: expected JIT compilation to succeed");
+        assert!(
+            vm.compile_jit(),
+            "{name}: expected JIT compilation to succeed"
+        );
         let jit_val = value_as_f64(&vm.execute(budget).expect("JIT execution succeeds"));
         assert!(
             (expected - jit_val).abs() < 1e-9,
