@@ -44,7 +44,7 @@ See [the Rush grammar and migration notes](../crates/tokenizer-rush/README.md).
 | `next20` | next 20 popular languages, wave7 (`core::family::NEXT20_IDS`) |
 | `formats` | the 20 data/config/markup/timed-text formats (`core::family::FORMAT_IDS`) |
 | `wave1`…`wave7` | delivery batches |
-| `all-languages` | everything (70 engines) |
+| `all-languages` | everything (71 engines) |
 
 ```toml
 themoretheless-tokenizer = { version = "0.4", features = ["top20"] }
