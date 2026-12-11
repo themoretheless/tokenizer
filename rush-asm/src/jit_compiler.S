@@ -130,6 +130,7 @@
 .Ls_mn_mov_sp:      .asciz "mov sp, x29"
 .Ls_mn_mov_19_0:    .asciz "mov x19, x0"
 .Ls_mn_push_x0:     .asciz "str x0, [sp, #-16]!"
+.Ls_mn_pop_x0:      .asciz "ldr x0, [sp], #16"
 .Ls_mn_pop_x1:      .asciz "ldr x1, [sp], #16"
 .Ls_mn_pop_x2:      .asciz "ldr x2, [sp], #16"
 .Ls_mn_push_d0:     .asciz "str d0, [sp, #-16]!"
@@ -138,7 +139,14 @@
 .Ls_mn_add:         .asciz "add x0, x1, x0"
 .Ls_mn_sub:         .asciz "sub x0, x1, x0"
 .Ls_mn_mul:         .asciz "mul x0, x1, x0"
-.Ls_mn_sdiv:        .asciz "sdiv x0, x1, x0"
+.Ls_mn_add_imm:     .asciz "add x0, x0, #imm"
+.Ls_mn_sub_imm:     .asciz "sub x0, x0, #imm"
+.Ls_mn_cmp_imm:     .asciz "cmp x0, #imm"
+.Ls_mn_cset:        .asciz "cset x0, cond"
+.Ls_mn_ldur_x:      .asciz "ldur x0, [x29, #-off]"
+.Ls_mn_stur_x:      .asciz "stur xr, [x29, #-off]"
+.Ls_mn_ldur_d:      .asciz "ldur d0, [x29, #-off]"
+.Ls_mn_stur_d:      .asciz "stur d0, [x29, #-off]"
 .Ls_mn_fadd:        .asciz "fadd d0, d1, d0"
 .Ls_mn_fsub:        .asciz "fsub d0, d1, d0"
 .Ls_mn_fmul:        .asciz "fmul d0, d1, d0"
@@ -148,17 +156,14 @@
 .Ls_mn_fmov_xd:     .asciz "fmov x0, d0"
 .Ls_mn_fmov_dx:     .asciz "fmov d0, x0"
 .Ls_mn_scvtf:       .asciz "scvtf d0, x0"
-.Ls_mn_fcvtzs:      .asciz "fcvtzs x0, d0"
-.Ls_mn_fcmp:        .asciz "fcmp d1, d0"
 .Ls_mn_cmp_x1_x0:   .asciz "cmp x1, x0"
 .Ls_mn_b:           .asciz "b <target>"
 .Ls_mn_bl:          .asciz "bl <target>"
 .Ls_mn_cbz:         .asciz "cbz x0, <target>"
 .Ls_mn_cbnz:        .asciz "cbnz x0, <target>"
 .Ls_mn_bcond:       .asciz "b.cond <target>"
-.Ls_mn_adr:         .asciz "adr xd, <target>"
 .Ls_mn_sub_sp:      .asciz "sub sp, sp, #frame"
-.Ls_mn_local:       .asciz "local/mem op"
+.Ls_mn_sub_fp:      .asciz "sub x9, x29, #off"
 .Ls_mn_movimm:      .asciz "movz/movk imm"
 .Ls_mn_word:        .asciz ".word 0x"
 
@@ -528,9 +533,30 @@
     stp x20, x21, [sp, #16]
     mov w20, w0
     mov w21, w1
-    // sub x9, x29, #((slot+1)*8)
     add w2, w20, #1
-    lsl w2, w2, #3
+    lsl w2, w2, #3              // off = (slot+1)*8
+    cmp w20, #30
+    b.hi .Lll_far
+    // ldur [x29, #-off]: imm9 = (-off) & 0x1FF
+    neg w3, w2
+    and w3, w3, #0x1FF
+    cmp w21, #TY_FLOAT
+    b.eq 10f
+    // ldur x0, [x29, #simm9] = 0xF84003A0 | (imm9 << 12)
+    movz w0, #0xF840, lsl #16
+    movk w0, #0x03A0
+    orr w0, w0, w3, lsl #12
+    bl .Lemit
+    b 2f
+10:
+    // ldur d0, [x29, #simm9] = 0xFC4003A0 | (imm9 << 12)
+    movz w0, #0xFC40, lsl #16
+    movk w0, #0x03A0
+    orr w0, w0, w3, lsl #12
+    bl .Lemit
+    b 2f
+.Lll_far:
+    // sub x9, x29, #((slot+1)*8)
     movz w0, #0xD100, lsl #16
     movk w0, #0x03A9
     orr w0, w0, w2, lsl #10
@@ -561,6 +587,26 @@
     mov w21, w1
     add w2, w20, #1
     lsl w2, w2, #3
+    cmp w20, #30
+    b.hi .Lsl_far
+    neg w3, w2
+    and w3, w3, #0x1FF
+    cmp w21, #TY_FLOAT
+    b.eq 10f
+    // stur x0, [x29, #simm9] = 0xF80003A0 | (imm9 << 12)
+    movz w0, #0xF800, lsl #16
+    movk w0, #0x03A0
+    orr w0, w0, w3, lsl #12
+    bl .Lemit
+    b 2f
+10:
+    // stur d0, [x29, #simm9] = 0xFC0003A0 | (imm9 << 12)
+    movz w0, #0xFC00, lsl #16
+    movk w0, #0x03A0
+    orr w0, w0, w3, lsl #12
+    bl .Lemit
+    b 2f
+.Lsl_far:
     movz w0, #0xD100, lsl #16
     movk w0, #0x03A9
     orr w0, w0, w2, lsl #10
@@ -595,6 +641,41 @@
     movz w0, #0xFC1F, lsl #16
     movk w0, #0x0FE0
     b .Lemit
+
+// Shared base JIT prologue: stp x29,x30; stp x19,x20; mov x29,sp
+.Lemit_base_prologue:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    movz w0, #0xA9BF, lsl #16
+    movk w0, #0x7BFD
+    bl .Lemit
+    movz w0, #0xA9BF, lsl #16
+    movk w0, #0x53F3
+    bl .Lemit
+    movz w0, #0x9100, lsl #16
+    movk w0, #0x03FD
+    bl .Lemit
+    ldp x29, x30, [sp], #16
+    ret
+
+// Shared base JIT epilogue: mov sp,x29; ldp x19,x20; ldp x29,x30; ret
+.Lemit_base_epilogue:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    movz w0, #0x9100, lsl #16
+    movk w0, #0x03BF
+    bl .Lemit
+    movz w0, #0xA8C1, lsl #16
+    movk w0, #0x53F3
+    bl .Lemit
+    movz w0, #0xA8C1, lsl #16
+    movk w0, #0x7BFD
+    bl .Lemit
+    movz w0, #0xD65F, lsl #16
+    movk w0, #0x03C0
+    bl .Lemit
+    ldp x29, x30, [sp], #16
+    ret
 
 // =========================================================================
 // Symbol Table: Locals, Captures, FnDef, FnSpec
@@ -1096,18 +1177,7 @@
     bl .Lexpect
 
     // Emit function prologue:
-    // stp x29, x30, [sp, #-16]! = 0xA9BF7BFD
-    movz w0, #0xA9BF, lsl #16
-    movk w0, #0x7BFD
-    bl .Lemit
-    // stp x19, x20, [sp, #-16]! = 0xA9BF53F3
-    movz w0, #0xA9BF, lsl #16
-    movk w0, #0x53F3
-    bl .Lemit
-    // mov x29, sp = 0x910003FD
-    movz w0, #0x9100, lsl #16
-    movk w0, #0x03FD
-    bl .Lemit
+    bl .Lemit_base_prologue
     // Record sub sp placeholder offset in x26
     bl .Lcur_word
     mov x26, x0
@@ -1152,10 +1222,20 @@
 5:
     bl .Ladvance
 4:
-    // Emit store param register x_{w27} into slot w25:
-    // First compute x9 = x29 - ((slot+1)*8)
+    // Emit store param register x_{w27} into slot w25 (single stur for slot <= 30)
     add w2, w25, #1
     lsl w2, w2, #3
+    cmp w25, #30
+    b.hi .Lgcs_pstore_far
+    neg w3, w2
+    and w3, w3, #0x1FF
+    movz w0, #0xF800, lsl #16
+    movk w0, #0x03A0
+    orr w0, w0, w3, lsl #12
+    orr w0, w0, w27
+    bl .Lemit
+    b .Lgcs_pstore_done
+.Lgcs_pstore_far:
     movz w0, #0xD100, lsl #16
     movk w0, #0x03A9
     orr w0, w0, w2, lsl #10
@@ -1165,6 +1245,7 @@
     movk w0, #0x0120
     orr w0, w0, w27
     bl .Lemit
+.Lgcs_pstore_done:
 
     add w27, w27, #1
     mov w0, #TOK_COMMA
@@ -1222,18 +1303,7 @@
     bl .Lemit
 8:
     // Emit epilogue: mov sp, x29; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16; ret
-    movz w0, #0x9100, lsl #16
-    movk w0, #0x03BF
-    bl .Lemit
-    movz w0, #0xA8C1, lsl #16
-    movk w0, #0x53F3
-    bl .Lemit
-    movz w0, #0xA8C1, lsl #16
-    movk w0, #0x7BFD
-    bl .Lemit
-    movz w0, #0xD65F, lsl #16
-    movk w0, #0x03C0
-    bl .Lemit
+    bl .Lemit_base_epilogue
 
     // Patch prologue frame size: ((nlocals * 8 + 15) & ~15), min 16
     ldr x1, [x19, #COMP_SCOPE_N]
@@ -1800,12 +1870,28 @@
     cmp w0, #TOK_RPAREN
     b.eq .Lp_uc_args_done
     bl .Lparse_expr
-    cmp w0, #TY_FLOAT
+    mov w24, w0                 // arg_ty
+    cmp w24, #TY_FLOAT
     b.ne 1f
     mov w2, #1
     lsl w2, w2, w22
     orr w23, w23, w2
 1:
+    // 1-argument fast-path: keep arg0 directly in x0 (skip stack spill + pop)
+    cbnz w22, .Lp_uc_push_arg
+    bl .Lpeek_kind
+    cmp w0, #TOK_RPAREN
+    b.ne .Lp_uc_push_arg
+    bl .Ladvance                // consume ')'
+    mov w22, #1
+    cmp w24, #TY_FLOAT
+    b.ne .Lp_uc_call
+    movz w0, #0x9E66, lsl #16   // fmov x0, d0
+    bl .Lemit
+    b .Lp_uc_call
+
+.Lp_uc_push_arg:
+    mov w0, w24
     bl .Lemit_push
     add w22, w22, #1
     mov w0, #TOK_COMMA
@@ -2204,16 +2290,7 @@
     str x2, [x19, #COMP_NSPECS]
 
     // Emit thunk prologue:
-    // stp x29, x30, [sp, #-16]!; stp x19, x20, [sp, #-16]!; mov x29, sp
-    movz w0, #0xA9BF, lsl #16
-    movk w0, #0x7BFD
-    bl .Lemit
-    movz w0, #0xA9BF, lsl #16
-    movk w0, #0x53F3
-    bl .Lemit
-    movz w0, #0x9100, lsl #16
-    movk w0, #0x03FD
-    bl .Lemit
+    bl .Lemit_base_prologue
     // sub sp, sp, #32; stp x0, x1, [sp, #0]; stp x2, x3, [sp, #16]; mov x20, sp
     movz w0, #0xD100, lsl #16
     movk w0, #0x83FF
@@ -2242,18 +2319,7 @@
     bl .Lemit
 1:
     // Epilogue
-    movz w0, #0x9100, lsl #16
-    movk w0, #0x03BF
-    bl .Lemit
-    movz w0, #0xA8C1, lsl #16
-    movk w0, #0x53F3
-    bl .Lemit
-    movz w0, #0xA8C1, lsl #16
-    movk w0, #0x7BFD
-    bl .Lemit
-    movz w0, #0xD65F, lsl #16
-    movk w0, #0x03C0
-    bl .Lemit
+    bl .Lemit_base_epilogue
 
     // Patch thunk frame size
     ldr x1, [x19, #COMP_SCOPE_N]
@@ -2559,12 +2625,18 @@
     str x2, [x19, #COMP_NSPECS]
 
     // Chunk ABI: int64_t chunk_fn(void *x0_env, int64_t x1_start, int64_t x2_end)
-    // Emit prologue + save x20 = x0 (env)
+    // Register-allocated loop: x20=env, x21=idx, x22=end, x23=acc (int), slot0=elem, slot1=float_acc
     movz w0, #0xA9BF, lsl #16
     movk w0, #0x7BFD            // stp x29, x30, [sp, #-16]!
     bl .Lemit
     movz w0, #0xA9BF, lsl #16
     movk w0, #0x53F3            // stp x19, x20, [sp, #-16]!
+    bl .Lemit
+    movz w0, #0xA9BF, lsl #16
+    movk w0, #0x5BF5            // stp x21, x22, [sp, #-16]!
+    bl .Lemit
+    movz w0, #0xA9BF, lsl #16
+    movk w0, #0x63F7            // stp x23, x24, [sp, #-16]!
     bl .Lemit
     movz w0, #0x9100, lsl #16
     movk w0, #0x03FD            // mov x29, sp
@@ -2572,76 +2644,49 @@
     movz w0, #0xAA00, lsl #16
     movk w0, #0x03F4            // mov x20, x0 (env)
     bl .Lemit
+    movz w0, #0xAA01, lsl #16
+    movk w0, #0x03F5            // mov x21, x1 (idx)
+    bl .Lemit
+    movz w0, #0xAA02, lsl #16
+    movk w0, #0x03F6            // mov x22, x2 (end)
+    bl .Lemit
+    movz w0, #0xD280, lsl #16
+    movk w0, #0x0017            // mov x23, #0 (acc)
+    bl .Lemit
     bl .Lcur_word
     mov x24, x0                 // sub sp placeholder
     movz w0, #0xD100, lsl #16
     movk w0, #0x43FF
     bl .Lemit
 
-    // Reserve slots 0=idx, 1=end, 2=acc, 3=elem
+    // Reserve slot 0=elem, slot 1=float_acc (0.0)
     mov x0, #0
     mov w1, #TY_INT
     bl .Ladd_local              // slot 0
     mov x0, #0
     mov w1, #TY_INT
     bl .Ladd_local              // slot 1
-    mov x0, #0
-    mov w1, #TY_INT
-    bl .Ladd_local              // slot 2 (acc)
-    mov x0, #0
-    mov w1, #TY_INT
-    bl .Ladd_local              // slot 3 (elem)
+    // Zero float_acc slot 1 once before loop: stur xzr, [x29, #-16] = 0xF81F03BF
+    movz w0, #0xF81F, lsl #16
+    movk w0, #0x03BF
+    bl .Lemit
 
-    // Store x1 -> slot 0, x2 -> slot 1, 0 -> slot 2
-    movz w0, #0xAA01, lsl #16
-    movk w0, #0x03E0            // mov x0, x1
-    bl .Lemit
-    mov w0, #0
-    mov w1, #TY_INT
-    bl .Lemit_store_local
-    movz w0, #0xAA02, lsl #16
-    movk w0, #0x03E0            // mov x0, x2
-    bl .Lemit
-    mov w0, #1
-    mov w1, #TY_INT
-    bl .Lemit_store_local
-    movz w0, #0xD280, lsl #16   // mov x0, #0
-    bl .Lemit
-    mov w0, #2
-    mov w1, #TY_INT
-    bl .Lemit_store_local
-
-    // Loop top
+    // Loop top: cmp x21, x22; b.ge loop_end
     bl .Lcur_word
     mov x25, x0                 // loop_top
-    mov w0, #0
-    mov w1, #TY_INT
-    bl .Lemit_load_local        // x0 = idx
-    // sub x9, x29, #16; ldr x1, [x9] (end)
-    movz w0, #0xD100, lsl #16
-    movk w0, #0x43A9
-    bl .Lemit
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x0121            // ldr x1, [x9]
-    bl .Lemit
-    // cmp x0, x1 = 0xEB01001F
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x001F
+    movz w0, #0xEB16, lsl #16
+    movk w0, #0x02BF            // cmp x21, x22
     bl .Lemit
     bl .Lcur_word
     mov x26, x0                 // b.ge loop_end
-    // b.ge 0 = 0x5400000A
     movz w0, #0x5400, lsl #16
     movk w0, #0x000A
     bl .Lemit
 
-    // elem (slot 3) = idx (slot 0), cur_ty = TY_INT
-    mov w0, #0
-    mov w1, #TY_INT
-    bl .Lemit_load_local
-    mov w0, #3
-    mov w1, #TY_INT
-    bl .Lemit_store_local
+    // elem (slot 0) = x21: stur x21, [x29, #-8] = 0xF81F83B5
+    movz w0, #0xF81F, lsl #16
+    movk w0, #0x83B5
+    bl .Lemit
 
     mov w27, #TY_INT            // cur_ty
     mov x28, #0                 // n_filter_skips
@@ -2659,9 +2704,8 @@
     add x3, sp, #256
     add x2, x3, x2              // Stage*
 
-    // Bind stage param name to slot 3 (with cur_ty = w27)
+    // Bind stage param name to slot 0 (with cur_ty = w27)
     ldr x3, [x19, #COMP_SCOPE_PTR]
-    add x3, x3, #(3 * LOC_SIZE)
     ldr x4, [x2, #STG_PARAM_HASH_OFF]
     ldr x5, [x2, #STG_PARAM_PTR_OFF]
     ldr w6, [x2, #STG_PARAM_LEN_OFF]
@@ -2682,7 +2726,7 @@
     b.ne .Lpipe_stg_filter
 
     mov w27, w3                 // update cur_ty
-    mov w0, #3
+    mov w0, #0
     mov w1, w27
     bl .Lemit_store_local
     b .Lpipe_next_stg
@@ -2708,55 +2752,36 @@
     // SUM: acc += elem (TY_INT or TY_FLOAT)
     cmp w27, #TY_FLOAT
     b.eq .Lpipe_sum_f64
-    mov w0, #2
-    mov w1, #TY_INT
-    bl .Lemit_load_local        // x0 = acc
-    mov w0, #TY_INT
-    bl .Lemit_push
-    mov w0, #3
+    mov w0, #0
     mov w1, #TY_INT
     bl .Lemit_load_local        // x0 = elem
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1            // ldr x1, [sp], #16
-    bl .Lemit
     movz w0, #0x8B00, lsl #16
-    movk w0, #0x0020            // add x0, x1, x0
+    movk w0, #0x02F7            // add x23, x23, x0
     bl .Lemit
-    mov w0, #2
-    mov w1, #TY_INT
-    bl .Lemit_store_local
     b .Lpipe_step
 
 .Lpipe_sum_f64:
-    mov w0, #2
+    mov w0, #1
     mov w1, #TY_FLOAT
-    bl .Lemit_load_local        // d0 = acc
-    mov w0, #TY_FLOAT
-    bl .Lemit_push
-    mov w0, #3
+    bl .Lemit_load_local        // d0 = float_acc
+    movz w0, #0x1E60, lsl #16
+    movk w0, #0x4001            // fmov d1, d0 = 0x1E604001
+    bl .Lemit
+    mov w0, #0
     mov w1, #TY_FLOAT
     bl .Lemit_load_local        // d0 = elem
-    movz w0, #0xFC41, lsl #16
-    movk w0, #0x07E1            // ldr d1, [sp], #16
-    bl .Lemit
     movz w0, #0x1E60, lsl #16
     movk w0, #0x2820            // fadd d0, d1, d0
     bl .Lemit
-    mov w0, #2
+    mov w0, #1
     mov w1, #TY_FLOAT
     bl .Lemit_store_local
     b .Lpipe_step
 
 .Lpipe_do_count:
-    mov w0, #2
-    mov w1, #TY_INT
-    bl .Lemit_load_local
     movz w0, #0x9100, lsl #16
-    movk w0, #0x0400            // add x0, x0, #1
+    movk w0, #0x06F7            // add x23, x23, #1
     bl .Lemit
-    mov w0, #2
-    mov w1, #TY_INT
-    bl .Lemit_store_local
 
 .Lpipe_step:
     bl .Lcur_word
@@ -2774,16 +2799,10 @@
     add x9, x9, #1
     b 1b
 2:
-    // idx += 1
-    mov w0, #0
-    mov w1, #TY_INT
-    bl .Lemit_load_local
+    // idx += 1 in register x21: add x21, x21, #1
     movz w0, #0x9100, lsl #16
-    movk w0, #0x0400
+    movk w0, #0x06B5
     bl .Lemit
-    mov w0, #0
-    mov w1, #TY_INT
-    bl .Lemit_store_local
 
     // b loop_top
     bl .Lcur_word
@@ -2802,23 +2821,37 @@
     mov w2, #1                  // imm19
     bl .Lpatch_word
 
-    // return acc bits in x0
-    mov w0, #2
-    mov w1, #TY_INT             // loads raw 64-bit bits of i64 or f64 into x0!
+    // Return acc in x0 (x23 for int/count, slot 1 for float_acc)
+    cbnz x22, .Lpipe_ret_reg
+    cmp w27, #TY_FLOAT
+    b.ne .Lpipe_ret_reg
+    mov w0, #1
+    mov w1, #TY_INT
     bl .Lemit_load_local
+    b .Lpipe_chunk_epilogue
+.Lpipe_ret_reg:
+    movz w0, #0xAA17, lsl #16
+    movk w0, #0x03E0            // mov x0, x23
+    bl .Lemit
 
-    // Epilogue
+.Lpipe_chunk_epilogue:
     movz w0, #0x9100, lsl #16
-    movk w0, #0x03BF
+    movk w0, #0x03BF            // mov sp, x29
     bl .Lemit
     movz w0, #0xA8C1, lsl #16
-    movk w0, #0x53F3
+    movk w0, #0x63F7            // ldp x23, x24, [sp], #16
     bl .Lemit
     movz w0, #0xA8C1, lsl #16
-    movk w0, #0x7BFD
+    movk w0, #0x5BF5            // ldp x21, x22, [sp], #16
+    bl .Lemit
+    movz w0, #0xA8C1, lsl #16
+    movk w0, #0x53F3            // ldp x19, x20, [sp], #16
+    bl .Lemit
+    movz w0, #0xA8C1, lsl #16
+    movk w0, #0x7BFD            // ldp x29, x30, [sp], #16
     bl .Lemit
     movz w0, #0xD65F, lsl #16
-    movk w0, #0x03C0
+    movk w0, #0x03C0            // ret
     bl .Lemit
 
     // Patch chunk frame size
@@ -3072,15 +3105,7 @@
     str x3, [x19, #COMP_NSPECS]
 
     // Chunk prologue
-    movz w0, #0xA9BF, lsl #16
-    movk w0, #0x7BFD
-    bl .Lemit
-    movz w0, #0xA9BF, lsl #16
-    movk w0, #0x53F3
-    bl .Lemit
-    movz w0, #0x9100, lsl #16
-    movk w0, #0x03FD
-    bl .Lemit
+    bl .Lemit_base_prologue
     movz w0, #0xAA00, lsl #16
     movk w0, #0x03F4            // mov x20, x0 (env)
     bl .Lemit
@@ -3404,6 +3429,27 @@
     ret
 .Lm_star:
     mov w2, #0
+    // Fast-path: TY_INT * 2 -> add x0, x0, x0 (no stack spill)
+    cmp w20, #TY_INT
+    b.ne .Lm_bin
+    mov w0, #1
+    bl .Lpeek_at
+    cbz x0, .Lm_star_slow
+    ldr w3, [x0, #TOK_KIND_OFF]
+    cmp w3, #TOK_INT
+    b.ne .Lm_star_slow
+    ldr x4, [x0, #TOK_VAL_OFF]
+    cmp x4, #2
+    b.ne .Lm_star_slow
+    bl .Ladvance                // '*'
+    bl .Ladvance                // '2'
+    movz w0, #0x8B00, lsl #16   // add x0, x0, x0
+    bl .Lemit
+    mov w20, #TY_INT
+    mov w21, #0
+    b .Lm_loop
+.Lm_star_slow:
+    mov w2, #0
     b .Lm_bin
 .Lm_slash:
     mov w2, #1
@@ -3515,9 +3561,48 @@
     ret
 .La_plus:
     mov w2, #0
-    b .La_bin
+    b .La_try_imm
 .La_minus:
     mov w2, #1
+.La_try_imm:
+    cmp w20, #TY_INT
+    b.ne .La_bin
+    stp x2, xzr, [sp, #-16]!
+    mov w0, #1
+    bl .Lpeek_at
+    cbz x0, .La_imm_slow
+    ldr w3, [x0, #TOK_KIND_OFF]
+    cmp w3, #TOK_INT
+    b.ne .La_imm_slow
+    ldr x21, [x0, #TOK_VAL_OFF]
+    cmp x21, #4095
+    b.hi .La_imm_slow
+    mov w0, #2
+    bl .Lpeek_at
+    cbz x0, .La_imm_ok
+    ldr w3, [x0, #TOK_KIND_OFF]
+    cmp w3, #TOK_STAR
+    b.eq .La_imm_slow
+    cmp w3, #TOK_SLASH
+    b.eq .La_imm_slow
+    cmp w3, #TOK_PERCENT
+    b.eq .La_imm_slow
+.La_imm_ok:
+    bl .Ladvance                // op
+    bl .Ladvance                // TOK_INT
+    ldp x2, xzr, [sp], #16
+    cbnz w2, .La_imm_sub
+    movz w0, #0x9100, lsl #16   // add x0, x0, #imm12
+    b .La_imm_emit
+.La_imm_sub:
+    movz w0, #0xD100, lsl #16   // sub x0, x0, #imm12
+.La_imm_emit:
+    orr w0, w0, w21, lsl #10
+    bl .Lemit
+    mov w20, #TY_INT
+    b .La_loop
+.La_imm_slow:
+    ldp x2, xzr, [sp], #16
 .La_bin:
     stp x2, x20, [sp, #-16]!
     mov w0, w20
@@ -3639,15 +3724,72 @@
     ret
 1:
     mov w2, #0
-    b .Lc_bin
+    b .Lc_try_imm
 2:
     mov w2, #1
-    b .Lc_bin
+    b .Lc_try_imm
 3:
     mov w2, #2
-    b .Lc_bin
+    b .Lc_try_imm
 4:
     mov w2, #3
+.Lc_try_imm:
+    cmp w20, #TY_INT
+    b.ne .Lc_bin
+    stp x2, xzr, [sp, #-16]!
+    mov w0, #1
+    bl .Lpeek_at
+    cbz x0, .Lc_imm_slow
+    ldr w3, [x0, #TOK_KIND_OFF]
+    cmp w3, #TOK_INT
+    b.ne .Lc_imm_slow
+    ldr x21, [x0, #TOK_VAL_OFF]
+    cmp x21, #4095
+    b.hi .Lc_imm_slow
+    mov w0, #2
+    bl .Lpeek_at
+    cbz x0, .Lc_imm_ok
+    ldr w3, [x0, #TOK_KIND_OFF]
+    cmp w3, #TOK_STAR
+    b.eq .Lc_imm_slow
+    cmp w3, #TOK_SLASH
+    b.eq .Lc_imm_slow
+    cmp w3, #TOK_PERCENT
+    b.eq .Lc_imm_slow
+    cmp w3, #TOK_PLUS
+    b.eq .Lc_imm_slow
+    cmp w3, #TOK_MINUS
+    b.eq .Lc_imm_slow
+.Lc_imm_ok:
+    bl .Ladvance
+    bl .Ladvance
+    movz w0, #0xF100, lsl #16
+    movk w0, #0x001F            // cmp x0, #imm12
+    orr w0, w0, w21, lsl #10
+    bl .Lemit
+    ldp x2, xzr, [sp], #16
+    cmp w2, #0
+    b.ne 30f
+    mov w3, #0xA
+    b 39f
+30: cmp w2, #1
+    b.ne 31f
+    mov w3, #0xC
+    b 39f
+31: cmp w2, #2
+    b.ne 32f
+    mov w3, #0xD
+    b 39f
+32: mov w3, #0xB
+39:
+    movz w0, #0x9A9F, lsl #16
+    movk w0, #0x07E0
+    orr w0, w0, w3, lsl #12
+    bl .Lemit
+    mov w20, #TY_INT
+    b .Lc_loop
+.Lc_imm_slow:
+    ldp x2, xzr, [sp], #16
 .Lc_bin:
     stp x2, x20, [sp, #-16]!
     mov w0, w20
@@ -3757,9 +3899,65 @@
     ret
 1:
     mov w2, #0
-    b .Le_bin
+    b .Le_try_imm
 2:
     mov w2, #1
+.Le_try_imm:
+    cmp w20, #TY_INT
+    b.ne .Le_bin
+    stp x2, xzr, [sp, #-16]!
+    mov w0, #1
+    bl .Lpeek_at
+    cbz x0, .Le_imm_slow
+    ldr w3, [x0, #TOK_KIND_OFF]
+    cmp w3, #TOK_INT
+    b.ne .Le_imm_slow
+    ldr x21, [x0, #TOK_VAL_OFF]
+    cmp x21, #4095
+    b.hi .Le_imm_slow
+    mov w0, #2
+    bl .Lpeek_at
+    cbz x0, .Le_imm_ok
+    ldr w3, [x0, #TOK_KIND_OFF]
+    cmp w3, #TOK_STAR
+    b.eq .Le_imm_slow
+    cmp w3, #TOK_SLASH
+    b.eq .Le_imm_slow
+    cmp w3, #TOK_PERCENT
+    b.eq .Le_imm_slow
+    cmp w3, #TOK_PLUS
+    b.eq .Le_imm_slow
+    cmp w3, #TOK_MINUS
+    b.eq .Le_imm_slow
+    cmp w3, #TOK_LT
+    b.eq .Le_imm_slow
+    cmp w3, #TOK_LE
+    b.eq .Le_imm_slow
+    cmp w3, #TOK_GT
+    b.eq .Le_imm_slow
+    cmp w3, #TOK_GE
+    b.eq .Le_imm_slow
+.Le_imm_ok:
+    bl .Ladvance
+    bl .Ladvance
+    movz w0, #0xF100, lsl #16
+    movk w0, #0x001F            // cmp x0, #imm12
+    orr w0, w0, w21, lsl #10
+    bl .Lemit
+    ldp x2, xzr, [sp], #16
+    cbnz w2, 43f
+    movz w0, #0x9A9F, lsl #16
+    movk w0, #0x17E0            // cset x0, eq
+    b 44f
+43:
+    movz w0, #0x9A9F, lsl #16
+    movk w0, #0x07E0            // cset x0, ne
+44:
+    bl .Lemit
+    mov w20, #TY_INT
+    b .Le_loop
+.Le_imm_slow:
+    ldp x2, xzr, [sp], #16
 .Le_bin:
     stp x2, x20, [sp, #-16]!
     mov w0, w20
@@ -4589,9 +4787,16 @@ _rush_asm_disasm:
 11: movz w1, #0xF81F, lsl #16
     movk w1, #0x0FE0
     cmp w22, w1
-    b.ne 12f
+    b.ne 120f
     adrp x1, .Ls_mn_push_x0@PAGE
     add x1, x1, .Ls_mn_push_x0@PAGEOFF
+    b .Ldis_prt
+120: movz w1, #0xF841, lsl #16
+    movk w1, #0x07E0
+    cmp w22, w1
+    b.ne 12f
+    adrp x1, .Ls_mn_pop_x0@PAGE
+    add x1, x1, .Ls_mn_pop_x0@PAGEOFF
     b .Ldis_prt
 12: movz w1, #0xF841, lsl #16
     movk w1, #0x07E1
@@ -4753,12 +4958,98 @@ _rush_asm_disasm:
     adrp x1, .Ls_mn_movimm@PAGE
     add x1, x1, .Ls_mn_movimm@PAGEOFF
     b .Ldis_prt
-36: lsr w1, w22, #22
-    mov w2, #0x344
-    cmp w1, w2
-    b.ne 37f
+36:
+    // Decode ldur/stur [x29, #-off] (9-bit imm)
+    movz w2, #0xFFE0, lsl #16
+    movk w2, #0x0FFF
+    and w1, w22, w2
+    movz w3, #0xF840, lsl #16
+    movk w3, #0x03A0
+    cmp w1, w3
+    b.ne 361f
+    adrp x1, .Ls_mn_ldur_x@PAGE
+    add x1, x1, .Ls_mn_ldur_x@PAGEOFF
+    b .Ldis_prt
+361:
+    movz w3, #0xFC40, lsl #16
+    movk w3, #0x03A0
+    cmp w1, w3
+    b.ne 362f
+    adrp x1, .Ls_mn_ldur_d@PAGE
+    add x1, x1, .Ls_mn_ldur_d@PAGEOFF
+    b .Ldis_prt
+362:
+    movz w3, #0xFC00, lsl #16
+    movk w3, #0x03A0
+    cmp w1, w3
+    b.ne 363f
+    adrp x1, .Ls_mn_stur_d@PAGE
+    add x1, x1, .Ls_mn_stur_d@PAGEOFF
+    b .Ldis_prt
+363:
+    movz w2, #0xFFE0, lsl #16
+    movk w2, #0x0FE0
+    and w1, w22, w2
+    movz w3, #0xF800, lsl #16
+    movk w3, #0x03A0
+    cmp w1, w3
+    b.ne 364f
+    adrp x1, .Ls_mn_stur_x@PAGE
+    add x1, x1, .Ls_mn_stur_x@PAGEOFF
+    b .Ldis_prt
+364:
+    // cset x0, cond: (w22 & 0xFFFF0FFF) == 0x9A9F07E0
+    movz w2, #0xFFFF, lsl #16
+    movk w2, #0x0FFF
+    and w1, w22, w2
+    movz w3, #0x9A9F, lsl #16
+    movk w3, #0x07E0
+    cmp w1, w3
+    b.ne 365f
+    adrp x1, .Ls_mn_cset@PAGE
+    add x1, x1, .Ls_mn_cset@PAGEOFF
+    b .Ldis_prt
+365:
+    // Imm12 arith/cmp: mask 0xFFC003FF
+    movz w2, #0xFFC0, lsl #16
+    movk w2, #0x03FF
+    and w1, w22, w2
+    movz w3, #0xD100, lsl #16
+    movk w3, #0x03FF            // sub sp, sp, #frame
+    cmp w1, w3
+    b.ne 366f
     adrp x1, .Ls_mn_sub_sp@PAGE
     add x1, x1, .Ls_mn_sub_sp@PAGEOFF
+    b .Ldis_prt
+366:
+    movz w3, #0xD100, lsl #16
+    movk w3, #0x03A9            // sub x9, x29, #off
+    cmp w1, w3
+    b.ne 367f
+    adrp x1, .Ls_mn_sub_fp@PAGE
+    add x1, x1, .Ls_mn_sub_fp@PAGEOFF
+    b .Ldis_prt
+367:
+    movz w3, #0xD100, lsl #16   // sub x0, x0, #imm
+    cmp w1, w3
+    b.ne 368f
+    adrp x1, .Ls_mn_sub_imm@PAGE
+    add x1, x1, .Ls_mn_sub_imm@PAGEOFF
+    b .Ldis_prt
+368:
+    movz w3, #0x9100, lsl #16   // add x0, x0, #imm
+    cmp w1, w3
+    b.ne 369f
+    adrp x1, .Ls_mn_add_imm@PAGE
+    add x1, x1, .Ls_mn_add_imm@PAGEOFF
+    b .Ldis_prt
+369:
+    movz w3, #0xF100, lsl #16
+    movk w3, #0x001F            // cmp x0, #imm
+    cmp w1, w3
+    b.ne 37f
+    adrp x1, .Ls_mn_cmp_imm@PAGE
+    add x1, x1, .Ls_mn_cmp_imm@PAGEOFF
     b .Ldis_prt
 37:
     // Generic fallback `.word 0xXXXXXXXX`
@@ -4857,16 +5148,7 @@ _rush_asm_eval:
 
     // 2. Emit main prologue:
     // main ABI: int64_t main_jit(RushTaskGroup *x0_group)
-    // stp x29, x30, [sp, #-16]!; stp x19, x20, [sp, #-16]!; mov x29, sp; mov x19, x0; sub sp, sp, #frame
-    movz w0, #0xA9BF, lsl #16
-    movk w0, #0x7BFD
-    bl .Lemit
-    movz w0, #0xA9BF, lsl #16
-    movk w0, #0x53F3
-    bl .Lemit
-    movz w0, #0x9100, lsl #16
-    movk w0, #0x03FD
-    bl .Lemit
+    bl .Lemit_base_prologue
     movz w0, #0xAA00, lsl #16
     movk w0, #0x03F3            // mov x19, x0
     bl .Lemit
@@ -4896,18 +5178,7 @@ _rush_asm_eval:
     bl .Lemit
 1:
     // Main epilogue
-    movz w0, #0x9100, lsl #16
-    movk w0, #0x03BF
-    bl .Lemit
-    movz w0, #0xA8C1, lsl #16
-    movk w0, #0x53F3
-    bl .Lemit
-    movz w0, #0xA8C1, lsl #16
-    movk w0, #0x7BFD
-    bl .Lemit
-    movz w0, #0xD65F, lsl #16
-    movk w0, #0x03C0
-    bl .Lemit
+    bl .Lemit_base_epilogue
 
     // Patch main frame size
     ldr x1, [x19, #COMP_SCOPE_N]

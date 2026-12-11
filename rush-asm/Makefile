@@ -1,6 +1,6 @@
 CC      := clang
 ASFLAGS := -arch arm64 -mcpu=native -Isrc -MMD -MP
-LDFLAGS := -arch arm64 -lSystem
+LDFLAGS := -arch arm64
 
 BUILD   := build
 OBJ     := $(BUILD)/obj

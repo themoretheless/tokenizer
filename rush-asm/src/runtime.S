@@ -338,7 +338,7 @@ _rush_deque_steal:
     b .Lw_loop
 
 .Lw_spin:
-    mov w21, #1024
+    mov w21, #64
 .Lw_spin_loop:
     yield
     adrp x9, _g_stop_flag@PAGE
@@ -1028,13 +1028,11 @@ _rush_chan_create:
 // int64_t _rush_chan_send(RushChannel *x0, int64_t x1_val) -> 0=ok, -1=closed
 .globl _rush_chan_send
 _rush_chan_send:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
     mov x19, x0                 // ch
     mov x20, x1                 // val
-    mov w21, #0                 // backoff counter
 .Lcs_loop:
     add x9, x19, #CH_CLOSED_OFF
     ldar w10, [x9]
@@ -1055,22 +1053,15 @@ _rush_chan_send:
     add x17, x10, #1
     casal x16, x17, [x9]
     cmp x16, x10
-    b.ne .Lcs_loop_reset
+    b.ne .Lcs_loop
 
     str x20, [x13, #CH_SLOT_VAL_OFF]
     stlr x17, [x13, #CH_SLOT_SEQ_OFF]
     mov x0, #0
     b .Lcs_ret
 
-.Lcs_loop_reset:
-    mov w21, #0
-    b .Lcs_loop
 .Lcs_full:
     yield
-    add w21, w21, #1
-    cmp w21, #64
-    b.lo .Lcs_loop
-    mov w21, #0
     bl _sched_yield
     b .Lcs_loop
 .Lcs_contend:
@@ -1079,9 +1070,8 @@ _rush_chan_send:
 .Lcs_closed:
     mov x0, #-1
 .Lcs_ret:
-    ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #32
     ret
 
 // int64_t _rush_chan_recv(RushChannel *x0, int64_t *x1_out, int64_t x2_block) -> 1=ok, 0=closed/empty
@@ -1090,11 +1080,10 @@ _rush_chan_recv:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
+    str x21, [sp, #32]
     mov x19, x0                 // ch
     mov x20, x1                 // out_val
     mov x21, x2                 // block
-    mov w22, #0                 // backoff counter
 .Lcr_loop:
     add x9, x19, #CH_DEQ_OFF
     ldar x10, [x9]              // pos
@@ -1112,7 +1101,7 @@ _rush_chan_recv:
     add x8, x10, #1
     casal x17, x8, [x9]
     cmp x17, x10
-    b.ne .Lcr_loop_reset
+    b.ne .Lcr_loop
 
     ldr x14, [x13, #CH_SLOT_VAL_OFF]
     cbz x20, .Lcr_skip_store
@@ -1124,9 +1113,6 @@ _rush_chan_recv:
     mov x0, #1
     b .Lcr_ret
 
-.Lcr_loop_reset:
-    mov w22, #0
-    b .Lcr_loop
 .Lcr_empty:
     add x9, x19, #CH_CLOSED_OFF
     ldar w11, [x9]
@@ -1140,10 +1126,6 @@ _rush_chan_recv:
 .Lcr_not_closed:
     cbz x21, .Lcr_none
     yield
-    add w22, w22, #1
-    cmp w22, #64
-    b.lo .Lcr_loop
-    mov w22, #0
     bl _sched_yield
     b .Lcr_loop
 .Lcr_contend:
@@ -1152,7 +1134,7 @@ _rush_chan_recv:
 .Lcr_none:
     mov x0, #0
 .Lcr_ret:
-    ldp x21, x22, [sp, #32]
+    ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
@@ -1246,7 +1228,7 @@ _rush_par_range_exec:
     b .Lpre_ret
 
 .Lpre_parallel:
-    mov w26, w0                 // n_chunks = nw (one per core)
+    lsl w26, w0, #2             // nw * 4
     cmp x26, x25
     b.ls .Lpre_cap64
     mov x26, x25
@@ -1287,85 +1269,25 @@ _rush_par_range_exec:
     b .Lpre_fill
 
 .Lpre_wait:
-    // Batch-submit chunks 1..n_chunks-1 under a single global lock + broadcast,
-    // then run chunk 0 inline on the caller thread!
-    bl .Lensure_pool
-    sub x25, x26, #1            // expected worker completions = n_chunks - 1
-    add x9, x19, #GRP_ACTIVE_OFF
-    ldaddal w25, w10, [x9]
-
-    adrp x0, _g_global_mu@PAGE
-    add x0, x0, _g_global_mu@PAGEOFF
-    bl _pthread_mutex_lock
-
-    adrp x9, _g_global_len@PAGE
-    ldr x10, [x9, _g_global_len@PAGEOFF]
-    add x11, x10, x25
-    cmp x11, #RUSH_GLOBAL_CAP
-    b.hi .Lpre_fallback_unlock
-
-    adrp x11, _g_global_tail@PAGE
-    ldr x12, [x11, _g_global_tail@PAGEOFF]
-    adrp x13, _g_global_buf@PAGE
-    ldr x13, [x13, _g_global_buf@PAGEOFF]
-    adrp x14, .Lpar_range_worker@PAGE
-    add x14, x14, .Lpar_range_worker@PAGEOFF
-    mov x15, #1                 // c = 1..n_chunks-1
-    mov x16, sp                 // jobs base
-.Lpre_batch_loop:
-    cmp x15, x26
-    b.hs .Lpre_batch_done
-    add x17, x16, x15, lsl #6   // &jobs[c]
-    add x0, x13, x12, lsl #4
-    stp x14, x17, [x0]
-    add x12, x12, #1
-    and x12, x12, #RUSH_GLOBAL_MASK
-    add x15, x15, #1
-    b .Lpre_batch_loop
-.Lpre_batch_done:
-    str x12, [x11, _g_global_tail@PAGEOFF]
-    add x10, x10, x25
-    str x10, [x9, _g_global_len@PAGEOFF]
-    adrp x11, _g_global_approx@PAGE
-    add x11, x11, _g_global_approx@PAGEOFF
-    stlr x10, [x11]
-
-    adrp x0, _g_wake_cv@PAGE
-    add x0, x0, _g_wake_cv@PAGEOFF
-    bl _pthread_cond_broadcast
-    adrp x0, _g_global_mu@PAGE
-    add x0, x0, _g_global_mu@PAGEOFF
-    bl _pthread_mutex_unlock
-    b .Lpre_run_chunk0
-
-.Lpre_fallback_unlock:
-    adrp x0, _g_global_mu@PAGE
-    add x0, x0, _g_global_mu@PAGEOFF
-    bl _pthread_mutex_unlock
-    mov x22, #1
-    mov x23, sp
-.Lpre_fb_loop:
-    cmp x22, x26
-    b.hs .Lpre_run_chunk0
+    // Now submit all c = 0..n_chunks-1 using callee-saved x20..x25 safely!
+    mov x20, #0                 // submit idx
+    mov x21, sp                 // jobs base
+.Lpre_sub_loop:
+    cmp x20, x26
+    b.hs .Lpre_help_wait
+    mov x0, x19
+    bl _rush_group_begin
     adrp x0, .Lpar_range_worker@PAGE
     add x0, x0, .Lpar_range_worker@PAGEOFF
-    add x1, x23, x22, lsl #6
+    add x1, x21, x20, lsl #6
     bl _rush_pool_submit
-    add x22, x22, #1
-    b .Lpre_fb_loop
-
-.Lpre_run_chunk0:
-    // Caller computes chunk 0 inline while workers start chunks 1..n_chunks-1
-    ldr x0, [sp, #8]            // jobs[0].env_ptr
-    ldr x1, [sp, #16]           // jobs[0].c_start
-    ldr x2, [sp, #24]           // jobs[0].c_end
-    blr x20
-    str x0, [sp, #32]           // jobs[0].result
+    add x20, x20, #1
+    b .Lpre_sub_loop
 
 .Lpre_help_wait:
     add x9, sp, #4096
     ldar w10, [x9]
-    cmp w10, w25
+    cmp w10, w26
     b.hs .Lpre_reduce
     bl _rush_pool_help_one
     cbnz x0, .Lpre_help_wait
