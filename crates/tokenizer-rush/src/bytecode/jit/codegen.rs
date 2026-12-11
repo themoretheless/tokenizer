@@ -374,6 +374,7 @@ struct FnCodegen<'a, 'b> {
     local_vars: HashMap<(u32, usize, Type), Variable>,
     trap_block: Block,
     err_exit: Block,
+    tail_entry_block: Block,
     ret_ir_types: Vec<Type>,
     range_tmp_slot: cranelift_codegen::ir::StackSlot,
 }
@@ -478,6 +479,13 @@ fn compile_function(
     let ctx_ptr = params[0];
     let env_ptr = params[1];
 
+    let tail_entry_block = builder.create_block();
+    for arg_ty in &fplan.arg_types {
+        for ir_ty in flatten_ir_types(arg_ty, &fplan.structs, ptr_ty) {
+            builder.append_block_param(tail_entry_block, ir_ty);
+        }
+    }
+
     let mut cg = FnCodegen {
         builder,
         plan: fplan,
@@ -493,6 +501,7 @@ fn compile_function(
         local_vars: HashMap::new(),
         trap_block,
         err_exit,
+        tail_entry_block,
         ret_ir_types,
         range_tmp_slot,
     };
@@ -521,20 +530,31 @@ fn compile_function(
     // Check cancellation on function entry.
     cg.emit_cancel_check(span0);
 
-    // Allocate cells for captured local slots in this function.
+    // Declare cell vars before entering the tail-call loop block so self-tail calls
+    // allocate fresh capture cells per iteration.
     let captured_slots: Vec<u32> = fplan.captured_locals.iter().copied().collect();
-    for slot in captured_slots {
+    for &slot in &captured_slots {
         let var = cg.builder.declare_var(ptr_ty);
-        let cell_ptr = cg.emit_alloc_cells(1);
-        cg.builder.def_var(var, cell_ptr);
         cg.captured_cell_vars.insert(slot, var);
     }
 
+    let entry_args: Vec<BlockArg> = params[2..].iter().copied().map(BlockArg::Value).collect();
+    cg.builder.ins().jump(tail_entry_block, &entry_args);
+    cg.builder.switch_to_block(tail_entry_block);
+    let tail_params = cg.builder.block_params(tail_entry_block).to_vec();
+
+    // Allocate cells for captured local slots in this function/tail-iteration.
+    for &slot in &captured_slots {
+        let var = cg.captured_cell_vars[&slot];
+        let cell_ptr = cg.emit_alloc_cells(1);
+        cg.builder.def_var(var, cell_ptr);
+    }
+
     // Bind incoming arguments into local slots.
-    let mut param_cursor = 2usize;
+    let mut param_cursor = 0usize;
     for (slot_idx, arg_ty) in fplan.arg_types.iter().enumerate() {
         let count = flatten_ir_types(arg_ty, &fplan.structs, ptr_ty).len();
-        let vals = params[param_cursor..param_cursor + count].to_vec();
+        let vals = tail_params[param_cursor..param_cursor + count].to_vec();
         param_cursor += count;
         cg.store_local_vals(slot_idx as u32, arg_ty, &vals);
     }
@@ -1547,10 +1567,24 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     }
                 }
                 Opcode::CallSelf(argc) | Opcode::TailCallSelf(argc) => {
+                    let is_tail = matches!(op, Opcode::TailCallSelf(_));
                     let argc = argc as usize;
                     let start = stack_vals.len() - argc;
                     let args_vals: Vec<Vec<IrValue>> = stack_vals.drain(start..).collect();
                     let resolved = self.plan.resolved_calls.get(&pc)?.clone();
+                    if is_tail
+                        && matches!(resolved, ResolvedCall::SelfCall)
+                        && code.get(pc + 1) == Some(&Opcode::Return)
+                    {
+                        self.emit_cancel_check(span);
+                        let flat_args: Vec<BlockArg> = args_vals
+                            .into_iter()
+                            .flatten()
+                            .map(BlockArg::Value)
+                            .collect();
+                        self.builder.ins().jump(self.tail_entry_block, &flat_args);
+                        return Some(());
+                    }
                     let target_id = match resolved {
                         ResolvedCall::SelfCall => self.plan.id,
                         ResolvedCall::Direct(id) => id,
@@ -1560,12 +1594,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     for av in args_vals {
                         call_args.extend(av);
                     }
-                    let call = self
-                        .builder
-                        .ins()
-                        .call(self.func_refs[target_id], &call_args);
-                    let res = self.builder.inst_results(call).to_vec();
-                    self.emit_check_ctx_error();
+                    let res = self.emit_jit_call(target_id, &call_args, is_tail);
                     stack_vals.push(res);
                 }
                 Opcode::CallLocal { slot, argc } => {
@@ -1583,15 +1612,11 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     for av in args_vals {
                         call_args.extend(av);
                     }
-                    let call = self
-                        .builder
-                        .ins()
-                        .call(self.func_refs[target_id], &call_args);
-                    let res = self.builder.inst_results(call).to_vec();
-                    self.emit_check_ctx_error();
+                    let res = self.emit_jit_call(target_id, &call_args, false);
                     stack_vals.push(res);
                 }
                 Opcode::Call(argc) | Opcode::TailCall(argc) => {
+                    let is_tail = matches!(op, Opcode::TailCall(_));
                     let start = stack_vals.len() - argc;
                     let args_vals: Vec<Vec<IrValue>> = stack_vals.drain(start..).collect();
                     let callee_vals = stack_vals.pop()?;
@@ -1602,12 +1627,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                             for av in args_vals {
                                 call_args.extend(av);
                             }
-                            let call = self
-                                .builder
-                                .ins()
-                                .call(self.func_refs[target_id], &call_args);
-                            let res = self.builder.inst_results(call).to_vec();
-                            self.emit_check_ctx_error();
+                            let res = self.emit_jit_call(target_id, &call_args, is_tail);
                             stack_vals.push(res);
                         }
                         ResolvedCall::Builtin(_)
@@ -1655,6 +1675,36 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             self.emit_jump_with_stack(end_pc, &stack_vals);
         }
         Some(())
+    }
+
+    fn emit_jit_call(
+        &mut self,
+        target_id: usize,
+        call_args: &[IrValue],
+        reuse_frame_depth: bool,
+    ) -> Vec<IrValue> {
+        if reuse_frame_depth {
+            let cur_depth = self.load_ctx_usize(std::mem::offset_of!(JitCtx, depth));
+            let dec_depth = self.builder.ins().iadd_imm_s(cur_depth, -1);
+            self.store_ctx_usize(std::mem::offset_of!(JitCtx, depth), dec_depth);
+            let call = self
+                .builder
+                .ins()
+                .call(self.func_refs[target_id], call_args);
+            let res = self.builder.inst_results(call).to_vec();
+            self.emit_check_ctx_error();
+            let after_depth = self.load_ctx_usize(std::mem::offset_of!(JitCtx, depth));
+            let inc_depth = self.builder.ins().iadd_imm_s(after_depth, 1);
+            self.store_ctx_usize(std::mem::offset_of!(JitCtx, depth), inc_depth);
+            return res;
+        }
+        let call = self
+            .builder
+            .ins()
+            .call(self.func_refs[target_id], call_args);
+        let res = self.builder.inst_results(call).to_vec();
+        self.emit_check_ctx_error();
+        res
     }
 
     fn emit_is_truthy(&mut self, ty: &JitType, v: IrValue) -> IrValue {

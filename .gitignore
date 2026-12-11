@@ -10,3 +10,5 @@
 
 /packages/forma/wasm/target/
 /packages/forma/wasm-pkg/
+/rush-native/build/
+/rush-asm/build/

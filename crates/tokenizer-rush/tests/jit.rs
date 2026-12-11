@@ -310,12 +310,32 @@ fn jit_enforces_fuel_cancellation_depth_and_arena_budgets() {
     handle.join().unwrap();
     assert_eq!(err.message, "Execution cancelled");
 
-    // 4. Max recursion depth
+    // 4. Max recursion depth (non-tail recursion overflows; tail recursion reuses frame)
+    let tail_rec = BytecodeProgram::compile(
+        r#"
+fn tail_dive(n: int) -> int {
+    if n <= 0 { return 0i }
+    return tail_dive(n - 1i)
+}
+tail_dive(200i)
+"#,
+    )
+    .unwrap();
+    assert!(tail_rec.compile_jit());
+    let tail_limits = ExecutionLimits {
+        max_depth: 16,
+        ..ExecutionLimits::new(1_000_000)
+    };
+    assert_eq!(
+        tail_rec.execute_with_limits(tail_limits, None).unwrap(),
+        tail_rec.execute_vm_with_limits(tail_limits, None).unwrap()
+    );
+
     let rec = BytecodeProgram::compile(
         r#"
 fn dive(n: int) -> int {
     if n <= 0 { return 0i }
-    return dive(n - 1i)
+    return 1i + dive(n - 1i)
 }
 dive(200i)
 "#,
