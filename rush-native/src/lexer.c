@@ -194,6 +194,8 @@ typedef struct LexerState {
     int group_depth; /* (), [] ignore indentation/newlines */
     int indent_stack[128];
     int indent_top;
+    int brace_col[128];
+    int brace_top;
     bool line_is_block_hdr;
     bool last_was_colon;
     bool line_had_tok;
@@ -641,6 +643,16 @@ static bool handle_newline_and_indent(LexerState *lx) {
                                (next_ch == '.');
 
     int cur_indent = lx->indent_stack[lx->indent_top];
+    if (lx->brace_top > 0) {
+        int bcol = lx->brace_col[lx->brace_top - 1];
+        if (bcol < 0 && next_ch != '}') {
+            lx->brace_col[lx->brace_top - 1] = col;
+            bcol = col;
+        }
+        if (bcol > cur_indent) {
+            cur_indent = bcol;
+        }
+    }
     bool can_indent = lx->line_is_block_hdr || lx->last_was_colon;
     if (col > cur_indent) {
         if (can_indent && !next_is_binary_cont && next_ch != '{' && next_ch != '}') {
@@ -665,7 +677,7 @@ static bool handle_newline_and_indent(LexerState *lx) {
         lx->indent_top--;
         emit_simple(lx, TOK_DEDENT, (uint32_t)scan, (uint32_t)scan);
     }
-    if (col != lx->indent_stack[lx->indent_top] && scan < lx->len && next_ch != '}') {
+    if (lx->brace_top == 0 && col != lx->indent_stack[lx->indent_top] && scan < lx->len && next_ch != '}') {
         return fail_lex(lx, (uint32_t)scan, "Inconsistent indentation");
     }
     lx->line_is_block_hdr = false;
@@ -770,10 +782,12 @@ static bool lex_expr_tokens(LexerState *lx, bool stop_on_interp_brace) {
             case '{':
                 kind = TOK_LBRACE;
                 lx->line_is_block_hdr = false;
+                if (lx->brace_top < 128) lx->brace_col[lx->brace_top++] = -1;
                 if (stop_on_interp_brace) interp_brace_depth++;
                 break;
             case '}':
                 kind = TOK_RBRACE;
+                if (lx->brace_top > 0) lx->brace_top--;
                 if (stop_on_interp_brace && interp_brace_depth > 0) interp_brace_depth--;
                 break;
             case ',': kind = TOK_COMMA; break;

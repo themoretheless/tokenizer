@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,7 @@ static const double K_PI = 3.14159265358979323846;
 struct RushVmTask {
     alignas(64) _Atomic uint32_t refs;
     alignas(64) _Atomic uint32_t state; /* 0 = pending, 1 = done, 2 = err */
+    _Atomic bool claimed;
     _Atomic bool cancel_flag;
     RushTaskGroup *group;
     RushBytecodeProgram *prog;
@@ -852,16 +854,13 @@ static void vm_destroy_worker_vm(RushVm *w) {
     free(w->frames);
 }
 
-static void vm_task_worker(void *arg) {
-    RushVmTask *t = (RushVmTask *)arg;
+static void vm_task_run_body(RushVmTask *t) {
     RushTaskGroup *grp = t->group;
 
     if (atomic_load_explicit(&t->cancel_flag, memory_order_acquire) ||
         rush_group_is_cancelled(grp)) {
         snprintf(t->error_msg, sizeof(t->error_msg), "Execution cancelled");
         atomic_store_explicit(&t->state, 2u, memory_order_release);
-        rush_group_task_end(grp);
-        rush_vm_task_release(t);
         return;
     }
 
@@ -941,6 +940,14 @@ static void vm_task_worker(void *arg) {
 
     free(wargs);
     vm_destroy_worker_vm(&wvm);
+}
+
+static void vm_task_worker(void *arg) {
+    RushVmTask *t = (RushVmTask *)arg;
+    RushTaskGroup *grp = t->group;
+    if (!atomic_exchange_explicit(&t->claimed, true, memory_order_acq_rel)) {
+        vm_task_run_body(t);
+    }
     rush_group_task_end(grp);
     rush_vm_task_release(t);
 }
@@ -962,6 +969,7 @@ static bool vm_spawn_async_task(
     memset(t, 0, sizeof(*t));
     atomic_init(&t->refs, 1u); /* worker holds this ref; rush_make_task retains caller ref */
     atomic_init(&t->state, 0u);
+    atomic_init(&t->claimed, false);
     atomic_init(&t->cancel_flag, false);
     t->group = vm->group;
     t->prog = vm->prog;
@@ -995,6 +1003,7 @@ static bool vm_await_task(RushVm *vm, RushVal v, RushVal *out, uint32_t s, uint3
         return true;
     }
     RushVmTask *t = ((RushObjTask *)rush_as_obj(v))->task;
+    uint32_t spin = 0;
     for (;;) {
         uint32_t st = atomic_load_explicit(&t->state, memory_order_acquire);
         if (st != 0u) {
@@ -1010,9 +1019,12 @@ static bool vm_await_task(RushVm *vm, RushVal v, RushVal *out, uint32_t s, uint3
             atomic_store_explicit(&t->cancel_flag, true, memory_order_release);
             return rush_vm_err(vm, s, e, "Execution cancelled");
         }
-        if (!rush_pool_help_one()) {
-            rush_cpu_relax();
+        if (!atomic_exchange_explicit(&t->claimed, true, memory_order_acq_rel)) {
+            vm_task_run_body(t);
+            continue;
         }
+        rush_cpu_relax();
+        if ((++spin & 63u) == 0u) sched_yield();
     }
 }
 
@@ -2041,6 +2053,7 @@ static bool eval_builtin(RushVm *vm, RushBuiltinId bid, const RushVal *args, siz
                 *out = nl;
                 return true;
             }
+            uint32_t spin = 0;
             for (;;) {
                 size_t done_cnt = 0;
                 for (size_t i = 0; i < l->len; i++) {
@@ -2051,10 +2064,16 @@ static bool eval_builtin(RushVm *vm, RushBuiltinId bid, const RushVal *args, siz
                             RushVmTask *tj = ((RushObjTask *)rush_as_obj(l->items[j]))->task;
                             atomic_store_explicit(&tj->cancel_flag, true, memory_order_release);
                         }
+                        uint32_t drain_spin = 0;
                         for (size_t j = 0; j < l->len; j++) {
                             RushVmTask *tj = ((RushObjTask *)rush_as_obj(l->items[j]))->task;
                             while (atomic_load_explicit(&tj->state, memory_order_acquire) == 0u) {
-                                if (!rush_pool_help_one()) rush_cpu_relax();
+                                if (!atomic_exchange_explicit(&tj->claimed, true, memory_order_acq_rel)) {
+                                    vm_task_run_body(tj);
+                                    break;
+                                }
+                                rush_cpu_relax();
+                                if ((++drain_spin & 63u) == 0u) sched_yield();
                             }
                         }
                         return rush_vm_err(vm, t->err_start ? t->err_start : s,
@@ -2070,7 +2089,20 @@ static bool eval_builtin(RushVm *vm, RushBuiltinId bid, const RushVal *args, siz
                     }
                     return rush_vm_err(vm, s, e, "Execution cancelled");
                 }
-                if (!rush_pool_help_one()) rush_cpu_relax();
+                bool helped = false;
+                for (size_t i = 0; i < l->len; i++) {
+                    RushVmTask *tj = ((RushObjTask *)rush_as_obj(l->items[i]))->task;
+                    if (atomic_load_explicit(&tj->state, memory_order_acquire) == 0u &&
+                        !atomic_exchange_explicit(&tj->claimed, true, memory_order_acq_rel)) {
+                        vm_task_run_body(tj);
+                        helped = true;
+                        break;
+                    }
+                }
+                if (!helped) {
+                    rush_cpu_relax();
+                    if ((++spin & 63u) == 0u) sched_yield();
+                }
             }
             for (size_t i = 0; i < l->len; i++) {
                 RushVmTask *t = ((RushObjTask *)rush_as_obj(l->items[i]))->task;
@@ -2092,6 +2124,7 @@ static bool eval_builtin(RushVm *vm, RushBuiltinId bid, const RushVal *args, siz
                 }
             }
             size_t winner = l->len;
+            uint32_t spin = 0;
             for (;;) {
                 for (size_t i = 0; i < l->len; i++) {
                     RushVmTask *t = ((RushObjTask *)rush_as_obj(l->items[i]))->task;
@@ -2108,7 +2141,8 @@ static bool eval_builtin(RushVm *vm, RushBuiltinId bid, const RushVal *args, siz
                     }
                     return rush_vm_err(vm, s, e, "Execution cancelled");
                 }
-                if (!rush_pool_help_one()) rush_cpu_relax();
+                rush_cpu_relax();
+                if ((++spin & 63u) == 0u) sched_yield();
             }
             for (size_t j = 0; j < l->len; j++) {
                 if (j != winner) {

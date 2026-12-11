@@ -435,18 +435,38 @@ static RushAstExpr *parse_lambda_from_paren(Parser *p) {
 
 static bool lookahead_is_record_lit(const Parser *p) {
     /* cur(p) is TOK_LBRACE */
-    RushTokKind k1 = peek(p, 1)->kind;
+    size_t i = 1;
+    while (peek(p, i)->kind == TOK_NEWLINE) {
+        i++;
+    }
+    RushTokKind k1 = peek(p, i)->kind;
     if (k1 == TOK_RBRACE || k1 == TOK_DOTDOT) {
         return true;
     }
     if (k1 == TOK_IDENT) {
-        RushTokKind k2 = peek(p, 2)->kind;
-        if (k2 == TOK_COLON || k2 == TOK_COMMA || k2 == TOK_RBRACE) {
+        RushTokKind k2 = peek(p, i + 1)->kind;
+        if (k2 == TOK_COLON || k2 == TOK_COMMA || (i == 1 && k2 == TOK_RBRACE)) {
             return true;
         }
+        if (k2 == TOK_NEWLINE) {
+            size_t j = i + 2;
+            while (peek(p, j)->kind == TOK_NEWLINE) {
+                j++;
+            }
+            RushTokKind kj = peek(p, j)->kind;
+            if (kj == TOK_COLON || kj == TOK_COMMA) {
+                return true;
+            }
+        }
     }
-    if (k1 == TOK_STR && peek(p, 2)->kind == TOK_COLON) {
-        return true;
+    if (k1 == TOK_STR) {
+        size_t j = i + 1;
+        while (peek(p, j)->kind == TOK_NEWLINE) {
+            j++;
+        }
+        if (peek(p, j)->kind == TOK_COLON) {
+            return true;
+        }
     }
     return false;
 }
@@ -841,6 +861,33 @@ static RushAstExpr *parse_primary(Parser *p) {
         if (n > 0) memcpy(res->u.match_expr.arms, arms, n * sizeof(RushMatchArm));
         res->u.match_expr.arm_count = n;
         free(arms);
+    } else if (match(p, TOK_KW_BREAK) || match(p, TOK_KW_CONTINUE) || match(p, TOK_KW_RETURN)) {
+        RushAstStmt *s = NEW_AST(p, RushAstStmt);
+        s->start = t->start;
+        if (t->kind == TOK_KW_BREAK) {
+            s->kind = STMT_BREAK;
+            s->end = t->end;
+        } else if (t->kind == TOK_KW_CONTINUE) {
+            s->kind = STMT_CONTINUE;
+            s->end = t->end;
+        } else {
+            s->kind = STMT_RETURN;
+            RushTokKind nk = cur(p)->kind;
+            if (nk != TOK_NEWLINE && nk != TOK_SEMI && nk != TOK_COMMA && nk != TOK_RBRACE &&
+                nk != TOK_DEDENT && nk != TOK_EOF) {
+                s->u.expr = parse_expr(p);
+                s->end = s->u.expr ? s->u.expr->end : t->end;
+            } else {
+                s->end = t->end;
+            }
+        }
+        res = NEW_AST(p, RushAstExpr);
+        res->kind = EXPR_BLOCK;
+        res->start = t->start;
+        res->end = s->end;
+        res->u.block.stmts = NEW_ARR(p, RushAstStmt *, 1);
+        res->u.block.stmts[0] = s;
+        res->u.block.count = 1;
     } else {
         fail_parse(p, t, "Expected expression");
     }

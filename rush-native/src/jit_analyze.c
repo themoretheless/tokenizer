@@ -2,6 +2,7 @@
 #include "runtime.h"
 
 #include <math.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1206,6 +1207,7 @@ int rush_jit_int_f64_cmp_helper(int64_t a, double b) {
 
 typedef struct RushJitTaskNode {
     alignas(64) _Atomic uint32_t state; /* 0 = pending, 1 = done, 2 = err */
+    _Atomic bool claimed;
     uint32_t spec_id;
     uint32_t ret_kind;
     uint32_t error_code;
@@ -1225,15 +1227,13 @@ typedef struct RushJitTaskNode {
     double out_vec[4];
 } RushJitTaskNode;
 
-static void jit_task_worker(void *arg) {
-    RushJitTaskNode *t = (RushJitTaskNode *)arg;
+static void jit_task_run_body(RushJitTaskNode *t) {
     RushTaskGroup *grp = t->group;
 
     if (rush_group_is_cancelled(grp) ||
         (t->cancel_ptr && atomic_load_explicit((const _Atomic uint8_t *)t->cancel_ptr, memory_order_acquire))) {
         t->error_code = JIT_ERR_CANCEL;
         atomic_store_explicit(&t->state, 2u, memory_order_release);
-        rush_group_task_end(grp);
         return;
     }
 
@@ -1270,6 +1270,14 @@ static void jit_task_worker(void *arg) {
         memcpy(t->out_vec, child.out_vec, sizeof(t->out_vec));
         atomic_store_explicit(&t->state, 1u, memory_order_release);
     }
+}
+
+static void jit_task_worker(void *arg) {
+    RushJitTaskNode *t = (RushJitTaskNode *)arg;
+    RushTaskGroup *grp = t->group;
+    if (!atomic_exchange_explicit(&t->claimed, true, memory_order_acq_rel)) {
+        jit_task_run_body(t);
+    }
     rush_group_task_end(grp);
 }
 
@@ -1285,6 +1293,7 @@ void *rush_jit_spawn(
     RushJitTaskNode *t = aligned_alloc(64, ((sizeof(RushJitTaskNode) + 63u) / 64u) * 64u);
     memset(t, 0, sizeof(*t));
     atomic_init(&t->state, 0u);
+    atomic_init(&t->claimed, false);
     t->spec_id = spec_id;
     t->ret_kind = ret_kind;
     t->env_ptr = env_ptr;
@@ -1318,6 +1327,7 @@ void *rush_jit_spawn(
 
 void rush_jit_await(JitCtx *ctx, void *task_ptr, uint64_t *out_ret) {
     RushJitTaskNode *t = (RushJitTaskNode *)task_ptr;
+    uint32_t spin = 0;
     for (;;) {
         uint32_t st = atomic_load_explicit(&t->state, memory_order_acquire);
         if (st != 0u) {
@@ -1340,9 +1350,12 @@ void rush_jit_await(JitCtx *ctx, void *task_ptr, uint64_t *out_ret) {
             *out_ret = 0;
             return;
         }
-        if (!rush_pool_help_one()) {
-            rush_cpu_relax();
+        if (!atomic_exchange_explicit(&t->claimed, true, memory_order_acq_rel)) {
+            jit_task_run_body(t);
+            continue;
         }
+        rush_cpu_relax();
+        if ((++spin & 63u) == 0u) sched_yield();
     }
 }
 

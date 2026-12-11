@@ -239,7 +239,7 @@ static uint32_t detect_worker_count(void) {
         long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
         req = (ncpu > 0) ? (uint32_t)ncpu : 4u;
     }
-    if (req < 2u) req = 2u;
+    if (req < 4u) req = 4u;
     if (req > RUSH_MAX_WORKERS) req = RUSH_MAX_WORKERS;
     return req;
 }
@@ -366,10 +366,10 @@ bool rush_group_is_cancelled(const RushTaskGroup *g) {
 
 void rush_group_drain(RushTaskGroup *g) {
     if (!g) return;
+    uint32_t spin = 0;
     while (atomic_load_explicit(&g->active_tasks, memory_order_acquire) > 0) {
-        if (!rush_pool_help_one()) {
-            rush_cpu_relax();
-        }
+        rush_cpu_relax();
+        if ((++spin & 63u) == 0u) sched_yield();
     }
 }
 
@@ -470,6 +470,7 @@ RushChanStatus rush_chan_send(
         return RUSH_CHAN_OOM;
     }
 
+    uint32_t spin = 0;
     for (;;) {
         if (atomic_load_explicit(&ch->closed, memory_order_acquire)) {
             rush_heap_destroy(&msg.heap);
@@ -493,10 +494,8 @@ RushChanStatus rush_chan_send(
                 return RUSH_CHAN_OK;
             }
         } else if (diff < 0) {
-            /* Channel full: help run worker jobs (which may include consumers!) */
-            if (!rush_pool_help_one()) {
-                rush_cpu_relax();
-            }
+            rush_cpu_relax();
+            if ((++spin & 63u) == 0u) sched_yield();
         }
     }
 }
@@ -510,6 +509,7 @@ RushChanStatus rush_chan_recv(
     bool block
 ) {
     if (!ch || !out_val) return RUSH_CHAN_CLOSED;
+    uint32_t spin = 0;
     for (;;) {
         size_t pos = atomic_load_explicit(&ch->dequeue_pos, memory_order_relaxed);
         RushChannelSlot *sl = &ch->slots[pos & ch->mask];
@@ -544,9 +544,8 @@ RushChanStatus rush_chan_recv(
             if (is_cancelled_pair(cancel_a, cancel_b)) {
                 return RUSH_CHAN_CANCELLED;
             }
-            if (!rush_pool_help_one()) {
-                rush_cpu_relax();
-            }
+            rush_cpu_relax();
+            if ((++spin & 63u) == 0u) sched_yield();
         }
     }
 }
