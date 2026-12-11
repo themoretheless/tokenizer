@@ -22,7 +22,7 @@ test('cancellation stops both launcher and descendant', {timeout:5000}, async ()
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { setTimeout: delay } = await import('node:timers/promises')
-  const directory = await mkdtemp(join(tmpdir(), 'rush-process-'))
+  const directory = await mkdtemp(join(tmpdir(), 'playground-process-'))
   const marker = join(directory, 'pids.json')
   const controller = new AbortController()
   const script = `const {spawn}=require('node:child_process'); const fs=require('node:fs'); const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}); fs.writeFileSync(process.argv[1],JSON.stringify([process.pid,child.pid])); setInterval(()=>{},1000)`

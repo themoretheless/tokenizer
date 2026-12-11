@@ -631,8 +631,8 @@ fn every_format_diagnostic_code_is_kebab_case() {
     );
 }
 
-/// Validation is advertised by native format parsers and the dedicated Rush
-/// grammar. Generic fullkit language profiles must not inherit this capability.
+/// Validation is advertised by native format parsers and Forma. Generic
+/// fullkit language profiles must not inherit this capability.
 #[cfg(feature = "all-languages")]
 #[test]
 fn only_native_grammars_advertise_validate() {

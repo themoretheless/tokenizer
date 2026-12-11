@@ -8,14 +8,13 @@ pub struct InputLimits {
     pub max_input_bytes: usize,
     pub max_tokens: usize,
     /// Byte budget for the parse output retained per document (token vector
-    /// plus syntax tree). The default derives from `max_input_bytes` and the
-    /// measured parse-output density of 33-58 bytes per source byte
-    /// (docs/benchmarks/rush-memory-inventory-2026-10-24.txt, section 4).
+    /// plus syntax tree). The default derives from `max_input_bytes` and a
+    /// conservative parse-output density multiplier.
     ///
-    /// Only engines that account their retained output apply it (today: Rush);
+    /// Only engines that track retained output bytes enforce this directly;
     /// the host facade bounds what it can measure instead, namely the token and
-    /// diagnostic counts, so a caller setting this alone does not cap the
-    /// engines that keep no per-document byte accounting.
+    /// diagnostic counts, so a caller setting this alone does not cap engines
+    /// that keep no per-document byte accounting.
     pub max_ast_bytes: usize,
     pub max_diagnostics: usize,
     /// Recursion ceiling for nested structures. Engines treat it as a request
