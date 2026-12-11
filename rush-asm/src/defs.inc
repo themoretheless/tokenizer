@@ -41,6 +41,7 @@
 #define TASK_ARG3_OFF           56
 #define TASK_NEXT_OFF           64
 #define TASK_IS_FLOAT_OFF       72
+#define TASK_CLAIMED_OFF        76
 #define TASK_SIZE               128
 
 // Lock-free Vyukov MPMC Channel layout (size = 256 bytes, 64B aligned)

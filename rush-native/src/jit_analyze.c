@@ -1377,8 +1377,7 @@ typedef struct JitParChunkJob {
     _Atomic uint32_t *done_count;
 } JitParChunkJob;
 
-static void jit_par_chunk_worker(void *arg) {
-    JitParChunkJob *j = (JitParChunkJob *)arg;
+static void jit_par_chunk_run(JitParChunkJob *j) {
     JitCtx wctx = {0};
     wctx.steps_rem = j->steps_budget;
     wctx.depth_rem = 256;
@@ -1403,6 +1402,11 @@ static void jit_par_chunk_worker(void *arg) {
         free(ch);
         ch = nxt;
     }
+}
+
+static void jit_par_chunk_worker(void *arg) {
+    JitParChunkJob *j = (JitParChunkJob *)arg;
+    jit_par_chunk_run(j);
     rush_group_task_end(j->group);
     atomic_fetch_add_explicit(j->done_count, 1u, memory_order_release);
 }
@@ -1467,14 +1471,18 @@ uint64_t rush_jit_par_pipe_exec(JitCtx *ctx, const RushJitParCall *call) {
         jobs[c].acc = (call->kind == 2u) ? call->init_acc : 0u;
         jobs[c].steps_budget = per_budget;
         jobs[c].done_count = &done;
-        rush_group_task_begin(grp);
-        rush_pool_submit(jit_par_chunk_worker, &jobs[c]);
+        if (c > 0) {
+            rush_group_task_begin(grp);
+            rush_pool_submit(jit_par_chunk_worker, &jobs[c]);
+        }
     }
 
-    while (atomic_load_explicit(&done, memory_order_acquire) < (uint32_t)n_chunks) {
-        if (!rush_pool_help_one()) {
-            rush_cpu_relax();
-        }
+    jit_par_chunk_run(&jobs[0]);
+
+    uint32_t spin = 0;
+    while (atomic_load_explicit(&done, memory_order_acquire) < (uint32_t)(n_chunks - 1u)) {
+        rush_cpu_relax();
+        if ((++spin & 63u) == 0u) sched_yield();
     }
 
     for (size_t c = 0; c < n_chunks; c++) {

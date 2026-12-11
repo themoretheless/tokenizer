@@ -43,6 +43,8 @@
 
 .Ls_s8_e2e:
     .asciz "let ch = chan(16)\nlet p1 = spawn { for i in range_iter(1, 501) { send(ch, i) }; 0 }\nlet p2 = spawn { for i in range_iter(1, 501) { send(ch, i) }; 0 }\nlet s = 0\nlet n = 0\nwhile n < 1000 { s += recv(ch); n += 1 }\nawait p1\nawait p2\nclose(ch)\nif num_threads() >= 2 { s } else { -1 }"
+.Ls_s8_cons:
+    .asciz "let ch = chan(8)\nlet p1 = spawn { for i in range_iter(1, 101) { send(ch, i) }; 0 }\nlet p2 = spawn { for i in range_iter(101, 201) { send(ch, i) }; 0 }\nlet cons = spawn { let s = 0; let v = recv(ch); while v > 0 { s += v; v = recv(ch) }; s }\nawait p1\nawait p2\nclose(ch)\nawait cons"
 
 .section __TEXT,__const
 .align 3
@@ -603,13 +605,29 @@ _main:
     add sp, sp, #RES_SIZE
 
     mov w0, #0
-    cbnz w20, 1f
+    cbnz w20, 2f
     // 2 * (500 * 501 / 2) = 250500 = 0x3D284
     movz x1, #0x3, lsl #16
     movk x1, #0xD284
     cmp x21, x1
+    b.ne 2f
+
+    // Also test spawned consumer drained via await p1; await p2; close(ch); await cons
+    sub sp, sp, #RES_SIZE
+    adrp x0, .Ls_s8_cons@PAGE
+    add x0, x0, .Ls_s8_cons@PAGEOFF
+    mov x1, sp
+    bl .Leval_cstr
+    mov w20, w0
+    ldr x21, [sp, #RES_VAL_OFF]
+    add sp, sp, #RES_SIZE
+    mov w0, #0
+    cbnz w20, 2f
+    // 200 * 201 / 2 = 20100 = 0x4E84
+    movz x1, #0x4E84
+    cmp x21, x1
     cset w0, eq
-1:
+2:
     bl .Lreport_case
 
     // Summary & exit code

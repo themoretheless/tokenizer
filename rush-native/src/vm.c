@@ -1105,8 +1105,7 @@ typedef struct VmParJob {
     _Atomic uint32_t *done_count;
 } VmParJob;
 
-static void vm_par_chunk_worker(void *arg) {
-    VmParJob *j = (VmParJob *)arg;
+static void vm_par_chunk_run(VmParJob *j) {
     RushVm wvm;
     vm_init_worker_vm(&wvm, j->prog, j->group, j->limits);
 
@@ -1251,6 +1250,11 @@ static void vm_par_chunk_worker(void *arg) {
     }
 
     vm_destroy_worker_vm(&wvm);
+}
+
+static void vm_par_chunk_worker(void *arg) {
+    VmParJob *j = (VmParJob *)arg;
+    vm_par_chunk_run(j);
     rush_group_task_end(j->group);
     atomic_fetch_add_explicit(j->done_count, 1u, memory_order_release);
 }
@@ -1369,14 +1373,18 @@ static bool eval_par_op(
         jobs[c].err_e = e;
         jobs[c].done_count = &done;
         cur += len;
-        rush_group_task_begin(vm->group);
-        rush_pool_submit(vm_par_chunk_worker, &jobs[c]);
+        if (c > 0) {
+            rush_group_task_begin(vm->group);
+            rush_pool_submit(vm_par_chunk_worker, &jobs[c]);
+        }
     }
 
-    while (atomic_load_explicit(&done, memory_order_acquire) < (uint32_t)n_chunks) {
-        if (!rush_pool_help_one()) {
-            rush_cpu_relax();
-        }
+    vm_par_chunk_run(&jobs[0]);
+
+    uint32_t spin = 0;
+    while (atomic_load_explicit(&done, memory_order_acquire) < (uint32_t)(n_chunks - 1u)) {
+        rush_cpu_relax();
+        if ((++spin & 63u) == 0u) sched_yield();
     }
 
     bool ok = true;

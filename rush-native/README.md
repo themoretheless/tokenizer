@@ -18,6 +18,7 @@ Zero-Rust, standalone C23 native runtime, computed-goto VM, direct machine-code 
     - `src/jit_arm64.c`: direct ARM64 encoder emitting native scalar/NEON/FMA/LSE instructions (`fmadd`, `fmsub`, `fadd.2d`, `fmul.2d`, `fmla.2d`, `faddp.2d`, `ldarb`/`ldrb`, callee-saved register pinning, tail-call self loop).
     - `src/jit_x64.c`: x86-64-v3 VEX AVX2+FMA3+BMI2 machine-code emitter + self-test.
     - `src/disasm_arm64.c`: built-in ARM64 disassembler (`--disasm`).
+  - **Async & Multi-Core Runtime (`src/runtime.c`)**: Chase-Lev work-stealing thread pool, structured concurrency (`spawn`/`await`, `task_all`, `task_race`), Vyukov lock-free bounded MPMC channels (`chan`/`send`/`recv`/`try_recv`/`close`), and parallel range/sequence pipelines (`par_sum`, `par_count`, `par_fold`, `par_map`, `par_for`).
   - **Native AOT (`src/aot.c`)**: compiles scripts to standalone executables via `clang`.
 
 ## Build, Test, Sanitizers & Cross-Check
@@ -28,7 +29,7 @@ Makefile (`Makefile`) and CMake (`CMakeLists.txt`) are provided:
 # Clean build (clang -std=c23 -Wall -Wextra -Werror -Wstrict-prototypes -Wmissing-prototypes)
 make -C rush-native clean && make -C rush-native all
 
-# Unit & differential tests (10 suites)
+# Unit, concurrency, and differential tests (13 suites)
 make -C rush-native test
 
 # AddressSanitizer + UndefinedBehaviorSanitizer tests
@@ -57,6 +58,7 @@ Options:
 - `--isa` — print detected modern CPU features
 - `--steps <N>` — execution fuel budget (default `1000000`)
 - `--depth <N>` — max call stack depth (default `512`)
+- `--threads <N>` — worker thread pool size (default CPU count, minimum 4 on auto-detect)
 - `--module <k=path>` — bind an imported module file
 
 ## Observed Benchmark Results

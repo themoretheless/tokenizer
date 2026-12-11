@@ -215,6 +215,46 @@ static void test_semantics(void) {
     );
     CHECK(rcap.ok && fabs(rcap.as_float - 100.0) < 1e-9, "loop-scoped closures capture distinct cells");
     rush_result_free(&rcap);
+
+    /* Multi-line records, single-ident blocks in match arms, and continue/return in match */
+    RushResult rml = rush_eval(
+        "let rec = {\n"
+        "  a: 10,\n"
+        "  b: 20\n"
+        "}\n"
+        "let v = 7\n"
+        "let m1 = match 1 {\n"
+        "  1 => {\n"
+        "    let x = 5\n"
+        "    x\n"
+        "  }\n"
+        "  _ => 0\n"
+        "}\n"
+        "let m2 = match 1 {\n"
+        "  1 => {\n"
+        "    v\n"
+        "  }\n"
+        "  _ => 0\n"
+        "}\n"
+        "mut acc = 0\n"
+        "for i in range_iter(0, 6) {\n"
+        "  match i {\n"
+        "    2 => continue\n"
+        "    5 => break\n"
+        "    _ => acc += i\n"
+        "  }\n"
+        "}\n"
+        "fn early(k) {\n"
+        "  match k {\n"
+        "    0 => return 42\n"
+        "    _ => k\n"
+        "  }\n"
+        "}\n"
+        "rec.a + rec.b + m1 + m2 + acc + early(0)",
+        rush_limits_default(50000), false
+    );
+    CHECK(rml.ok && fabs(num_of(&rml) - 92.0) < 1e-9, "multiline records/blocks and match jump keywords");
+    rush_result_free(&rml);
     printf("  [5/13] Full Rush semantics, swizzles, patterns, strict bools... OK\n");
 }
 
@@ -670,6 +710,27 @@ static void test_parallel_pipelines(void) {
     CHECK(rnt.ok && rnt.as_int >= 2, "num_threads JIT >= 2");
     rush_result_free(&rnt);
     rush_program_free(pnt);
+
+    /* par_for alongside active spawned channel consumer */
+    const char *s_par_cons =
+        "const ch = chan(8)\n"
+        "let cons = spawn {\n"
+        "  mut total = 0\n"
+        "  while true {\n"
+        "    match recv(ch) {\n"
+        "      Some(v) => total += v\n"
+        "      None() => break\n"
+        "    }\n"
+        "  }\n"
+        "  total\n"
+        "}\n"
+        "par_for(0, 100, i => send(ch, i))\n"
+        "close(ch)\n"
+        "await cons\n";
+    RushResult rpc = rush_eval(s_par_cons, rush_limits_default(5000000), false);
+    CHECK(rpc.ok, "par_for + spawned channel consumer ok");
+    CHECK_NEAR(num_of(&rpc), 4950.0, 1e-9, "par_for + spawned consumer == 4950");
+    rush_result_free(&rpc);
 
     printf("  [13/13] Multi-core parallel pipelines (par_sum/count/fold/map/for)... OK\n");
 }

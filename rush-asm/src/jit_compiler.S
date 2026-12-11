@@ -1652,9 +1652,13 @@
     bl .Lparse_expr
     mov w0, #TOK_RPAREN
     bl .Lexpect
-    // sub sp, sp, #16 = 0xD10043FF
+    // sub sp, sp, #16 = 0xD10043FF; zero slot so closed recv returns 0
     movz w0, #0xD100, lsl #16
     movk w0, #0x43FF
+    bl .Lemit
+    // str xzr, [sp] = 0xF90003FF
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x03FF
     bl .Lemit
     // mov x1, sp = 0x910003E1
     movz w0, #0x9100, lsl #16

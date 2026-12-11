@@ -421,8 +421,8 @@ _rush_deque_steal:
 .Ldw_sysconf:
     mov w0, #SYS_SC_NPROCESSORS_ONLN
     bl _sysconf
-    cmp x0, #0
-    b.gt .Ldw_clamp
+    cmp x0, #4
+    b.ge .Ldw_clamp
     mov w0, #4
 .Ldw_clamp:
     cmp w0, #2
@@ -741,18 +741,21 @@ _rush_group_cancel:
 _rush_group_drain:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
     mov x19, x0
+    mov w20, #0
 .Lgd_loop:
     add x9, x19, #GRP_ACTIVE_OFF
     ldar w10, [x9]
     cbz w10, .Lgd_done
-    bl _rush_pool_help_one
-    cbnz x0, .Lgd_loop
     yield
+    add w20, w20, #1
+    tst w20, #63
+    b.ne .Lgd_loop
+    bl _sched_yield
     b .Lgd_loop
 .Lgd_done:
-    ldr x19, [sp, #16]
+    ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
@@ -780,8 +783,8 @@ _rush_group_free_tasks:
 
 // ---------------- Async JIT Task Spawn / Await / Combinators ----------------
 
-// static void jit_task_worker(RushJitTask *x0)
-.Ljit_task_worker:
+// static void jit_task_run_body(RushJitTask *x0)
+.Ljit_task_run_body:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -791,10 +794,10 @@ _rush_group_free_tasks:
     // Check task or group cancel
     add x9, x20, #TASK_CANCEL_OFF
     ldar w10, [x9]
-    cbnz w10, .Ljtw_done
+    cbnz w10, .Ljtrb_done
     add x9, x19, #GRP_CANCEL_OFF
     ldar w10, [x9]
-    cbnz w10, .Ljtw_done
+    cbnz w10, .Ljtrb_done
 
     ldr x9, [x20, #TASK_FN_OFF]
     ldr x0, [x20, #TASK_ARG0_OFF]
@@ -804,11 +807,31 @@ _rush_group_free_tasks:
     blr x9
     str x0, [x20, #TASK_RESULT_OFF]
 
-.Ljtw_done:
+.Ljtrb_done:
     add x9, x20, #TASK_DONE_OFF
     mov w10, #1
     stlr w10, [x9]
 
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// static void jit_task_worker(RushJitTask *x0)
+.Ljit_task_worker:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x0                 // task ptr
+    ldr x19, [x20, #TASK_GROUP_OFF]
+
+    add x9, x20, #TASK_CLAIMED_OFF
+    mov w10, #1
+    swpal w10, w11, [x9]
+    cbnz w11, .Ljtw_end
+    mov x0, x20
+    bl .Ljit_task_run_body
+
+.Ljtw_end:
     mov x0, x19
     bl _rush_group_end
 
@@ -872,19 +895,30 @@ _rush_jit_spawn:
 _rush_jit_await:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
     mov x19, x0
+    mov w20, #0
 .Lja_loop:
     add x9, x19, #TASK_DONE_OFF
     ldar w10, [x9]
     cbnz w10, .Lja_done
-    bl _rush_pool_help_one
-    cbnz x0, .Lja_loop
+    add x9, x19, #TASK_CLAIMED_OFF
+    mov w10, #1
+    swpal w10, w11, [x9]
+    cbnz w11, .Lja_spin
+    mov x0, x19
+    bl .Ljit_task_run_body
+    b .Lja_done
+.Lja_spin:
     yield
+    add w20, w20, #1
+    tst w20, #63
+    b.ne .Lja_loop
+    bl _sched_yield
     b .Lja_loop
 .Lja_done:
     ldr x0, [x19, #TASK_RESULT_OFF]
-    ldr x19, [sp, #16]
+    ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
@@ -925,6 +959,7 @@ _rush_task_race:
     stp x21, x22, [sp, #32]
     mov x19, x0
     mov x20, x1
+    mov w21, #0
 .Ltr_poll:
     mov x9, #0
 .Ltr_scan:
@@ -937,9 +972,11 @@ _rush_task_race:
     add x9, x9, #1
     b .Ltr_scan
 .Ltr_help:
-    bl _rush_pool_help_one
-    cbnz x0, .Ltr_poll
     yield
+    add w21, w21, #1
+    tst w21, #63
+    b.ne .Ltr_poll
+    bl _sched_yield
     b .Ltr_poll
 .Ltr_won:
     mov x21, x9                 // winner idx
@@ -1228,7 +1265,7 @@ _rush_par_range_exec:
     b .Lpre_ret
 
 .Lpre_parallel:
-    lsl w26, w0, #2             // nw * 4
+    lsl w26, w0, #2             // nw * 4 (dynamic load balancing across P/E cores)
     cmp x26, x25
     b.ls .Lpre_cap64
     mov x26, x25
@@ -1269,12 +1306,12 @@ _rush_par_range_exec:
     b .Lpre_fill
 
 .Lpre_wait:
-    // Now submit all c = 0..n_chunks-1 using callee-saved x20..x25 safely!
-    mov x20, #0                 // submit idx
+    // Submit remote chunks 1..n_chunks-1; execute chunk 0 inline to avoid pool-steal stack inversion
+    mov x20, #1                 // submit idx
     mov x21, sp                 // jobs base
 .Lpre_sub_loop:
     cmp x20, x26
-    b.hs .Lpre_help_wait
+    b.hs .Lpre_run_inline0
     mov x0, x19
     bl _rush_group_begin
     adrp x0, .Lpar_range_worker@PAGE
@@ -1284,14 +1321,26 @@ _rush_par_range_exec:
     add x20, x20, #1
     b .Lpre_sub_loop
 
+.Lpre_run_inline0:
+    ldr x9, [x21, #0]
+    ldr x0, [x21, #8]
+    ldr x1, [x21, #16]
+    ldr x2, [x21, #24]
+    blr x9
+    str x0, [x21, #32]
+
+    sub x22, x26, #1            // remote chunks count = n_chunks - 1
+    mov w20, #0                 // spin counter
 .Lpre_help_wait:
     add x9, sp, #4096
     ldar w10, [x9]
-    cmp w10, w26
+    cmp w10, w22
     b.hs .Lpre_reduce
-    bl _rush_pool_help_one
-    cbnz x0, .Lpre_help_wait
     yield
+    add w20, w20, #1
+    tst w20, #63
+    b.ne .Lpre_help_wait
+    bl _sched_yield
     b .Lpre_help_wait
 
 .Lpre_reduce:
