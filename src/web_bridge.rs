@@ -8,10 +8,6 @@ use themoretheless_tokenizer_core::{
 
 use crate::plugins::{analyze_host, builtin_registry};
 
-#[cfg(feature = "rush")]
-pub use crate::rush_bridge::RushSchedule;
-pub use crate::rush_bridge::{execute_rush, rename_rush};
-
 /// Tokenizes source for the development playground and returns a JSON payload.
 ///
 /// `language` is a language id (`json`, `url`, …). `mode` is the dialect
@@ -21,10 +17,6 @@ pub fn tokenization(language: &str, source: &str, mode: &str, layer: &str) -> St
     let Some(layer) = TokenLayer::parse(layer) else {
         return protocol_error("invalid-layer", &format!("unknown layer `{layer}`"));
     };
-    #[cfg(feature = "rush")]
-    if language == "rush" {
-        return crate::rush_bridge::tokenization_rush(mode, layer, source);
-    }
     match analyze_host(language, source, mode, layer) {
         Ok(result) => success_payload(language, mode, layer.as_str(), source, &result),
         Err(error) => host_error_payload(&error),
@@ -222,7 +214,6 @@ pub(crate) fn host_error_payload(error: &HostError) -> String {
     protocol_error(code, &message)
 }
 
-#[cfg_attr(feature = "rush", allow(dead_code))]
 pub(crate) fn protocol_error(code: &str, message: &str) -> String {
     format!(
         "{{\"error\":true,\"code\":{},\"message\":{}}}",
@@ -343,20 +334,5 @@ mod tests {
         let output = tokenization("url", "https://example.com", "default", "syntax");
         assert!(output.contains("\"language\":\"url\""));
         assert!(output.contains("u-scheme"));
-    }
-
-    #[cfg(feature = "rush")]
-    #[test]
-    fn tokenizes_rush_playground_in_single_pass() {
-        let output = tokenization(
-            "rush",
-            "const value = missing\nsin(1,2)",
-            "default",
-            "semantic",
-        );
-        assert!(output.contains("\"valid\":true"));
-        assert!(output.contains("\"unknown-name\""));
-        assert!(output.contains("\"argument-count\""));
-        assert!(output.contains("\"builtins\":["));
     }
 }

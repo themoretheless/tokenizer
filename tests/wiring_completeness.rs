@@ -643,7 +643,6 @@ fn only_native_grammars_advertise_validate() {
         .iter()
         .map(|id| id.as_str().to_string())
         .collect();
-    formats.insert("rush".to_owned());
     formats.insert("forma".to_owned());
     let mut claimers = BTreeSet::new();
     let mut total = 0;
@@ -703,7 +702,7 @@ fn every_engine_is_quiet_on_its_valid_fixture() {
             }
         }
     }
-    assert_eq!(checked, 71, "every registered engine needs a valid fixture");
+    assert_eq!(checked, 70, "every registered engine needs a valid fixture");
     assert!(
         noisy.is_empty(),
         "{} diagnostics on valid fixtures: {:?}",
