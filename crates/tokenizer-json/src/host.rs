@@ -371,13 +371,32 @@ pub static JSONL_DESCRIPTOR: LanguageDescriptor = language_descriptor(
         .union(Capabilities::VALIDATE),
 );
 
+fn jsonl_diagnostics(document: &crate::Jsonl<'_>) -> Vec<HostDiagnostic> {
+    let mut diagnostics = Vec::with_capacity(document.diagnostics().len());
+    // `Jsonl::diagnostics` already carries every record diagnostic in document
+    // coordinates, plus document-level limit markers; use it as the single
+    // source of truth instead of re-emitting per-record messages.
+    for diagnostic in document.diagnostics() {
+        diagnostics.push(HostDiagnostic {
+            code: Cow::Borrowed(diagnostic.kind.code()),
+            message: Cow::Owned(diagnostic.kind.to_string()),
+            span: HostSpan::from(diagnostic.span),
+            severity: Severity::Error,
+        });
+    }
+
+    diagnostics
+}
+
 fn jsonl_tokenization(
     source: &str,
     semantic: bool,
     opts: &HostAnalysisOptions,
 ) -> HostTokenization {
-    let document =
-        crate::parse_records(source, bounded_parse_options(ParseOptions::strict(), opts));
+    let document = crate::jsonl::parse_host_records(
+        source,
+        bounded_parse_options(ParseOptions::strict(), opts),
+    );
     let records = document.records();
     let breaks = document.line_breaks();
     let est_tokens: usize = records
@@ -390,7 +409,7 @@ fn jsonl_tokenization(
         // just to cut it down afterwards.
         .min(opts.limits.max_tokens.saturating_add(1));
     let mut tokens = Vec::with_capacity(est_tokens);
-    let mut diagnostics = Vec::new();
+    let diagnostics = jsonl_diagnostics(&document);
 
     // Merge monotonic `records` and `line_breaks` in single linear order without sorting.
     let mut rec_idx = 0usize;
@@ -414,18 +433,6 @@ fn jsonl_tokenization(
             push_parse(record.parsed(), record.span.start, &mut tokens, semantic);
             rec_idx += 1;
         }
-    }
-
-    // `Jsonl::diagnostics` already carries every record diagnostic in document
-    // coordinates, plus document-level limit markers; use it as the single
-    // source of truth instead of re-emitting per-record messages.
-    for diagnostic in document.diagnostics() {
-        diagnostics.push(HostDiagnostic {
-            code: Cow::Borrowed(diagnostic.kind.code()),
-            message: Cow::Owned(diagnostic.kind.to_string()),
-            span: HostSpan::from(diagnostic.span),
-            severity: Severity::Error,
-        });
     }
 
     // The record loop can stop early or skip records once the diagnostic budget
@@ -462,43 +469,13 @@ fn jsonl_tokenization(
     }
     tokens = covered;
 
-    let mut truncated = false;
+    // A lexer limit inside a record covers the rest of that line. Extend
+    // that single marker to include all unparsed records in the document.
     let token_limit = opts.limits.max_tokens;
-    if tokens.len() > token_limit {
-        let start = tokens
-            .get(token_limit)
-            .map_or(0, |token| token.span.start)
-            .min(source.len());
-        tokens.truncate(token_limit);
-        tokens.push(HostToken {
-            kind: Cow::Borrowed("error"),
-            span: HostSpan {
-                start,
-                end: source.len(),
-            },
-            error: true,
-        });
-        diagnostics.push(HostDiagnostic {
-            code: Cow::Borrowed("token-limit-exceeded"),
-            message: Cow::Borrowed("the configured JSONL token limit was exceeded"),
-            span: HostSpan {
-                start,
-                end: source.len(),
-            },
-            severity: Severity::Error,
-        });
-        truncated = true;
-    }
-    let diagnostic_limit = opts.limits.max_diagnostics;
-    if diagnostics.len() > diagnostic_limit {
-        diagnostics.truncate(diagnostic_limit);
-        diagnostics.push(HostDiagnostic {
-            code: Cow::Borrowed("too-many-diagnostics"),
-            message: Cow::Borrowed("additional diagnostics were omitted"),
-            span: HostSpan { start: 0, end: 0 },
-            severity: Severity::Error,
-        });
-        truncated = true;
+    let truncated = tokens.len() > token_limit;
+    if truncated {
+        tokens.truncate(token_limit + 1);
+        tokens[token_limit].span.end = source.len();
     }
 
     HostTokenization {
@@ -533,10 +510,11 @@ impl HostLanguage for JsonlHost {
         opts: &HostAnalysisOptions,
     ) -> Result<Vec<HostDiagnostic>, HostError> {
         let _ = self.check_entry(source, opts)?;
-        let parsed = parse_spans_with(source, bounded_parse_options(ParseOptions::json5(), opts));
-        let mut diagnostics = Vec::with_capacity(parsed.diagnostics().len());
-        push_diagnostics(&parsed, 0, &mut diagnostics);
-        Ok(diagnostics)
+        let document = crate::jsonl::parse_host_records(
+            source,
+            bounded_parse_options(ParseOptions::strict(), opts),
+        );
+        Ok(jsonl_diagnostics(&document))
     }
 }
 
@@ -545,6 +523,72 @@ mod host_limit_tests {
     use super::*;
     use themoretheless_tokenizer_core::InputLimits;
     use themoretheless_tokenizer_core::verify_lossless_spans;
+
+    #[test]
+    fn empty_jsonl_is_invalid_with_a_diagnostic() {
+        for (budget, code) in [(0, "too-many-diagnostics"), (1, "expected-value")] {
+            let opts = HostAnalysisOptions::default()
+                .with_limits(InputLimits::default().max_diagnostics(budget));
+            let errors = JSONL_ENGINE.diagnose("", &opts).unwrap();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].code, code);
+            assert_eq!(errors[0].span.start, 0);
+            assert_eq!(errors[0].span.end, 0);
+            for analysis in [
+                JSONL_ENGINE.lex("", &opts).unwrap(),
+                JSONL_ENGINE.semantic_tokens("", &opts).unwrap(),
+            ] {
+                assert!(!analysis.valid);
+                assert!(analysis.tokens.is_empty());
+                assert_eq!(analysis.diagnostics, errors);
+            }
+        }
+    }
+    #[test]
+    fn jsonl_diagnosis_uses_strict_records_and_document_offsets() {
+        let opts = HostAnalysisOptions::default();
+        for (source, valid) in [("1\r\n2\n", true), ("1\r\n{'a':1}\n", false)] {
+            let diagnostics = JSONL_ENGINE.diagnose(source, &opts).unwrap();
+            assert_eq!(diagnostics.is_empty(), valid);
+            assert!(diagnostics.iter().all(|d| d.span.start >= 3));
+            assert_eq!(
+                diagnostics,
+                JSONL_ENGINE
+                    .semantic_tokens(source, &opts)
+                    .unwrap()
+                    .diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn jsonl_token_budget_bounds_retained_storage_and_marks_one_tail() {
+        let source = "[0,1,2]\r\n".repeat(500);
+        for budget in [0, 1, 7, 8, 9, 16, 47] {
+            let opts = HostAnalysisOptions::default()
+                .with_limits(InputLimits::default().max_tokens(budget));
+            let result = JSONL_ENGINE.lex(&source, &opts).unwrap();
+            assert!(!result.valid);
+            assert_eq!(result.tokens.len(), budget + 1);
+            assert!(result.tokens.capacity() <= (budget + 1).max(4) * 2);
+            let tail = result.tokens.last().unwrap();
+            assert!(tail.error);
+            assert_eq!(tail.span.end, source.len());
+            assert_eq!(tail.span.start, budget + budget / 8);
+            assert_eq!(
+                result
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.code == "token-limit-exceeded")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                JSONL_ENGINE.diagnose(&source, &opts).unwrap(),
+                result.diagnostics
+            );
+        }
+    }
 
     #[test]
     fn host_honours_token_diagnostic_and_depth_limits() {
