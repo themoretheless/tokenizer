@@ -1,13 +1,14 @@
 <script setup>
+import StudioLayout from './StudioLayout.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { LANGUAGES, defaultModeFor, groupLabelFor, groupedLanguages, languageMeta, modeLabelFor, sampleFor } from './languages.js'
 import { INVISIBLE_KINDS, kindColor, kindCounts } from './kinds.js'
-import { LANGUAGE_CASES } from '../tests/language-cases.js'
+import LANGUAGE_CASES from '../../tests/fixtures/playground-cases.json'
 import { runTokenizer } from './tokenizer.js'
 import { bytePosition, sourcePosition, utf16OffsetFromByte } from './source-position.js'
 import { PRESETS, depthLabel, depthOf, loadCatalog } from './catalog.js'
+import { MAX_RENDERED_TOKENS, tokenPreview, useMatrix } from './results.js'
 
-const MAX_RENDERED_TOKENS = 4000
 const initialParams = new URLSearchParams(window.location.search)
 const initialLang = languageMeta(initialParams.get('lang')) ? initialParams.get('lang') : 'json'
 const initialMode = languageMeta(initialLang).modes.includes(initialParams.get('mode'))
@@ -44,9 +45,7 @@ const view = ref(initialView)
 const preset = ref(initialPreset)
 const secondId = ref(initialSecond)
 const resultB = ref(null)
-const batchRows = ref([])
-const batchProgress = ref({ done: 0, total: 0 })
-const batchRunning = ref(false)
+const { batchRows, batchProgress, batchRunning, presetIds } = useMatrix({ view, layer, preset, engines }, runTokenizer)
 const DEPTH_FILTERS = [
   { id: 'any', label: 'Any depth' },
   { id: 'specific', label: 'Format-specific' },
@@ -60,7 +59,6 @@ const sortKey = ref('id')
 const sortDir = ref(1)
 let requestId = 0
 let requestIdB = 0
-let batchToken = 0
 let timer
 let urlTimer
 
@@ -68,7 +66,10 @@ const currentMeta = computed(() => languageMeta(language.value))
 const modes = computed(() => currentMeta.value?.modes ?? ['default'])
 const showModePicker = computed(() => modes.value.length > 1)
 const visibleTokens = computed(() => result.value?.tokens ?? [])
-const renderedTokens = computed(() => visibleTokens.value.slice(0, MAX_RENDERED_TOKENS))
+const renderedTokens = computed(() => tokenPreview(visibleTokens.value))
+const tablePage = ref(0)
+const tableTokens = computed(() => tablePage.value ? tokenPreview(visibleTokens.value, tablePage.value) : renderedTokens.value)
+watch(visibleTokens, () => { tablePage.value = 0 })
 const truncated = computed(() => visibleTokens.value.length > MAX_RENDERED_TOKENS)
 const diagnostics = computed(() => result.value?.diagnostics ?? [])
 const active = computed(() => visibleTokens.value.find((token) => token.index === activeToken.value))
@@ -100,6 +101,7 @@ const presetCounts = computed(() => {
   for (const item of PRESETS) counts[item.id] = presetIds(item.id).length
   return counts
 })
+const renderedTokensB = computed(() => tokenPreview(resultB.value?.tokens ?? []))
 const visibleLegendB = computed(() => kindCounts(resultB.value?.tokens ?? []))
 const depthB = computed(() => (resultB.value ? depthOf(resultB.value.tokens) : null))
 const depthA = computed(() => (result.value ? depthOf(result.value.tokens) : null))
@@ -139,13 +141,7 @@ const compareOptions = computed(() => LANGUAGES.filter((item) => item.id !== lan
 function pickFromMatrix(id) {
   if (!languageMeta(id)) return
   view.value = 'single'
-  batchRunning.value = false
   setLanguage(id)
-}
-
-function presetIds(presetId) {
-  if (!presetId) return Object.keys(engines.value)
-  return Object.keys(engines.value).filter((id) => engines.value[id].presets.includes(presetId))
 }
 
 function filteredGroupsInner() {
@@ -263,47 +259,6 @@ function setView(next) {
   view.value = next
   if (next !== 'compare') resultB.value = null
   if (next === 'compare') tokenizeSecond()
-  if (next !== 'matrix') batchRunning.value = false
-}
-
-async function runBatch() {
-  const ids = presetIds(preset.value)
-  const token = ++batchToken
-  batchRunning.value = true
-  batchRows.value = []
-  batchProgress.value = { done: 0, total: ids.length }
-  for (const id of ids.sort((a, b) => a.localeCompare(b))) {
-    const started = performance.now()
-    let row
-    try {
-      const payload = await runTokenizer({
-        source: sampleFor(id),
-        language: id,
-        mode: defaultModeFor(id),
-        layer: layer.value,
-      })
-      const depth = depthOf(payload.tokens)
-      row = {
-        id,
-        family: engines.value[id]?.family ?? '?',
-        depth: depthLabel(engines.value[id]),
-        presets: engines.value[id]?.presets ?? [],
-        tokens: payload.tokens.length,
-        kinds: depth.kinds,
-        specific: depth.specific,
-        diagnostics: payload.diagnostics.length,
-        valid: payload.valid,
-        ms: Math.round(performance.now() - started),
-        note: '',
-      }
-    } catch (cause) {
-      row = { id, family: '?', depth: '?', presets: [], tokens: 0, kinds: 0, specific: 0, diagnostics: 0, valid: false, ms: 0, note: cause.message }
-    }
-    if (token !== batchToken) return
-    batchRows.value = [...batchRows.value, row]
-    batchProgress.value = { done: batchRows.value.length, total: ids.length }
-  }
-  if (token === batchToken) batchRunning.value = false
 }
 
 function setLanguage(next) {
@@ -409,14 +364,6 @@ watch([source, language, mode, layer], () => {
   }, 180)
 }, { immediate: true })
 
-watch([view, preset], () => {
-  if (view.value === 'matrix') runBatch()
-})
-
-watch(preset, () => {
-  if (view.value === 'matrix') runBatch()
-})
-
 watch([language, mode, layer, view, preset, secondId, depthFilter], () => {
   clearTimeout(urlTimer)
   urlTimer = setTimeout(() => {
@@ -436,33 +383,31 @@ onMounted(async () => {
   document.addEventListener('click', onDocumentClick)
   try {
     engines.value = await loadCatalog()
-    if (view.value === 'matrix') runBatch()
   } catch (cause) {
     catalogError.value = cause.message
   }
 })
 onBeforeUnmount(() => {
-  batchToken += 1
   clearTimeout(timer)
   clearTimeout(urlTimer)
   document.removeEventListener('click', onDocumentClick)
 })
 </script>
 
+
 <template>
-  <main class="shell">
-    <header class="topbar">
-      <div>
-        <p class="eyebrow">THEMORETHELESS / DEV TOOL</p>
-        <h1>Tokenizer <i>Lab</i></h1>
-      </div>
+  <StudioLayout :view="view" :preset="preset" :layer="layer" :counts="presetCounts"
+    @view="setView" @preset="setPreset" @layer="layer = $event">
+    <template #title>
+      <h1 class="title">Tokenizer <i>Lab</i></h1>
+    </template>
+    <template #status>
       <div class="status" :class="{ bad: statusBad }" aria-live="polite">
         <span class="pulse" />
         {{ statusLabel }}
       </div>
-    </header>
-
-    <section class="controls">
+    </template>
+    <template #language>
       <div class="combo field-label">
         <span>
           {{ familyLabel === 'format' ? 'Format' : 'Language' }} ·
@@ -503,33 +448,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-
-      <div class="segmented" aria-label="Engine set">
-        <button :class="{ selected: preset === '' }" @click="setPreset('')">
-          All<small>{{ presetCounts[''] || '…' }}</small>
-        </button>
-        <button
-          v-for="item in PRESETS"
-          :key="item.id"
-          :class="{ selected: preset === item.id }"
-          @click="setPreset(item.id)"
-        >
-          {{ item.label }}<small>{{ presetCounts[item.id] || '…' }}</small>
-        </button>
-      </div>
-
-      <div class="segmented" aria-label="View">
-        <button
-          v-for="item in VIEWS"
-          :key="item.id"
-          :class="{ selected: view === item.id }"
-          @click="setView(item.id)"
-        >
-          {{ item.label }}
-        </button>
-      </div>
-
-      <div v-if="view === 'compare'" class="combo field-label">
+    </template>
+    <template #against>
+      <div class="combo field-label">
         <span>Against · {{ secondMeta && groupLabelFor(secondMeta.group) }}</span>
         <select :value="secondId" aria-label="Compare engine" @change="setSecondLanguage($event.target.value)">
           <option v-for="item in compareOptions" :key="item.id" :value="item.id" :disabled="item.id === language">
@@ -537,8 +458,9 @@ onBeforeUnmount(() => {
           </option>
         </select>
       </div>
-
-      <div v-if="showModePicker && view !== 'matrix'" class="segmented" aria-label="Dialect mode">
+    </template>
+    <template #dialect>
+      <div v-if="showModePicker" class="segmented" aria-label="Dialect mode">
         <button
           v-for="item in modes"
           :key="item"
@@ -548,12 +470,8 @@ onBeforeUnmount(() => {
           {{ modeLabelFor(language, item) }}
         </button>
       </div>
-
-      <div class="segmented" aria-label="Token layer">
-        <button :class="{ selected: layer === 'semantic' }" @click="layer = 'semantic'">Semantic</button>
-        <button :class="{ selected: layer === 'syntax' }" @click="layer = 'syntax'">Syntax</button>
-      </div>
-
+    </template>
+    <template #example>
       <label class="case-select field-label" style="margin-left: auto">
         <span>Example</span>
         <select :value="activeCase" aria-label="Example case" @change="onCaseChange($event.target.value)">
@@ -563,11 +481,12 @@ onBeforeUnmount(() => {
           </option>
         </select>
       </label>
-    </section>
-
+    </template>
+    <template #catalogError>
     <p v-if="catalogError" class="bridge-error">Registry catalog unavailable: {{ catalogError }}</p>
-
-    <section v-if="view === 'matrix'" class="panel matrix-panel">
+    </template>
+    <template #matrix>
+    <section class="panel matrix-panel">
       <div class="panel-head">
         <span>02 / MATRIX · {{ preset || 'all engines' }}</span>
         <span>{{ batchProgress.done }}/{{ batchProgress.total }} · layer {{ layer }}</span>
@@ -635,8 +554,8 @@ onBeforeUnmount(() => {
         shows <b>none</b> has no format-aware lexing yet.
       </p>
     </section>
-
-    <section v-else class="workspace" :class="{ 'is-compare': view === 'compare' }">
+    </template>
+    <template #editor>
       <article class="panel editor-panel">
         <div class="panel-head">
           <span>01 / INPUT</span>
@@ -658,7 +577,8 @@ onBeforeUnmount(() => {
           />
         </div>
       </article>
-
+    </template>
+    <template #output>
       <article class="panel output-panel">
         <div class="panel-head">
           <span>{{ language }} · {{ familyLabel === 'format' ? 'format' : 'language' }}</span>
@@ -697,8 +617,9 @@ onBeforeUnmount(() => {
           <span>{{ active.end - active.start }} bytes</span>
         </div>
       </article>
-
-      <article v-if="view === 'compare'" class="panel output-panel">
+    </template>
+    <template #comparison>
+      <article class="panel output-panel">
         <div class="panel-head">
           <span>{{ secondId }} · {{ secondEngine?.family === 'format' ? 'format' : 'language' }}</span>
           <span>{{ resultB?.tokens.length ?? 0 }} TOKENS<span v-if="depthB"> · {{ depthB.kinds }} KINDS · {{ depthB.specific }} SPECIFIC</span></span>
@@ -718,21 +639,22 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <pre class="highlight" aria-live="polite"><span
-          v-for="token in resultB?.tokens ?? []"
+          v-for="token in renderedTokensB"
           :key="token.index"
           :class="['token', { ws: INVISIBLE_KINDS.has(token.kind), dim: kindFilter !== null && token.kind !== kindFilter }]"
           :style="tokenStyle(token)"
           :title="`${token.kind} · ${token.start}..${token.end}`"
         >{{ token.text }}</span><span v-if="!resultB" class="empty">Tokenizing…</span></pre>
+        <p v-if="resultB && resultB.tokens.length > MAX_RENDERED_TOKENS" class="trunc-note">Rendering first {{ MAX_RENDERED_TOKENS }} of {{ resultB.tokens.length }} tokens.</p>
         <div class="compare-verdict">
           <span>{{ secondModes.join('/') }} · {{ secondValidates
             ? (resultB?.valid ? 'valid' : (resultB?.diagnostics.length ?? 0) + ' diagnostics')
             : (resultB?.diagnostics.length ?? 0) + ' flags, not validated' }}</span>
         </div>
       </article>
-    </section>
-
-    <section v-if="view === 'compare' && compareDiff" class="panel diff-panel">
+    </template>
+    <template #diff>
+    <section v-if="compareDiff" class="panel diff-panel">
       <div class="panel-head"><span>KIND DIFF</span><span>{{ language }} ⇄ {{ secondId }}</span></div>
       <div class="diff-cols">
         <p><b>only {{ language }}</b><span v-if="!compareDiff.onlyA.length" class="empty">none</span><code v-for="kind in compareDiff.onlyA" :key="kind" :style="{ color: dotColor(kind) }">{{ kind }}</code></p>
@@ -740,18 +662,27 @@ onBeforeUnmount(() => {
         <p><b>only {{ secondId }}</b><span v-if="!compareDiff.onlyB.length" class="empty">none</span><code v-for="kind in compareDiff.onlyB" :key="kind" :style="{ color: dotColor(kind) }">{{ kind }}</code></p>
       </div>
     </section>
-
+    </template>
+    <template #error>
     <p v-if="error" class="bridge-error">{{ error }}</p>
-
-    <section v-if="view === 'single'" class="lower-grid">
+    </template>
+    <template #tokens>
       <article class="panel token-list">
-        <div class="panel-head"><span>03 / TOKENS</span><span>BYTE SPANS</span></div>
-        <div class="table-wrap">
+        <div class="panel-head">
+          <span>03 / TOKENS</span>
+          <select v-if="truncated" v-model="tablePage" aria-label="Token range">
+            <option v-for="page in Math.ceil(visibleTokens.length / MAX_RENDERED_TOKENS)" :key="page" :value="page - 1">
+              {{ (page - 1) * MAX_RENDERED_TOKENS + 1 }}–{{ Math.min(page * MAX_RENDERED_TOKENS, visibleTokens.length) }} of {{ visibleTokens.length }}
+            </option>
+          </select>
+          <span>BYTE SPANS</span>
+        </div>
+        <div :key="tablePage" class="table-wrap">
           <table>
             <thead><tr><th>#</th><th>Kind</th><th>Span</th><th>Text</th></tr></thead>
             <tbody>
               <tr
-                v-for="token in visibleTokens"
+                v-for="token in tableTokens"
                 :key="token.index"
                 :class="{ active: activeToken === token.index, dim: kindFilter !== null && token.kind !== kindFilter }"
                 @mouseenter="activeToken = token.index"
@@ -767,7 +698,8 @@ onBeforeUnmount(() => {
           </table>
         </div>
       </article>
-
+    </template>
+    <template #diagnostics>
       <article class="panel diagnostics">
         <div class="panel-head"><span>04 / DIAGNOSTICS</span><span>{{ diagnostics.length }}</span></div>
         <div v-if="!diagnostics.length" class="all-clear">
@@ -790,10 +722,11 @@ onBeforeUnmount(() => {
           <code>{{ diagnostic.start }}..{{ diagnostic.end }}</code>
         </button>
       </article>
-    </section>
-
+    </template>
+    <template #footer>
     <footer>
       {{ Object.keys(engines).length }} engines · {{ PRESETS.map((item) => `${item.label} ${presetCounts[item.id] ?? '…'}`).join(' · ') }} · Spans use half-open UTF-8 byte ranges · Results come from the Rust crate
     </footer>
-  </main>
+    </template>
+  </StudioLayout>
 </template>

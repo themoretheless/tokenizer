@@ -1,0 +1,68 @@
+component Playground {
+    prop view: String = 'single';
+    Column {
+        key: 'shell';
+        Row {
+            key: 'topbar';
+            Column {
+                Text { key: 'eyebrow'; text: 'THEMORETHELESS / DEV TOOL'; }
+                Text { key: 'title'; text: 'Tokenizer Lab'; }
+            }
+            Text { key: 'status'; text: 'Ready'; }
+        }
+        Row {
+            key: 'controls';
+            Text { key: 'language'; text: 'Language'; }
+            Row {
+                key: 'presets';
+                Button { text: 'All'; clicked -> actions.preset(''); }
+                Button { text: 'Top 20 languages'; clicked -> actions.preset('top20'); }
+                Button { text: 'Next 20 languages'; clicked -> actions.preset('next20'); }
+                Button { text: 'Top 20 formats'; clicked -> actions.preset('formats'); }
+            }
+            Row {
+                key: 'views';
+                Button { text: 'Single'; clicked -> actions.view('single'); }
+                Button { text: 'Compare'; clicked -> actions.view('compare'); }
+                Button { text: 'Matrix'; clicked -> actions.view('matrix'); }
+            }
+            if props.view == 'compare' {
+                Text { key: 'against'; text: 'Compare engine'; }
+            }
+            if props.view != 'matrix' {
+                Text { key: 'dialect'; text: 'Dialect'; }
+            }
+            Row {
+                key: 'layers';
+                Button { text: 'Semantic'; clicked -> actions.layer('semantic'); }
+                Button { text: 'Syntax'; clicked -> actions.layer('syntax'); }
+            }
+            Text { key: 'example'; text: 'Example'; }
+        }
+        Text { key: 'catalogError'; text: ''; }
+        if props.view == 'matrix' {
+            Text { key: 'matrix'; text: 'Engine matrix'; }
+        } else {
+            Row {
+                key: 'workspace';
+                Text { key: 'editor'; text: '01 / INPUT'; }
+                Text { key: 'output'; text: '02 / OUTPUT'; }
+                if props.view == 'compare' {
+                    Text { key: 'comparison'; text: 'Comparison'; }
+                }
+            }
+        }
+        if props.view == 'compare' {
+            Text { key: 'diff'; text: 'Kind diff'; }
+        }
+        Text { key: 'error'; text: ''; }
+        if props.view == 'single' {
+            Row {
+                key: 'lower-grid';
+                Text { key: 'tokens'; text: '03 / TOKENS'; }
+                Text { key: 'diagnostics'; text: '04 / DIAGNOSTICS'; }
+            }
+        }
+        Text { key: 'footer'; text: 'UTF-8 byte ranges'; }
+    }
+}

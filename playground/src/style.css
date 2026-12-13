@@ -41,6 +41,7 @@ h1 { margin: 0; font-size: clamp(28px, 4vw, 48px); letter-spacing: -.06em; line-
 .workspace, .lower-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .panel { min-width: 0; background: rgba(20, 26, 30, .88); border: 1px solid var(--line); }
 .panel-head { height: 40px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); }
+.panel-head select { background: #151b1f; border: 1px solid var(--line); padding: 4px; }
 .panel-head em { font-style: normal; color: var(--cyan); }
 
 .editor-wrap { display: flex; height: 360px; }

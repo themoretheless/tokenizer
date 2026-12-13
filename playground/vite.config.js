@@ -77,6 +77,15 @@ function rustBridge() {
 
 export default defineConfig({
   base: process.env.GITHUB_ACTIONS ? '/tokenizer/' : '/',
-  plugins: [vue(), rustBridge()],
+  plugins: [vue(), rustBridge(), {
+    name: 'forma-studio-layout',
+    async transform(source, id) {
+      if (!id.endsWith('/ui/Playground.ui')) return
+      const layouts = await runProcess('cargo',
+        ['run', '--quiet', '--locked', '-p', 'themoretheless-tokenizer-forma', '--example', 'playground_layout'],
+        { cwd: repositoryRoot, source })
+      return { code: 'export default ' + layouts, map: null }
+    },
+  }],
   server: { port: 4173 },
 })
