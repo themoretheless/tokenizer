@@ -83,6 +83,67 @@ fn evaluation_preserves_short_circuit_optional_index_and_numeric_errors() {
     );
 }
 #[test]
+fn object_literals_keep_transport_node_keys_as_data() {
+    // A transport reference is a single-key node. A user object literal that
+    // also names `expr`, `interpolation` or `expression` must stay an object.
+    let mut resolver = |name: &str, _: bool| Ok(json!(format!("resolved:{name}")));
+    for (source, expected) in [
+        (
+            "{ expr: 'hi', label: 'x' }",
+            json!({"expr": "hi", "label": "x"}),
+        ),
+        (
+            "{ interpolation: ['a', 'b'], label: 'x' }",
+            json!({"interpolation": ["a", "b"], "label": "x"}),
+        ),
+        (
+            "{ expression: { kind: 'literal' }, label: 'x' }",
+            json!({"expression": {"kind": "literal"}, "label": "x"}),
+        ),
+        (
+            "{ match: 'a', label: 'x' }",
+            json!({"match": "a", "label": "x"}),
+        ),
+    ] {
+        assert_eq!(
+            evaluate::evaluate(&parse_expression(source).unwrap(), &mut resolver).unwrap(),
+            expected,
+            "{source}"
+        );
+    }
+    // Nested single-key references still resolve as before.
+    assert_eq!(
+        evaluate::evaluate(&parse_expression("{ expr: 'hi' }").unwrap(), &mut resolver).unwrap(),
+        json!("resolved:hi")
+    );
+    let props = json!({"a": 7});
+    assert_eq!(
+        semantics::evaluate_value(
+            &json!({"expr": "props.a"}),
+            &props,
+            &json!({}),
+            &[],
+            false,
+            &json!({})
+        )
+        .unwrap(),
+        7
+    );
+    assert_eq!(
+        semantics::evaluate_value(
+            &parse_expression("{ expr: props.a, label: 'x' }").unwrap(),
+            &props,
+            &json!({}),
+            &[],
+            false,
+            &json!({})
+        )
+        .unwrap(),
+        json!({"expr": 7, "label": "x"})
+    );
+}
+
+#[test]
 fn contracts_cycles_and_keyed_expansion_are_checked() {
     let props = json!({"a":{"expr":"props.b"},"b":{"expr":"props.a"}});
     assert!(
