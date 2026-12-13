@@ -289,7 +289,7 @@ The same playground is published at
 [`themoretheless.github.io/tokenizer`](https://themoretheless.github.io/tokenizer/).
 GitHub Pages builds the adapter in `wasm/`, so production runs the actual Rust
 tokenizer as WebAssembly entirely in the browser. The deployment workflow is
-`.github/workflows/pages.yml` and runs after pushes to `main`.
+`.github/workflows/playground-pages.yml` and runs after pushes to `main`.
 
 ## Current limits
 
@@ -317,4 +317,4 @@ The complete Forma `.ui` frontend is Rust in `crates/tokenizer-forma`. Enable
 `forma` to call `themoretheless_tokenizer::forma::parse`; `scene::parse` preserves
 the existing renderer subset. Parsing, pure expressions, contracts and keyed
 markup expansion are shared with Studio through [`packages/forma`](packages/forma/README.md)
-WASM adapters. The generic HostLanguage registry is not wired for Forma yet.
+WASM adapters. Forma is also wired into the generic `HostLanguage` registry via the `forma` / `all-languages` features.

@@ -17,8 +17,6 @@ members = [
     "crates/tokenizer-edn",
     "crates/tokenizer-ics",
     "crates/tokenizer-srt",
-    "crates/tokenizer-rush",
-    "crates/rush-lang",
     "crates/tokenizer-forma",
     "wasm",
 ]
@@ -61,7 +59,6 @@ themoretheless-tokenizer-hcl = { path = "crates/tokenizer-hcl", version = "0.8.0
 themoretheless-tokenizer-edn = { path = "crates/tokenizer-edn", version = "0.8.0", optional = true }
 themoretheless-tokenizer-ics = { path = "crates/tokenizer-ics", version = "0.8.0", optional = true }
 themoretheless-tokenizer-srt = { path = "crates/tokenizer-srt", version = "0.8.0", optional = true }
-themoretheless-tokenizer-rush = { path = "crates/tokenizer-rush", version = "0.8.0", optional = true }
 
 [features]
 default = ["json", "url"]
@@ -86,7 +83,6 @@ srt = ["dep:themoretheless-tokenizer-srt"]
 vtt = ["srt"]
 json5 = ["json"]
 jsonl = ["json"]
-rush = ["dep:themoretheless-tokenizer-rush"]
 
 # Consolidated table-driven programming & query languages (`crates/tokenizer-languages`)
 sql = ["dep:themoretheless-tokenizer-languages", "themoretheless-tokenizer-languages/sql"]
@@ -144,7 +140,7 @@ wave2 = ["sql", "mongo", "bash", "powershell"]
 wave3 = ["javascript", "typescript"]
 wave4 = ["python", "java", "csharp", "go", "php", "ruby"]
 wave5 = ["c", "cpp", "rust", "kotlin", "swift", "dart", "r"]
-wave6 = ["visualbasic", "fortran", "matlab", "delphi", "scala", "lua", "perl", "objectivec", "julia", "assembly", "rush"]
+wave6 = ["visualbasic", "fortran", "matlab", "delphi", "scala", "lua", "perl", "objectivec", "julia", "assembly"]
 wave7 = [
     "groovy",
     "haskell",

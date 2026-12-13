@@ -1,10 +1,32 @@
 # Plugin API design: multi-language syntax engines
 
-**Status:** design contract (synthesized from ~40 plan-agent API slices + existing crate surface)  
-**Package today:** `themoretheless-tokenizer` (single crate: JSON full engine + URL highlight/validate)  
-**Target:** workspace of `tokenizer-core` + one crate per language + thin facade
+**Status:** design contract. The shipped subset is listed below; parts of this document
+describe a target API that is not implemented (also tracked in [`../PLAN.md`](../PLAN.md)).
 
-This document is the API source of truth for the plugin architecture. It is design only; no implementation is implied beyond what already ships.
+**Workspace today:** `tokenizer-core` + engine crates (70 registered engines across languages, formats and Forma) + thin `themoretheless-tokenizer` facade
+
+This document is the API source of truth for the plugin architecture. Which half of it
+exists in code today:
+
+- **Implemented:** `Capabilities` / `Capability` / `CapabilityError`, `Diagnostic` /
+  `DiagnosticKind` / `Severity`, `Span`, `LineIndex` / `LineColumn` /
+  `ColumnEncoding`, `LanguageId` / `DialectId` / `DialectDescriptor`,
+  `LanguageDescriptor`, `LanguageRegistry` / `RegistryBuilder` /
+  `builtin_registry`, `InputLimits`, `TokenLayer`, `verify_lossless_spans`, and the
+  object-safe `HostLanguage` facade with `HostTokenization` / `HostToken` /
+  `HostDiagnostic` / `HostSpan` / `HostError` / `HostAnalysisOptions`. The JSON
+  engine additionally ships `SyntaxTree` / `SyntaxElement` / `NodeId` / `TokenId` /
+  `TextEdit` / `apply_edits` and its navigation and visitor APIs.
+- **Target design, not implemented:** the typed `LanguageEngine` trait and its
+  associated types (`LexOptions`, `ParseConfig`, `ParseStatus`, `RecoveryMode`,
+  `InputCompleteness`, `RawSyntaxKind`, `SyntaxSnapshot`), the host-facing
+  `ThemeLegend` / `StandardSemanticClass` / `HostLanguage::token_legend`,
+  `WorkHints`, the harness helpers (`LosslessOracle`, `ConformanceSuite`,
+  `PropertyRunner`, `EngineSmoke`), and `DIALECT_SCOPE`. Every engine implements
+  `HostLanguage` directly; none of those names has a definition in the workspace.
+  `LANGUAGE_ID` is the exception: `define_full_engine!` emits it for the 49
+  profiled languages, and `json`, `url` and `forma` define it by hand, while the
+  remaining hand-written format engines export only `DESCRIPTOR`.
 
 ---
 
@@ -424,6 +446,8 @@ pub enum VisitOutcome { Completed, Broken }
 ## 4. LanguageEngine (typed) + HostLanguage (dyn)
 
 ### 4.1 Typed language engine (per language crate)
+
+> Target design, not implemented: engines implement the `HostLanguage` facade of §4.2.
 
 Primary surface for monomorphized callers and free functions (`json::lex`, `json::parse`, …). Associated types keep zero-cost paths.
 
@@ -954,6 +978,10 @@ tests/fixtures/<language_id>/{valid,invalid,recover}/…
 
 Shared harness (core or path-dev `tokenizer-test`):
 
+> Target design, not implemented: the gates that exist today live in
+> `tests/wiring_completeness.rs`, `tests/host_limits.rs`, `tests/property_differential.rs`
+> and each crate's own tests, and call `verify_lossless_spans` directly.
+
 - **LosslessOracle** on every lex/semantic full stream
 - **ConformanceSuite** accept/reject + span safety + optional diagnostic codes
 - **PropertyRunner** deterministic seed, panic-free, optional language-local differential oracle (e.g. `serde_json` for strict JSON only)
@@ -966,6 +994,11 @@ Language crates supply adapter + fixtures; core harness does not depend on langu
 ## 12. Documentation contract per language crate
 
 Every language crate exports:
+
+> Target design, not implemented: every engine exports `DESCRIPTOR` and `ENGINE`
+> today. `LANGUAGE_ID` exists for the 49 profiled languages (`define_full_engine!`)
+> and for `json`, `url`, `forma`; `DIALECT_SCOPE` exists nowhere and is tracked by
+> `PLAN.md` 4.2.
 
 ```text
 pub const LANGUAGE_ID: LanguageId;

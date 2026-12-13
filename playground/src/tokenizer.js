@@ -1,4 +1,3 @@
-import { executeInWorker } from './worker-execution.js'
 let wasmModulePromise
 
 async function tokenizeWithWasm({ source, language = 'json', mode, layer }) {
@@ -61,34 +60,4 @@ export async function runCatalog() {
   const result = await response.json()
   if (!response.ok) throw new Error(result.error || 'Catalog failed')
   return result
-}
-
-export async function runRush(source, signal) {
-  if (import.meta.env.DEV) {
-    const response = await fetch('/api/run-rush', { signal, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source }) })
-    if (!response.ok) throw new Error(`Execution request failed: ${response.status}`)
-    return response.json()
-  }
-  const base = new URL(import.meta.env.BASE_URL, window.location.href)
-  return executeInWorker(new Worker(new URL('./rush-worker.js', import.meta.url), { type: 'module' }), {
-    source,
-    moduleUrl: new URL('wasm/tokenizer_wasm.js', base).href,
-    wasmUrl: new URL('wasm/tokenizer_wasm_bg.wasm', base).href,
-  }, signal)
-}
-
-export async function renameRush(source, offset, replacement) {
-  await catalogWithWasm()
-  const module = await wasmModulePromise
-  if (typeof module.rename_rush !== 'function') throw new Error('Rebuild WASM to enable Rush rename')
-  return JSON.parse(module.rename_rush(source, offset, replacement))
-}
-
-export async function scheduleRush(source, name, options = {}) {
-  await catalogWithWasm()
-  const module = await wasmModulePromise
-  const { driveRushScheduler } = await import('./rush-schedule.js')
-  const scheduler = new module.RushScheduler(source)
-  try { scheduler.spawn(name) } catch (error) { scheduler.free(); throw error }
-  return driveRushScheduler(scheduler, options)
 }

@@ -1,5 +1,0 @@
-// demo
-fn add(a, b) {
-  return a + b;
-}
-let s = "hi";

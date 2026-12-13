@@ -73,8 +73,10 @@ pub fn evaluate_value(
         );
         return Ok(out);
     }
+    // A match node always carries both keys; a data object only names one.
     if o.len() != 1
         && let Some(subject) = o.get("match")
+        && o.contains_key("branches")
     {
         let actual = evaluate_value(subject, props, state, stack, expand, env)?;
         for b in o
@@ -97,13 +99,12 @@ pub fn evaluate_value(
             "match: нет подходящей ветки; добавьте _ => …",
         ));
     }
-    let is_ast_leaf = if o.len() == 1 {
-        o.keys()
+    // Only a single-key object is a transport AST node; an object literal that
+    // happens to use one of those keys keeps every field it declares.
+    let is_ast_leaf = o.len() == 1
+        && o.keys()
             .next()
-            .is_some_and(|k| matches!(k.as_str(), "expr" | "expression" | "interpolation"))
-    } else {
-        o.contains_key("expr") || o.contains_key("expression") || o.contains_key("interpolation")
-    };
+            .is_some_and(|k| matches!(k.as_str(), "expr" | "expression" | "interpolation"));
     if !is_ast_leaf {
         let mut out = serde_json::Map::with_capacity(o.len());
         for (k, v) in o {

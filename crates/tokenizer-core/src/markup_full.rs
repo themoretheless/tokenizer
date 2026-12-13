@@ -758,10 +758,8 @@ pub fn markup_to_host(parse: &MarkupParse<'_>) -> HostTokenization {
     }
 }
 
-// ─── Document full (YAML/TOML-ish key tree via fullkit) ──────────────────────
-
-/// Re-export fullkit parse for data langs that are expression-heavy.
-pub use crate::fullkit::{
+/// Shared parser and token types for expression-heavy data formats.
+pub use crate::{
     FullProfile, Lexed, Parse, analyze_full_host, lex_full, lex_to_host, parse_full, semantic_full,
 };
 

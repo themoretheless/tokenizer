@@ -3,6 +3,21 @@
 use crate::diagnostic::Diagnostic;
 use serde_json::{Value as V, json};
 type R<T> = Result<T, Diagnostic>;
+// Apply the existing repeat/range ceilings while growing derived results.
+const MAX_STRING_BYTES: usize = 65_536;
+const MAX_ITEMS: usize = 4096;
+
+fn append_text(out: &mut String, part: &str) -> R<()> {
+    if out.len().saturating_add(part.len()) > MAX_STRING_BYTES {
+        return Err(Diagnostic::new(
+            "size-limit",
+            "Превышен предел длины строки",
+        ));
+    }
+    out.push_str(part);
+    Ok(())
+}
+
 pub fn truth(v: &V) -> R<bool> {
     v.as_bool()
         .ok_or_else(|| Diagnostic::new("expected-bool", "Логическое выражение ожидает Bool"))
@@ -485,25 +500,86 @@ pub fn evaluate<F>(value: &V, resolver: &mut F) -> R<V>
 where
     F: FnMut(&str, bool) -> R<V>,
 {
-    run(value, false, 0, resolver)
+    let mut state = Evaluation {
+        resolver,
+        bytes_left: MAX_STRING_BYTES * MAX_DEPTH,
+        nodes_left: MAX_ITEMS * MAX_DEPTH,
+    };
+    run(value, false, 0, &mut state)
 }
-fn run<F>(v: &V, optional: bool, depth: usize, resolver: &mut F) -> R<V>
+
+const MAX_DEPTH: usize = 128;
+
+struct Evaluation<'a, F> {
+    resolver: &'a mut F,
+    bytes_left: usize,
+    nodes_left: usize,
+}
+
+impl<F> Evaluation<'_, F> {
+    fn spend(left: &mut usize, amount: usize) -> R<()> {
+        *left = left.checked_sub(amount).ok_or_else(|| {
+            Diagnostic::new(
+                "size-limit",
+                "Превышен общий предел размера вычисляемых значений",
+            )
+        })?;
+        Ok(())
+    }
+
+    // Count each intermediate result, including values supplied by the host.
+    fn charge(&mut self, value: &V, depth: usize) -> R<()> {
+        if depth > MAX_DEPTH {
+            return Err(Diagnostic::new(
+                "nesting-limit",
+                "Превышен предел вложенности значения",
+            ));
+        }
+        Self::spend(&mut self.nodes_left, 1)?;
+        match value {
+            V::String(s) => Self::spend(&mut self.bytes_left, s.len())?,
+            V::Array(items) => {
+                for item in items {
+                    self.charge(item, depth + 1)?;
+                }
+            }
+            V::Object(fields) => {
+                for (key, item) in fields {
+                    Self::spend(&mut self.bytes_left, key.len())?;
+                    self.charge(item, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+fn run<F>(v: &V, optional: bool, depth: usize, state: &mut Evaluation<'_, F>) -> R<V>
 where
     F: FnMut(&str, bool) -> R<V>,
 {
-    if depth > 128 {
+    if depth > MAX_DEPTH {
         return Err(Diagnostic::new(
             "nesting-limit",
             "Превышен предел вложенности выражения",
         ));
     }
+    let result = run_inner(v, optional, depth, state)?;
+    state.charge(&result, 0)?;
+    Ok(result)
+}
+
+fn run_inner<F>(v: &V, optional: bool, depth: usize, state: &mut Evaluation<'_, F>) -> R<V>
+where
+    F: FnMut(&str, bool) -> R<V>,
+{
     let next = depth + 1;
     let map = match v {
         V::Null | V::Bool(_) | V::Number(_) | V::String(_) => return Ok(v.clone()),
         V::Array(a) => {
             return a
                 .iter()
-                .map(|v| run(v, false, next, resolver))
+                .map(|v| run(v, false, next, state))
                 .collect::<R<Vec<_>>>()
                 .map(V::Array);
         }
@@ -514,10 +590,11 @@ where
     } else {
         None
     };
+    // A reference is a single-key node. An object literal may carry the same
+    // key next to others, and must stay an object instead of resolving.
     if let Some(path) = match single {
         Some((k, val)) if k == "expr" => val.as_str(),
-        Some(_) => None,
-        None => map.get("expr").and_then(V::as_str),
+        Some(_) | None => None,
     } {
         if path.starts_with('#')
             || path == "*"
@@ -529,7 +606,7 @@ where
             return Ok(v.clone());
         }
         let neg = path.starts_with('!');
-        let value = resolver(if neg { &path[1..] } else { path }, optional)?;
+        let value = (state.resolver)(if neg { &path[1..] } else { path }, optional)?;
         return if neg {
             Ok(json!(!truth(&value)?))
         } else {
@@ -538,37 +615,38 @@ where
     }
     if let Some(parts) = match single {
         Some((k, val)) if k == "interpolation" => val.as_array(),
-        Some(_) => None,
-        None => map.get("interpolation").and_then(V::as_array),
+        Some(_) | None => None,
     } {
         let mut out = String::new();
         for p in parts {
             if let Some(s) = p.as_str() {
-                out.push_str(s);
+                append_text(&mut out, s)?;
             } else {
-                out.push_str(&text(&run(p, false, next, resolver)?)?);
+                append_text(&mut out, &text(&run(p, false, next, state)?)?)?;
             }
         }
-        return Ok(json!(out));
+        return Ok(V::String(out));
     }
+    // A match node always carries both keys; a data object only names one.
     if single.is_none()
         && let Some(subject) = map.get("match")
+        && map.contains_key("branches")
     {
-        let actual = run(subject, false, next, resolver)?;
+        let actual = run(subject, false, next, state)?;
         for branch in map
             .get("branches")
             .and_then(V::as_array)
             .ok_or_else(|| Diagnostic::new("invalid-match", "Некорректные ветки match"))?
         {
             if matches_pattern(&branch["pattern"], &actual, &mut |p| {
-                run(p, false, next, resolver)
+                run(p, false, next, state)
             })? {
                 if let Some(g) = branch.get("guard")
-                    && !truth(&run(g, false, next, resolver)?)?
+                    && !truth(&run(g, false, next, state)?)?
                 {
                     continue;
                 }
-                return run(&branch["value"], false, next, resolver);
+                return run(&branch["value"], false, next, state);
             }
         }
         return Err(Diagnostic::new(
@@ -578,13 +656,12 @@ where
     }
     let expr_val = match single {
         Some((k, val)) if k == "expression" => Some(val),
-        Some(_) => None,
-        None => map.get("expression"),
+        Some(_) | None => None,
     };
     let Some(e) = expr_val else {
         let mut o = serde_json::Map::with_capacity(map.len());
         for (k, v) in map {
-            o.insert(k.clone(), run(v, false, next, resolver)?);
+            o.insert(k.clone(), run(v, false, next, state)?);
         }
         return Ok(V::Object(o));
     };
@@ -593,16 +670,16 @@ where
         .ok_or_else(|| Diagnostic::new("invalid-expression", "Некорректное выражение"))?;
     match k {
         "conditional" => {
-            let condition = run(&e["condition"], false, next, resolver)?;
+            let condition = run(&e["condition"], false, next, state)?;
             run(
                 &e[if truth(&condition)? { "then" } else { "else" }],
                 false,
                 next,
-                resolver,
+                state,
             )
         }
         "unary" => {
-            let a = run(&e["argument"], false, next, resolver)?;
+            let a = run(&e["argument"], false, next, state)?;
             match e["operator"].as_str().unwrap_or("") {
                 "!" => Ok(json!(!truth(&a)?)),
                 "-" => numeric(-number(&a)?),
@@ -611,7 +688,7 @@ where
         }
         "member" => {
             let opt = e["optional"] == true;
-            let object = run(&e["object"], optional || opt, next, resolver)?;
+            let object = run(&e["object"], optional || opt, next, state)?;
             if object.is_null() {
                 return if optional || opt {
                     Ok(V::Null)
@@ -626,7 +703,7 @@ where
             let key: &str = if let Some(s) = e["property"].as_str() {
                 s
             } else {
-                let p = run(&e["property"], false, next, resolver)?;
+                let p = run(&e["property"], false, next, state)?;
                 computed = text(&p)?;
                 &computed
             };
@@ -679,7 +756,7 @@ where
             }
             if name == "coalesce" {
                 for raw in raw_args {
-                    let val = run(raw, true, next, resolver)?;
+                    let val = run(raw, true, next, state)?;
                     if !val.is_null() {
                         return Ok(val);
                     }
@@ -688,7 +765,7 @@ where
             }
             let mut args = Vec::with_capacity(raw_args.len());
             for v in raw_args {
-                args.push(run(v, false, next, resolver)?);
+                args.push(run(v, false, next, state)?);
             }
             let count = args.len();
             use crate::builtins::PureFunction::*;
@@ -1084,13 +1161,13 @@ where
                         Diagnostic::new("invalid-argument", "repeat ожидает строку")
                     })?;
                     let n = number(&args[1])?.max(0.) as usize;
-                    if s.len().saturating_mul(n) > 65536 {
+                    if s.len().saturating_mul(n) > MAX_STRING_BYTES {
                         return Err(Diagnostic::new(
                             "size-limit",
                             "repeat: превышен предел длины строки",
                         ));
                     }
-                    Ok(json!(s.repeat(n)))
+                    Ok(V::String(s.repeat(n)))
                 }
                 Contains | Includes => {
                     if let Some(s) = args[0].as_str() {
@@ -1159,7 +1236,15 @@ where
                     let to = args[2].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "replace ожидает строку замены")
                     })?;
-                    Ok(json!(s.replace(from, to)))
+                    let mut out = String::new();
+                    let mut start = 0;
+                    for (at, matched) in s.match_indices(from) {
+                        append_text(&mut out, &s[start..at])?;
+                        append_text(&mut out, to)?;
+                        start = at + matched.len();
+                    }
+                    append_text(&mut out, &s[start..])?;
+                    Ok(V::String(out))
                 }
                 Slice => {
                     let start = number(&args[1])? as isize;
@@ -1200,7 +1285,17 @@ where
                     let sep = args[1].as_str().ok_or_else(|| {
                         Diagnostic::new("invalid-argument", "split ожидает разделитель-строку")
                     })?;
-                    Ok(json!(s.split(sep).collect::<Vec<_>>()))
+                    let mut parts = Vec::new();
+                    for part in s.split(sep) {
+                        if parts.len() == MAX_ITEMS {
+                            return Err(Diagnostic::new(
+                                "size-limit",
+                                "Превышен предел размера массива",
+                            ));
+                        }
+                        parts.push(V::String(part.to_owned()));
+                    }
+                    Ok(V::Array(parts))
                 }
                 Join => {
                     let a = args[0].as_array().ok_or_else(|| {
@@ -1213,11 +1308,18 @@ where
                     } else {
                         ", "
                     };
-                    let mut parts = Vec::with_capacity(a.len());
-                    for item in a {
-                        parts.push(text(item)?);
+                    let mut out = String::new();
+                    for (index, item) in a.iter().enumerate() {
+                        if index > 0 {
+                            append_text(&mut out, sep)?;
+                        }
+                        if let Some(s) = item.as_str() {
+                            append_text(&mut out, s)?;
+                        } else {
+                            append_text(&mut out, &text(item)?)?;
+                        }
                     }
-                    Ok(json!(parts.join(sep)))
+                    Ok(V::String(out))
                 }
                 Reverse => {
                     if let Some(a) = args[0].as_array() {
@@ -1263,7 +1365,7 @@ where
                     if en <= st {
                         return Ok(json!([]));
                     }
-                    if en.saturating_sub(st) > 4096 {
+                    if en.saturating_sub(st) > MAX_ITEMS as i128 {
                         return Err(Diagnostic::new(
                             "size-limit",
                             "Превышен предел размера диапазона (макс. 4096)",
@@ -1303,14 +1405,32 @@ where
                     } else {
                         None
                     };
+                    // Avoid hashing short or low-cardinality lists of plain values.
+                    let mut iter = a.iter();
                     let mut out = Vec::new();
-                    for item in a {
+                    let mut seen = KeyIndex::default();
+                    if key.is_none() {
+                        const LINEAR_KEYS: usize = 16;
+                        let mut initial = Vec::new();
+                        for item in iter.by_ref() {
+                            if !initial.iter().any(|&v| equal(v, item)) {
+                                initial.push(item);
+                                if initial.len() == LINEAR_KEYS {
+                                    break;
+                                }
+                            }
+                        }
+                        if iter.len() == 0 {
+                            return Ok(V::Array(initial.into_iter().cloned().collect()));
+                        }
+                        for k in initial {
+                            seen.index(k, out.len());
+                            out.push(k.clone());
+                        }
+                    }
+                    for item in iter {
                         let k = key.map_or(item, |f| item.get(f).unwrap_or(&V::Null));
-                        let exists = out.iter().any(|existing: &V| {
-                            let ek = key.map_or(existing, |f| existing.get(f).unwrap_or(&V::Null));
-                            equal(ek, k)
-                        });
-                        if !exists {
+                        if seen.index(k, out.len()) == out.len() {
                             out.push(item.clone());
                         }
                     }
@@ -1402,18 +1522,24 @@ where
                         Diagnostic::new("invalid-argument", "groupBy ожидает имя поля-строку")
                     })?;
                     let mut groups: Vec<(V, Vec<V>)> = Vec::new();
+                    let mut seen = KeyIndex::default();
                     for item in a {
-                        let k = item.get(key).cloned().unwrap_or(V::Null);
-                        if let Some((_, items)) = groups.iter_mut().find(|(gk, _)| equal(gk, &k)) {
-                            items.push(item.clone());
-                        } else {
-                            groups.push((k, vec![item.clone()]));
+                        let k = item.get(key).unwrap_or(&V::Null);
+                        let index = seen.index(k, groups.len());
+                        if index == groups.len() {
+                            groups.push((k.clone(), Vec::new()));
                         }
+                        groups[index].1.push(item.clone());
                     }
                     Ok(V::Array(
                         groups
                             .into_iter()
-                            .map(|(k, items)| json!({"key": k, "items": items}))
+                            .map(|(k, items)| {
+                                V::Object(serde_json::Map::from_iter([
+                                    (String::from("key"), k),
+                                    (String::from("items"), V::Array(items)),
+                                ]))
+                            })
                             .collect(),
                     ))
                 }
@@ -1548,18 +1674,18 @@ where
             let op = e["operator"]
                 .as_str()
                 .ok_or_else(|| Diagnostic::new("invalid-operator", "Некорректный оператор"))?;
-            let a = run(&e["left"], op == "??" || optional, next, resolver)?;
+            let a = run(&e["left"], op == "??" || optional, next, state)?;
             match op {
                 "??" => {
                     return if a.is_null() {
-                        run(&e["right"], false, next, resolver)
+                        run(&e["right"], false, next, state)
                     } else {
                         Ok(a)
                     };
                 }
                 "&&" => {
                     return if truth(&a)? {
-                        let b = run(&e["right"], false, next, resolver)?;
+                        let b = run(&e["right"], false, next, state)?;
                         Ok(json!(truth(&b)?))
                     } else {
                         Ok(json!(false))
@@ -1569,13 +1695,13 @@ where
                     return if truth(&a)? {
                         Ok(json!(true))
                     } else {
-                        let b = run(&e["right"], false, next, resolver)?;
+                        let b = run(&e["right"], false, next, state)?;
                         Ok(json!(truth(&b)?))
                     };
                 }
                 _ => {}
             }
-            let b = run(&e["right"], false, next, resolver)?;
+            let b = run(&e["right"], false, next, state)?;
             match op {
                 "==" | "===" => Ok(json!(equal(&a, &b))),
                 "!=" | "!==" => Ok(json!(!equal(&a, &b))),
@@ -1605,7 +1731,7 @@ where
                     if count <= 0 {
                         return Ok(json!([]));
                     }
-                    if count > 4096 {
+                    if count > MAX_ITEMS as i128 {
                         return Err(Diagnostic::new(
                             "size-limit",
                             "Превышен предел размера диапазона (макс. 4096)",
@@ -1623,11 +1749,12 @@ where
                     };
                     Ok(V::Array(items))
                 }
-                "+" if a.is_string() && b.is_string() => Ok(json!(format!(
-                    "{}{}",
-                    a.as_str().unwrap(),
-                    b.as_str().unwrap()
-                ))),
+                "+" if a.is_string() && b.is_string() => {
+                    let mut out = String::new();
+                    append_text(&mut out, a.as_str().unwrap())?;
+                    append_text(&mut out, b.as_str().unwrap())?;
+                    Ok(V::String(out))
+                }
                 _ => {
                     let a = number(&a)?;
                     let b = number(&b)?;
@@ -1689,4 +1816,42 @@ pub fn references(v: &V) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     walk(v, &mut seen, &mut out);
     out
+}
+
+// Scalar keys follow equal(): numeric representation is irrelevant and both
+// signs of zero compare equal. Arrays and objects keep structural comparison.
+#[derive(PartialEq, Eq, Hash)]
+enum ScalarKey<'a> {
+    Null,
+    Bool(bool),
+    Number(Option<u64>),
+    Text(&'a str),
+}
+
+#[derive(Default)]
+struct KeyIndex<'a> {
+    scalars: std::collections::HashMap<ScalarKey<'a>, usize>,
+    complex: Vec<(&'a V, usize)>,
+}
+
+impl<'a> KeyIndex<'a> {
+    /// The caller owns the ordered output. New keys get its next free index.
+    fn index(&mut self, key: &'a V, next: usize) -> usize {
+        let scalar = match key {
+            V::Null => ScalarKey::Null,
+            V::Bool(b) => ScalarKey::Bool(*b),
+            V::Number(n) => {
+                ScalarKey::Number(n.as_f64().map(|x| if x == 0.0 { 0 } else { x.to_bits() }))
+            }
+            V::String(s) => ScalarKey::Text(s),
+            V::Array(_) | V::Object(_) => {
+                if let Some((_, i)) = self.complex.iter().find(|(v, _)| equal(v, key)) {
+                    return *i;
+                }
+                self.complex.push((key, next));
+                return next;
+            }
+        };
+        *self.scalars.entry(scalar).or_insert(next)
+    }
 }

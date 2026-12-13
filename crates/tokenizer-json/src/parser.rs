@@ -6,7 +6,7 @@ use themoretheless_tokenizer_core::Span;
 
 use super::{
     ast::{Array, Boolean, Member, Null, Number, Object, StringValue, Value},
-    lexer::{LexDiagnosticKind, LexToken, Lexed, LexerOptions, SyntaxKind, lex_with},
+    lexer::{LexDiagnosticKind, LexToken, Lexed, LexerOptions, SyntaxKind, TokenFlags, lex_with},
 };
 
 /// Hard ceiling that keeps recursive parsing and AST destruction stack-safe.
@@ -238,11 +238,12 @@ impl Error for ParseDiagnostic {}
 /// returns a root value whenever one could be constructed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parse<'source> {
-    lexed: Lexed<'source>,
+    pub(crate) lexed: Lexed<'source>,
     value: Option<Value<'source>>,
-    diagnostics: Vec<ParseDiagnostic>,
-    property_spans: Vec<Span>,
-    invalid_value_spans: Vec<Span>,
+    has_root_value: bool,
+    pub(crate) diagnostics: Vec<ParseDiagnostic>,
+    pub(crate) property_spans: Vec<Span>,
+    pub(crate) invalid_value_spans: Vec<Span>,
     trailing_comma_spans: Vec<Span>,
 }
 
@@ -300,7 +301,7 @@ impl<'source> Parse<'source> {
 
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.value.is_some() && self.diagnostics.is_empty()
+        self.has_root_value && self.diagnostics.is_empty()
     }
 }
 
@@ -313,7 +314,121 @@ pub fn parse(source: &str) -> Parse<'_> {
 /// Parses JSON or JSONC with explicit options.
 #[must_use]
 pub fn parse_with(source: &str, options: ParseOptions) -> Parse<'_> {
+    run_parse::<AstValues>(source, options)
+}
+
+/// Recovers structure, spans, and diagnostics without materialising values.
+pub(crate) fn parse_spans_with(source: &str, options: ParseOptions) -> Parse<'_> {
+    run_parse::<SpanValues>(source, options)
+}
+
+/// Value mode that keeps every recovered AST node.
+struct AstValues;
+
+/// Value mode that keeps only each recovered value's span.
+///
+/// Semantic highlighting needs property and invalid-value spans plus
+/// diagnostics, so it reuses the exact parser control flow with value
+/// construction compiled out.
+struct SpanValues;
+
+/// Compile-time switch that decides whether recovered values are built.
+trait ValueMode<'source>: Sized {
+    type Output;
+
+    /// Whether this mode keeps the AST that [`Self::from_value`] was handed.
+    const MATERIALIZES: bool;
+
+    fn from_value(value: Value<'source>) -> Self::Output;
+
+    fn from_span(span: Span) -> Self::Output;
+
+    fn array(elements: Vec<Value<'source>>, span: Span) -> Self::Output;
+
+    fn object(members: Vec<Member<'source>>, span: Span) -> Self::Output;
+
+    fn span(output: &Self::Output) -> Span;
+
+    /// Returns the materialised value; only called when [`Self::MATERIALIZES`].
+    fn into_value(output: Self::Output) -> Option<Value<'source>>;
+}
+
+impl<'source> ValueMode<'source> for AstValues {
+    type Output = Value<'source>;
+    const MATERIALIZES: bool = true;
+
+    #[inline]
+    fn from_value(value: Value<'source>) -> Self::Output {
+        value
+    }
+
+    #[inline]
+    fn from_span(_span: Span) -> Self::Output {
+        unreachable!("the AST value mode always materialises values")
+    }
+
+    #[inline]
+    fn array(elements: Vec<Value<'source>>, span: Span) -> Self::Output {
+        Value::Array(Array::new(elements, span))
+    }
+
+    #[inline]
+    fn object(members: Vec<Member<'source>>, span: Span) -> Self::Output {
+        Value::Object(Object::new(members, span))
+    }
+
+    #[inline]
+    fn span(output: &Self::Output) -> Span {
+        output.span()
+    }
+
+    #[inline]
+    fn into_value(output: Self::Output) -> Option<Value<'source>> {
+        Some(output)
+    }
+}
+
+impl<'source> ValueMode<'source> for SpanValues {
+    type Output = Span;
+    const MATERIALIZES: bool = false;
+
+    #[inline]
+    fn from_value(value: Value<'source>) -> Self::Output {
+        value.span()
+    }
+
+    #[inline]
+    fn from_span(span: Span) -> Self::Output {
+        span
+    }
+
+    #[inline]
+    fn array(_elements: Vec<Value<'source>>, span: Span) -> Self::Output {
+        span
+    }
+
+    #[inline]
+    fn object(_members: Vec<Member<'source>>, span: Span) -> Self::Output {
+        span
+    }
+
+    #[inline]
+    fn span(output: &Self::Output) -> Span {
+        *output
+    }
+
+    #[inline]
+    fn into_value(_output: Self::Output) -> Option<Value<'source>> {
+        None
+    }
+}
+
+fn run_parse<'source, M: ValueMode<'source>>(
+    source: &'source str,
+    options: ParseOptions,
+) -> Parse<'source> {
     let lexed = lex_with(source, options.lexer);
+    let token_count = lexed.tokens().len();
     let mut parser = Parser {
         source,
         tokens: lexed.tokens(),
@@ -322,7 +437,11 @@ pub fn parse_with(source: &str, options: ParseOptions) -> Parse<'_> {
         diagnostics: Vec::new(),
         diagnostics_truncated: false,
         truncation_offset: None,
-        property_spans: Vec::new(),
+        property_spans: if token_count >= 32 {
+            Vec::with_capacity(token_count / 8)
+        } else {
+            Vec::new()
+        },
         invalid_value_spans: Vec::new(),
         trailing_comma_spans: Vec::new(),
     };
@@ -336,7 +455,7 @@ pub fn parse_with(source: &str, options: ParseOptions) -> Parse<'_> {
             diagnostic.span,
         );
     }
-    let value = parser.parse_document();
+    let (has_root_value, value) = parser.parse_document::<M>();
     parser.finalize_diagnostics();
     let diagnostics = parser.diagnostics;
     let property_spans = parser.property_spans;
@@ -345,6 +464,7 @@ pub fn parse_with(source: &str, options: ParseOptions) -> Parse<'_> {
     Parse {
         lexed,
         value,
+        has_root_value,
         diagnostics,
         property_spans,
         invalid_value_spans,
@@ -366,19 +486,19 @@ struct Parser<'source, 'tokens> {
 }
 
 impl<'source> Parser<'source, '_> {
-    fn parse_document(&mut self) -> Option<Value<'source>> {
+    fn parse_document<M: ValueMode<'source>>(&mut self) -> (bool, Option<Value<'source>>) {
         let mut saw_token = false;
-        let value = loop {
+        let (has_root, value) = loop {
             let Some(token) = self.current() else {
                 if !saw_token {
                     self.problem_at_cursor(ParseDiagnosticKind::ExpectedValue);
                 }
-                return None;
+                return (false, None);
             };
             saw_token = true;
             let before = self.cursor;
-            if let Some(value) = self.parse_value(0) {
-                break Some(value);
+            if let Some(value) = self.parse_value::<M>(0) {
+                break (true, M::into_value(value));
             }
             if self.cursor == before {
                 self.problem(ParseDiagnosticKind::UnexpectedClosingDelimiter, token.span);
@@ -398,16 +518,16 @@ impl<'source> Parser<'source, '_> {
                     self.problem(ParseDiagnosticKind::ExtraRootValue, token.span);
                 }
                 let before = self.cursor;
-                self.parse_value(0);
+                self.parse_value::<M>(0);
                 if self.cursor == before {
                     self.bump();
                 }
             }
         }
-        value
+        (has_root, value)
     }
 
-    fn parse_value(&mut self, depth: usize) -> Option<Value<'source>> {
+    fn parse_value<M: ValueMode<'source>>(&mut self, depth: usize) -> Option<M::Output> {
         let Some(token) = self.current() else {
             self.problem_at_cursor(ParseDiagnosticKind::ExpectedValue);
             return None;
@@ -419,7 +539,7 @@ impl<'source> Parser<'source, '_> {
                     self.skip_container();
                     None
                 } else {
-                    Some(Value::Object(self.parse_object(depth + 1)))
+                    Some(self.parse_object::<M>(depth + 1))
                 }
             }
             SyntaxKind::LeftBracket => {
@@ -428,31 +548,49 @@ impl<'source> Parser<'source, '_> {
                     self.skip_container();
                     None
                 } else {
-                    Some(Value::Array(self.parse_array(depth + 1)))
+                    Some(self.parse_array::<M>(depth + 1))
                 }
             }
             SyntaxKind::String => {
                 self.bump();
-                Some(Value::String(self.string_value(token)))
+                Some(if M::MATERIALIZES {
+                    let string = self.string_value(token);
+                    M::from_value(Value::String(string))
+                } else {
+                    if token.has_error() || token.flags.contains(TokenFlags::HAS_ESCAPE) {
+                        self.validate_string_token(token);
+                    }
+                    M::from_span(token.span)
+                })
             }
             SyntaxKind::Number => {
                 self.bump();
-                Some(Value::Number(Number::new(
-                    &self.source[token.span.range()],
-                    token.span,
-                    !token.has_error(),
-                )))
+                Some(if M::MATERIALIZES {
+                    M::from_value(Value::Number(Number::new(
+                        &self.source[token.span.range()],
+                        token.span.start,
+                        !token.has_error(),
+                    )))
+                } else {
+                    M::from_span(token.span)
+                })
             }
             SyntaxKind::True | SyntaxKind::False => {
                 self.bump();
-                Some(Value::Boolean(Boolean::new(
-                    token.kind == SyntaxKind::True,
-                    token.span,
-                )))
+                let boolean = token.kind == SyntaxKind::True;
+                Some(if M::MATERIALIZES {
+                    M::from_value(Value::Boolean(Boolean::new(boolean, token.span)))
+                } else {
+                    M::from_span(token.span)
+                })
             }
             SyntaxKind::Null => {
                 self.bump();
-                Some(Value::Null(Null::new(token.span)))
+                Some(if M::MATERIALIZES {
+                    M::from_value(Value::Null(Null::new(token.span)))
+                } else {
+                    M::from_span(token.span)
+                })
             }
             SyntaxKind::RightBrace | SyntaxKind::RightBracket => {
                 self.problem(
@@ -469,9 +607,10 @@ impl<'source> Parser<'source, '_> {
         }
     }
 
-    fn parse_array(&mut self, depth: usize) -> Array<'source> {
+    fn parse_array<M: ValueMode<'source>>(&mut self, depth: usize) -> M::Output {
         let open = self.bump().expect("parse_array starts at `[` token");
         let mut elements = Vec::new();
+        let mut has_elements = false;
         let mut end = open.span.end;
         let mut after_comma = false;
 
@@ -482,7 +621,7 @@ impl<'source> Parser<'source, '_> {
             };
             if token.kind == SyntaxKind::RightBracket {
                 let close = self.bump().expect("current token exists");
-                if after_comma && !elements.is_empty() {
+                if after_comma && has_elements {
                     if self.options.allow_trailing_commas {
                         self.trailing_comma_spans
                             .push(Span::new(end.saturating_sub(1), end));
@@ -509,9 +648,12 @@ impl<'source> Parser<'source, '_> {
             }
 
             let before = self.cursor;
-            if let Some(value) = self.parse_value(depth) {
-                end = value.span().end;
-                elements.push(value);
+            if let Some(value) = self.parse_value::<M>(depth) {
+                end = M::span(&value).end;
+                has_elements = true;
+                if M::MATERIALIZES {
+                    elements.push(M::into_value(value).expect("materialised array element"));
+                }
             }
             if self.cursor == before {
                 // A mismatched closer belongs to the parent; do not swallow it.
@@ -522,7 +664,7 @@ impl<'source> Parser<'source, '_> {
             loop {
                 let Some(next) = self.current() else {
                     self.problem_at_cursor(ParseDiagnosticKind::ExpectedArrayEnd);
-                    return Array::new(elements, Span::new(open.span.start, end));
+                    return M::array(elements, Span::new(open.span.start, end));
                 };
                 match next.kind {
                     SyntaxKind::Comma => {
@@ -534,7 +676,7 @@ impl<'source> Parser<'source, '_> {
                     SyntaxKind::RightBrace => {
                         self.problem(ParseDiagnosticKind::ExpectedArrayEnd, next.span);
                         end = self.bump().expect("current token exists").span.end;
-                        return Array::new(elements, Span::new(open.span.start, end));
+                        return M::array(elements, Span::new(open.span.start, end));
                     }
                     kind if kind.can_start_value() => {
                         self.problem(
@@ -551,12 +693,14 @@ impl<'source> Parser<'source, '_> {
             }
         }
 
-        Array::new(elements, Span::new(open.span.start, end))
+        let span = Span::new(open.span.start, end);
+        M::array(elements, span)
     }
 
-    fn parse_object(&mut self, depth: usize) -> Object<'source> {
+    fn parse_object<M: ValueMode<'source>>(&mut self, depth: usize) -> M::Output {
         let open = self.bump().expect("parse_object starts at `{` token");
         let mut members = Vec::new();
+        let mut has_members = false;
         let mut end = open.span.end;
         let mut after_comma = false;
 
@@ -567,7 +711,7 @@ impl<'source> Parser<'source, '_> {
             };
             if token.kind == SyntaxKind::RightBrace {
                 let close = self.bump().expect("current token exists");
-                if after_comma && !members.is_empty() {
+                if after_comma && has_members {
                     if self.options.allow_trailing_commas {
                         self.trailing_comma_spans
                             .push(Span::new(end.saturating_sub(1), end));
@@ -611,10 +755,23 @@ impl<'source> Parser<'source, '_> {
 
             let key_token = self.bump().expect("current token exists");
             self.property_spans.push(key_token.span);
-            let key = if key_token.kind == SyntaxKind::String {
-                self.string_value(key_token)
+            let key = if M::MATERIALIZES {
+                Some(if key_token.kind == SyntaxKind::String {
+                    self.string_value(key_token)
+                } else {
+                    StringValue::new(
+                        &self.source[key_token.span.range()],
+                        None,
+                        key_token.span.start,
+                    )
+                })
             } else {
-                StringValue::new(&self.source[key_token.span.range()], None, key_token.span)
+                if key_token.kind == SyntaxKind::String
+                    && (key_token.has_error() || key_token.flags.contains(TokenFlags::HAS_ESCAPE))
+                {
+                    self.validate_string_token(key_token);
+                }
+                None
             };
             end = key_token.span.end;
             let has_colon = self.consume(SyntaxKind::Colon).is_some();
@@ -649,10 +806,13 @@ impl<'source> Parser<'source, '_> {
             }
 
             let before = self.cursor;
-            if let Some(value) = self.parse_value(depth) {
-                end = value.span().end;
-                let member_span = Span::new(key.span().start, value.span().end);
-                members.push(Member::new(key, value, member_span));
+            if let Some(value) = self.parse_value::<M>(depth) {
+                end = M::span(&value).end;
+                has_members = true;
+                if M::MATERIALIZES {
+                    let value = M::into_value(value).expect("materialised member value");
+                    members.push(Member::new(key.expect("materialised member key"), value));
+                }
             }
             if self.cursor == before {
                 // A closer can terminate the object after a missing value.
@@ -668,7 +828,7 @@ impl<'source> Parser<'source, '_> {
             loop {
                 let Some(next) = self.current() else {
                     self.problem_at_cursor(ParseDiagnosticKind::ExpectedObjectEnd);
-                    return Object::new(members, Span::new(open.span.start, end));
+                    return M::object(members, Span::new(open.span.start, end));
                 };
                 match next.kind {
                     SyntaxKind::Comma => {
@@ -680,7 +840,7 @@ impl<'source> Parser<'source, '_> {
                     SyntaxKind::RightBracket => {
                         self.problem(ParseDiagnosticKind::ExpectedObjectEnd, next.span);
                         end = self.bump().expect("current token exists").span.end;
-                        return Object::new(members, Span::new(open.span.start, end));
+                        return M::object(members, Span::new(open.span.start, end));
                     }
                     SyntaxKind::String => {
                         self.problem(
@@ -697,24 +857,49 @@ impl<'source> Parser<'source, '_> {
             }
         }
 
-        Object::new(members, Span::new(open.span.start, end))
+        let span = Span::new(open.span.start, end);
+        M::object(members, span)
     }
 
-    fn string_value(&mut self, token: LexToken) -> StringValue<'source> {
+    fn validate_string_token(&mut self, token: LexToken) {
         let raw = &self.source[token.span.range()];
-        let value = match decode_string(raw, token.span.start, self.options.lexer.json5_enabled()) {
-            Ok(value) => Some(value),
+        match validate_string(raw, token.span.start, self.options.lexer.json5_enabled()) {
+            Ok(()) => {}
             Err(DecodeError::Invalid) => {
                 self.invalid_value_spans.push(token.span);
-                None
             }
             Err(DecodeError::Surrogate(span)) => {
                 self.invalid_value_spans.push(token.span);
                 self.problem(ParseDiagnosticKind::InvalidUnicodeSurrogate, span);
-                None
             }
+        }
+    }
+
+    fn string_value(&mut self, token: LexToken) -> StringValue<'source> {
+        let raw = &self.source[token.span.range()];
+        // The lexer already proved that an unflagged string is quoted,
+        // terminated, and free of escapes and control bytes: decoding it is
+        // just the inner slice. Escaped and malformed strings are re-checked
+        // by the full decoder, which also reports surrogate problems.
+        let value = if token.has_error() || token.flags.contains(TokenFlags::HAS_ESCAPE) {
+            match decode_string(raw, token.span.start, self.options.lexer.json5_enabled()) {
+                Ok(value) => Some(value),
+                Err(DecodeError::Invalid) => {
+                    self.invalid_value_spans.push(token.span);
+                    None
+                }
+                Err(DecodeError::Surrogate(span)) => {
+                    self.invalid_value_spans.push(token.span);
+                    self.problem(ParseDiagnosticKind::InvalidUnicodeSurrogate, span);
+                    None
+                }
+            }
+        } else {
+            debug_assert!(raw.len() >= 2);
+            debug_assert_eq!(raw.as_bytes()[0], raw.as_bytes()[raw.len() - 1]);
+            Some(Cow::Borrowed(&raw[1..raw.len() - 1]))
         };
-        StringValue::new(raw, value, token.span)
+        StringValue::new(raw, value, token.span.start)
     }
 
     fn recover_to_member(&mut self) {
@@ -883,11 +1068,34 @@ enum DecodeError {
     Surrogate(Span),
 }
 
-fn decode_string<'source>(
-    raw: &'source str,
-    absolute_start: usize,
-    json5: bool,
-) -> Result<Cow<'source, str>, DecodeError> {
+trait StringSink {
+    fn push_str(&mut self, text: &str);
+    fn push(&mut self, ch: char);
+}
+
+impl StringSink for String {
+    #[inline(always)]
+    fn push_str(&mut self, text: &str) {
+        String::push_str(self, text);
+    }
+
+    #[inline(always)]
+    fn push(&mut self, ch: char) {
+        String::push(self, ch);
+    }
+}
+
+struct DiscardSink;
+
+impl StringSink for DiscardSink {
+    #[inline(always)]
+    fn push_str(&mut self, _text: &str) {}
+
+    #[inline(always)]
+    fn push(&mut self, _ch: char) {}
+}
+
+fn check_string_header(raw: &str, json5: bool) -> Result<&str, DecodeError> {
     if raw.len() < 2 {
         return Err(DecodeError::Invalid);
     }
@@ -898,7 +1106,27 @@ fn decode_string<'source>(
     if quote == b'\'' && !json5 {
         return Err(DecodeError::Invalid);
     }
-    let inner = &raw[1..raw.len() - 1];
+    Ok(&raw[1..raw.len() - 1])
+}
+
+fn validate_string(raw: &str, absolute_start: usize, json5: bool) -> Result<(), DecodeError> {
+    let inner = check_string_header(raw, json5)?;
+    if !inner.as_bytes().contains(&b'\\') {
+        if inner.bytes().any(|byte| byte <= 0x1f) {
+            return Err(DecodeError::Invalid);
+        }
+        return Ok(());
+    }
+    let mut sink = DiscardSink;
+    decode_escapes(inner, absolute_start, json5, &mut sink)
+}
+
+fn decode_string<'source>(
+    raw: &'source str,
+    absolute_start: usize,
+    json5: bool,
+) -> Result<Cow<'source, str>, DecodeError> {
+    let inner = check_string_header(raw, json5)?;
     if !inner.as_bytes().contains(&b'\\') {
         if inner.bytes().any(|byte| byte <= 0x1f) {
             return Err(DecodeError::Invalid);
@@ -906,18 +1134,34 @@ fn decode_string<'source>(
         return Ok(Cow::Borrowed(inner));
     }
 
-    let bytes = inner.as_bytes();
     let mut output = String::with_capacity(inner.len());
+    decode_escapes(inner, absolute_start, json5, &mut output)?;
+    Ok(Cow::Owned(output))
+}
+
+fn decode_escapes<S: StringSink>(
+    inner: &str,
+    absolute_start: usize,
+    json5: bool,
+    output: &mut S,
+) -> Result<(), DecodeError> {
+    let bytes = inner.as_bytes();
     let mut cursor = 0;
     while cursor < bytes.len() {
-        if bytes[cursor] != b'\\' {
+        // Copy the run before the next backslash in one go. Both ends are ASCII
+        // boundaries, so the slice is valid UTF-8 even with multi-byte content.
+        let run_start = cursor;
+        while cursor < bytes.len() && bytes[cursor] != b'\\' {
             if bytes[cursor] <= 0x1f {
                 return Err(DecodeError::Invalid);
             }
-            let character = inner[cursor..].chars().next().ok_or(DecodeError::Invalid)?;
-            output.push(character);
-            cursor += character.len_utf8();
-            continue;
+            cursor += 1;
+        }
+        if cursor > run_start {
+            output.push_str(&inner[run_start..cursor]);
+        }
+        if cursor == bytes.len() {
+            break;
         }
 
         let escape_start = cursor;
@@ -1028,7 +1272,7 @@ fn decode_string<'source>(
             _ => return Err(DecodeError::Invalid),
         }
     }
-    Ok(Cow::Owned(output))
+    Ok(())
 }
 
 fn read_hex_quad(bytes: &[u8], start: usize) -> Option<u16> {

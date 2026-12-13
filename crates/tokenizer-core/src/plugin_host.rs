@@ -16,7 +16,7 @@ pub const DEFAULT_DIALECTS: &[DialectDescriptor] = &[DialectDescriptor {
 pub const HIGHLIGHT_CAPS: Capabilities = Capabilities::LEX.union(Capabilities::VALIDATE);
 
 /// Full pipeline capabilities (`LEX | PARSE | SEMANTIC`).
-pub const FULL_CAPS: Capabilities = crate::fullkit::FULL_ENGINE_CAPS;
+pub const FULL_CAPS: Capabilities = crate::FULL_ENGINE_CAPS;
 
 /// Resolve dialect or reject; accepts empty/default.
 pub fn require_default_dialect(

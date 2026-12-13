@@ -140,6 +140,16 @@ pub fn parse(source: &str) -> Jsonl<'_> {
 /// JSONC accept them.
 #[must_use]
 pub fn parse_records(source: &str, options: ParseOptions) -> Jsonl<'_> {
+    parse_lines(source, options, false)
+}
+
+/// The host exposes one document-wide token stream (including record breaks),
+/// unlike the typed API which retains an AST and applies per-record options.
+pub(crate) fn parse_host_records(source: &str, options: ParseOptions) -> Jsonl<'_> {
+    parse_lines(source, options, true)
+}
+
+fn parse_lines(source: &str, options: ParseOptions, host: bool) -> Jsonl<'_> {
     let records_options = strict_records(options);
     let lexer_options = records_options.lexer_options();
     // The input budget is a document budget: per-record checks cannot see that
@@ -158,6 +168,7 @@ pub fn parse_records(source: &str, options: ParseOptions) -> Jsonl<'_> {
     }
 
     let line_limit = lexer_options.token_limit();
+    let mut remaining = line_limit;
     let diagnostic_limit = records_options.diagnostic_limit();
     let mut records = Vec::new();
     let mut line_breaks = Vec::new();
@@ -169,8 +180,20 @@ pub fn parse_records(source: &str, options: ParseOptions) -> Jsonl<'_> {
     let mut start = 0_usize;
     let mut index = 0_usize;
 
+    if host && source.is_empty() {
+        had_errors = true;
+        if diagnostic_limit == 0 {
+            truncation_offset = Some(0);
+        } else {
+            diagnostics.push(ParseDiagnostic {
+                kind: ParseDiagnosticKind::ExpectedValue,
+                span: Span::new(0, 0),
+            });
+        }
+    }
+
     while start < bytes.len() {
-        if index >= line_limit {
+        if remaining == 0 {
             if diagnostics.len() < diagnostic_limit {
                 diagnostics.push(ParseDiagnostic {
                     kind: ParseDiagnosticKind::Lexical(LexDiagnosticKind::TokenLimitExceeded),
@@ -199,7 +222,21 @@ pub fn parse_records(source: &str, options: ParseOptions) -> Jsonl<'_> {
         } else {
             None
         };
-        let parsed = parse_with(&source[start..end], records_options);
+        let parsed = if host {
+            crate::parser::parse_spans_with(
+                &source[start..end],
+                records_options.max_tokens(remaining),
+            )
+        } else {
+            parse_with(&source[start..end], records_options)
+        };
+        let used = if host {
+            parsed.lexed().tokens().len()
+        } else {
+            1
+        };
+        let capped = used > remaining;
+        remaining = remaining.saturating_sub(used);
         if !parsed.diagnostics().is_empty() {
             had_errors = true;
         }
@@ -223,9 +260,18 @@ pub fn parse_records(source: &str, options: ParseOptions) -> Jsonl<'_> {
             // reported, and mark that the list is incomplete.
             truncation_offset.get_or_insert(start);
         }
+        // A capped lexer has emitted its own error token and diagnostic.
+        // Do not parse any more records or report the same limit twice.
+        if capped {
+            break;
+        }
         index += 1;
         match terminator {
+            Some(_) if host && remaining == 0 => start = end,
             Some((span, after)) => {
+                if host {
+                    remaining -= 1;
+                }
                 line_breaks.push(span);
                 start = after;
             }

@@ -46,8 +46,8 @@ impl<'source> Value<'source> {
         match self {
             Self::Object(value) => value.span,
             Self::Array(value) => value.span,
-            Self::String(value) => value.span,
-            Self::Number(value) => value.span,
+            Self::String(value) => value.span(),
+            Self::Number(value) => value.span(),
             Self::Boolean(value) => value.span,
             Self::Null(value) => value.span,
         }
@@ -156,16 +156,18 @@ impl<'source> Object<'source> {
 }
 
 /// One object property and value.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// The member span follows from the key start and the value end, so it is not
+/// stored a second time.
+#[derive(Clone, PartialEq)]
 pub struct Member<'source> {
     key: StringValue<'source>,
     value: Value<'source>,
-    span: Span,
 }
 
 impl<'source> Member<'source> {
-    pub(crate) fn new(key: StringValue<'source>, value: Value<'source>, span: Span) -> Self {
-        Self { key, value, span }
+    pub(crate) fn new(key: StringValue<'source>, value: Value<'source>) -> Self {
+        Self { key, value }
     }
 
     #[must_use]
@@ -180,7 +182,18 @@ impl<'source> Member<'source> {
 
     #[must_use]
     pub const fn span(&self) -> Span {
-        self.span
+        Span::new(self.key.span().start, self.value.span().end)
+    }
+}
+
+impl fmt::Debug for Member<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Member")
+            .field("key", &self.key)
+            .field("value", &self.value)
+            .field("span", &self.span())
+            .finish()
     }
 }
 
@@ -221,16 +234,17 @@ impl<'source> Array<'source> {
 ///
 /// `raw` includes the surrounding quotes. `value` is `None` for malformed
 /// strings, allowing recovery parses without presenting corrupt text as valid.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StringValue<'source> {
     raw: &'source str,
     value: Option<Cow<'source, str>>,
-    span: Span,
+    /// Byte offset of `raw` in the source; its end follows from the raw text.
+    start: usize,
 }
 
 impl<'source> StringValue<'source> {
-    pub(crate) fn new(raw: &'source str, value: Option<Cow<'source, str>>, span: Span) -> Self {
-        Self { raw, value, span }
+    pub(crate) fn new(raw: &'source str, value: Option<Cow<'source, str>>, start: usize) -> Self {
+        Self { raw, value, start }
     }
 
     #[must_use]
@@ -240,7 +254,7 @@ impl<'source> StringValue<'source> {
 
     #[must_use]
     pub const fn span(&self) -> Span {
-        self.span
+        Span::new(self.start, self.start + self.raw.len())
     }
 
     #[must_use]
@@ -259,18 +273,30 @@ impl<'source> StringValue<'source> {
     }
 }
 
+impl fmt::Debug for StringValue<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StringValue")
+            .field("raw", &self.raw)
+            .field("value", &self.value)
+            .field("span", &self.span())
+            .finish()
+    }
+}
+
 /// A lossless JSON number. Conversion is explicit, so parsing never silently
 /// rounds large integers through `f64`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Number<'source> {
     raw: &'source str,
-    span: Span,
+    /// Byte offset of `raw` in the source; its end follows from the raw text.
+    start: usize,
     valid: bool,
 }
 
 impl<'source> Number<'source> {
-    pub(crate) const fn new(raw: &'source str, span: Span, valid: bool) -> Self {
-        Self { raw, span, valid }
+    pub(crate) const fn new(raw: &'source str, start: usize, valid: bool) -> Self {
+        Self { raw, start, valid }
     }
 
     #[must_use]
@@ -280,7 +306,7 @@ impl<'source> Number<'source> {
 
     #[must_use]
     pub const fn span(self) -> Span {
-        self.span
+        Span::new(self.start, self.start + self.raw.len())
     }
 
     #[must_use]
@@ -373,6 +399,17 @@ impl fmt::Display for NumberError {
 
 impl Error for NumberError {}
 
+impl fmt::Debug for Number<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Number")
+            .field("raw", &self.raw)
+            .field("span", &self.span())
+            .field("valid", &self.valid)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Boolean {
     value: bool,
@@ -419,7 +456,7 @@ mod tests {
     fn number_conversions_are_explicit_and_checked() {
         let integer = Number {
             raw: "42",
-            span: Span::new(0, 2),
+            start: 0,
             valid: true,
         };
         assert_eq!(integer.as_i64(), Ok(42));
@@ -428,14 +465,14 @@ mod tests {
 
         let huge = Number {
             raw: "1e9999",
-            span: Span::new(0, 6),
+            start: 0,
             valid: true,
         };
         assert_eq!(huge.as_f64(), Err(NumberError::NonFinite));
 
         let tiny = Number {
             raw: "1e-9999",
-            span: Span::new(0, 7),
+            start: 0,
             valid: true,
         };
         assert_eq!(tiny.as_f64(), Err(NumberError::Underflow));
@@ -443,7 +480,7 @@ mod tests {
         for raw in ["0e5", "0.0e9999", "0.000e-999", "-0.0e5"] {
             let exact_zero = Number {
                 raw,
-                span: Span::new(0, raw.len()),
+                start: 0,
                 valid: true,
             };
             assert_eq!(exact_zero.as_f64(), Ok(0.0), "{raw}");
@@ -451,7 +488,7 @@ mod tests {
 
         let decimal = Number {
             raw: "1.0",
-            span: Span::new(0, 3),
+            start: 0,
             valid: true,
         };
         assert_eq!(decimal.as_i64(), Err(NumberError::NotInteger));
@@ -462,7 +499,7 @@ mod tests {
         let key = |raw| StringValue {
             raw,
             value: Some(Cow::Borrowed(&raw[1..raw.len() - 1])),
-            span: Span::new(0, raw.len()),
+            start: 0,
         };
         let value = |value| {
             Value::Boolean(Boolean {
@@ -475,12 +512,10 @@ mod tests {
                 Member {
                     key: key("\"x\""),
                     value: value(true),
-                    span: Span::new(0, 1),
                 },
                 Member {
                     key: key("\"x\""),
                     value: value(false),
-                    span: Span::new(0, 1),
                 },
             ],
             span: Span::new(0, 1),

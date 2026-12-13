@@ -631,8 +631,8 @@ fn every_format_diagnostic_code_is_kebab_case() {
     );
 }
 
-/// Validation is advertised by native format parsers and the dedicated Rush
-/// grammar. Generic fullkit language profiles must not inherit this capability.
+/// Validation is advertised by native format parsers and Forma. Generic
+/// fullkit language profiles must not inherit this capability.
 #[cfg(feature = "all-languages")]
 #[test]
 fn only_native_grammars_advertise_validate() {
@@ -643,7 +643,6 @@ fn only_native_grammars_advertise_validate() {
         .iter()
         .map(|id| id.as_str().to_string())
         .collect();
-    formats.insert("rush".to_owned());
     formats.insert("forma".to_owned());
     let mut claimers = BTreeSet::new();
     let mut total = 0;
@@ -665,12 +664,82 @@ fn only_native_grammars_advertise_validate() {
     );
 }
 
+/// A `SEMANTIC` layer must say something the lexer cannot. The shared profiled
+/// pipeline only refines token kinds from AST declarations, so a language whose
+/// declaration shape it does not model returns the syntax stream unchanged.
+///
+/// The set below is measured, not declared: an engine that starts refining, or a
+/// new engine that claims `SEMANTIC` without refining, fails here and has to be
+/// handled deliberately. Dropping the capability bit for the listed engines is
+/// the action tracked by `PLAN.md` 4.2; until then this test pins the status quo.
+#[cfg(feature = "all-languages")]
+#[test]
+fn a_semantic_layer_refines_on_the_engines_own_corpus() {
+    use themoretheless_tokenizer::core::Capabilities;
+    use themoretheless_tokenizer::{analyze_host, builtin_registry};
+
+    const UNREFINED: [&str; 8] = [
+        "assembly", "clojure", "cobol", "erlang", "lisp", "prolog", "r", "scheme",
+    ];
+
+    let cases: serde_json::Value =
+        serde_json::from_str(&read("tests/fixtures/playground-cases.json")).unwrap();
+    let mut claimers = 0;
+    let mut unrefined = Vec::new();
+    for engine in builtin_registry().iter() {
+        let id = engine.id();
+        let descriptor = engine.descriptor();
+        if !descriptor.capabilities.contains(Capabilities::SEMANTIC) {
+            continue;
+        }
+        claimers += 1;
+        let dir = if FORMAT_IDS.contains(&id) {
+            "formats"
+        } else {
+            "languages"
+        };
+        let mut inputs = vec![read(&format!("tests/fixtures/{dir}/{}.txt", id.as_str()))];
+        for case in cases[id.as_str()]["cases"].as_array().into_iter().flatten() {
+            if let Some(source) = case["source"].as_str() {
+                inputs.push(source.to_owned());
+            }
+        }
+        let dialect = descriptor.default_dialect.as_str();
+        let refines = inputs.iter().any(|source| {
+            let (Ok(syntax), Ok(semantic)) = (
+                analyze_host(id.as_str(), source, dialect, TokenLayer::Syntax),
+                analyze_host(id.as_str(), source, dialect, TokenLayer::Semantic),
+            ) else {
+                return false;
+            };
+            syntax
+                .tokens
+                .iter()
+                .map(|token| (token.kind.as_ref(), token.span))
+                .ne(semantic
+                    .tokens
+                    .iter()
+                    .map(|token| (token.kind.as_ref(), token.span)))
+        });
+        if !refines {
+            unrefined.push(id.as_str().to_string());
+        }
+    }
+    unrefined.sort();
+    assert_eq!(
+        unrefined, UNREFINED,
+        "{claimers} engines claim SEMANTIC; the ones whose semantic layer never \
+         differs from the syntax layer on their own fixture and picker cases must \
+         either earn the bit or lose it (PLAN 4.2)"
+    );
+}
+
 /// A document the project itself ships as valid must come back quiet on both
 /// layers. The format fixtures already carried that claim; this extends it to
-/// the 51 wave-language fixtures, whose picker samples are exported to
+/// the 50 wave-language fixtures, whose picker samples are exported to
 /// `tests/fixtures/languages/<id>.txt` by
 /// `playground/scripts/export-language-fixtures.mjs`. Before this check existed
-/// the shared fullkit parser flagged 25 of those 51 documents.
+/// the shared profiled parser flagged 25 of those documents.
 #[cfg(feature = "all-languages")]
 #[test]
 fn every_engine_is_quiet_on_its_valid_fixture() {
@@ -703,7 +772,7 @@ fn every_engine_is_quiet_on_its_valid_fixture() {
             }
         }
     }
-    assert_eq!(checked, 71, "every registered engine needs a valid fixture");
+    assert_eq!(checked, 70, "every registered engine needs a valid fixture");
     assert!(
         noisy.is_empty(),
         "{} diagnostics on valid fixtures: {:?}",

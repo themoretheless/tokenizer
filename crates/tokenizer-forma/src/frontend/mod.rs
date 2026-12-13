@@ -1,22 +1,12 @@
 //! Complete Forma component/design frontend.
-//!
-//! Modularized by responsibility:
-//! - `lexer`: UTF-16 token & trivia comment scanner
-//! - `ast`: transport AST helpers and expression span tables
-//! - `parser`: recursive-descent component, design, and expression parser
-//! - `format`: canonical value serializer and comment-preserving source formatter
-//! - `lint`: AST reference collector and document linter
 
-mod ast;
-mod format;
-mod lexer;
-mod lint;
-mod parser;
+pub mod syntax;
+pub mod tokenization;
 
-pub(crate) use ast::SpanTable;
-pub use format::{format_source, serialize_value};
-pub(crate) use lexer::{BorrowedToken, Comment, tokenize_borrowed};
-pub use lexer::{Error, Token, tokenize, tokenize_with_trivia};
-pub use lint::{lint_document, lint_document_with_context};
-pub(crate) use parser::parse_with_span_table;
-pub use parser::{parse, parse_expression, parse_with_options};
+pub(crate) use syntax::{SpanTable, parse_with_span_table};
+pub use syntax::{
+    format_source, lint_document, lint_document_with_context, parse, parse_expression,
+    parse_with_options, serialize_value,
+};
+pub(crate) use tokenization::{BorrowedToken, Comment, tokenize_borrowed};
+pub use tokenization::{Error, Token, tokenize, tokenize_with_trivia};

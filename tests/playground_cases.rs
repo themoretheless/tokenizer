@@ -1,4 +1,4 @@
-#![cfg(all(feature = "web-bridge", feature = "all-languages", feature = "rush"))]
+#![cfg(all(feature = "web-bridge", feature = "all-languages"))]
 
 use serde_json::Value;
 use themoretheless_tokenizer::web_bridge::tokenization;

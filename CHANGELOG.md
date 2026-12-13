@@ -8,6 +8,28 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Forma indexes scalar keys for `unique` and `groupBy` while retaining first-seen
+  order. An evaluation now limits cumulative intermediate values to 524,288
+  nodes and 8 MiB of UTF-8 strings and object keys.
+
+- **Breaking:** `tokenizer-core` no longer exposes its full pipeline under
+  `core::fullkit`. Lexing moved to `core::tokenization`, the AST and parser to
+  `core::syntax`, the semantic projection to `core::semantic`, and the engine
+  table and language profile to `core::engine` and `core::profile`. Every
+  crate-root re-export keeps its name, and a hidden `core::fullkit` module
+  re-exports the previous paths for existing consumers. `tokenizer-forma`
+  mirrors the split as `frontend::syntax` and `frontend::tokenization` behind
+  the unchanged `frontend` surface.
+
+- The Playground shell is compiled from `playground/ui/Playground.ui` into one
+  static layout per view by a Vite plugin, so the Forma component rather than
+  the Vue template decides which panel a view mounts. The token table pages
+  through every token instead of rendering only the first page, and the
+  comparison output marks the tokens it leaves out.
+
+- **Breaking:** Rush moved to a separate repository. This workspace no longer
+  provides the Rush engine, its runtime, its Playground integration, or the
+  `LanguageId::RUSH` identifier.
 - Rush Bytecode `match` guards keep comparison-immediate instructions adjacent
   to `JumpIfFalse`, restoring fused jumps instead of executing a separate
   boolean check. Non-comparison guards still require an actual boolean.
@@ -81,6 +103,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ceiling is covered by a test on 2,000- to 5,000-deep input.
 
 ### Fixed
+
+- The JSONL host reports an empty document at offset zero, including a
+  truncation marker when the diagnostic budget is zero.
 
 - The Forma host adapter reports checker diagnostics with their own severity.
   It classified errors by an `incompatible-`/`unknown-` prefix, so

@@ -54,8 +54,6 @@ pub use themoretheless_tokenizer_yaml as yaml;
 
 #[cfg(feature = "forma")]
 pub use themoretheless_tokenizer_forma as forma;
-#[cfg(feature = "rush")]
-pub use themoretheless_tokenizer_rush as rush;
 
 // ─── Consolidated Profiled Languages (`crates/tokenizer-languages`) ──────────
 
@@ -126,8 +124,6 @@ pub mod api;
 mod legacy_json;
 pub mod plugins;
 
-#[cfg(feature = "web-bridge")]
-mod rush_bridge;
 #[cfg(feature = "web-bridge")]
 #[doc(hidden)]
 pub mod web_bridge;

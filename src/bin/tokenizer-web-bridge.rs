@@ -5,7 +5,7 @@ use std::{
     io::{self, Read},
 };
 
-use themoretheless_tokenizer::web_bridge::{catalog, execute_rush, tokenization};
+use themoretheless_tokenizer::web_bridge::{catalog, tokenization};
 
 fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -21,11 +21,7 @@ fn main() {
         eprintln!("failed to read source: {error}");
         std::process::exit(2);
     }
-    if arguments.iter().any(|flag| flag == "--run-rush") {
-        println!("{}", execute_rush(&source));
-    } else {
-        println!("{}", tokenization(language, &source, mode, layer));
-    }
+    println!("{}", tokenization(language, &source, mode, layer));
 }
 
 fn argument_value<'a>(arguments: &'a [String], name: &str) -> Option<&'a str> {

@@ -45,11 +45,10 @@ pub fn register_builtins(
         "srt" => themoretheless_tokenizer_srt::ENGINE,
         "vtt" => themoretheless_tokenizer_srt::VTT_ENGINE,
 
-        // Wave 2 + Rush
+        // Wave 2
         "sql" => themoretheless_tokenizer_languages::sql::ENGINE,
         "mongo" => themoretheless_tokenizer_languages::mongo::ENGINE,
         "bash" => themoretheless_tokenizer_languages::bash::ENGINE,
-        "rush" => themoretheless_tokenizer_rush::ENGINE,
         "powershell" => themoretheless_tokenizer_languages::powershell::ENGINE,
 
         // Wave 3–5
@@ -251,7 +250,7 @@ mod tests {
     #[cfg(feature = "all-languages")]
     #[test]
     fn all_languages_register() {
-        assert_eq!(builtin_registry().len(), 71);
+        assert_eq!(builtin_registry().len(), 70);
     }
 
     #[cfg(feature = "top20")]

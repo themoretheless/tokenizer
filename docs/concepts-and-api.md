@@ -102,7 +102,7 @@ use themoretheless_tokenizer::api::prelude::*;
 | Ждать AST через `Source` | Dyn facade отдаёт string kinds, не `json::Value` |
 | Путать `syntax` и `highlight` | Property vs string видно только на semantic/highlight |
 | Считать `valid == false` «нет токенов» | Токены есть; valid = нет error diagnostics |
-| Искать «полный Python» в registry | Пока плагины: json, url |
+| Искать «полный Python» в registry | По умолчанию включены `json`, `url`; `python` (через `top20`/`all-languages`) — редакторский `fullkit` (`LEX|PARSE|SEMANTIC`), не компилятор спецификации |
 
 ## Дальше
 
