@@ -1404,6 +1404,13 @@
         "name": "incomplete",
         "source": "SELECT FROM",
         "minTokens": 1
+      },
+      {
+        "name": "function-declaration",
+        "source": "CREATE FUNCTION add(a int) RETURNS int AS 'select a';",
+        "expectKinds": [
+          "function"
+        ]
       }
     ]
   },
@@ -1428,6 +1435,13 @@
         "name": "empty",
         "source": "",
         "minTokens": 0
+      },
+      {
+        "name": "declaration",
+        "source": "function f() { return 1 }",
+        "expectKinds": [
+          "function"
+        ]
       }
     ]
   },
@@ -1461,6 +1475,13 @@
         "name": "incomplete",
         "source": "if then",
         "minTokens": 1
+      },
+      {
+        "name": "declaration",
+        "source": "function greet { echo hi; }",
+        "expectKinds": [
+          "function"
+        ]
       }
     ]
   },
@@ -1487,6 +1508,13 @@
         "name": "empty",
         "source": "",
         "minTokens": 0
+      },
+      {
+        "name": "function-declaration",
+        "source": "function Get-Thing { param($x) $x }",
+        "expectKinds": [
+          "function"
+        ]
       }
     ]
   },
@@ -1798,6 +1826,13 @@
         "name": "incomplete",
         "source": "int main(",
         "minTokens": 1
+      },
+      {
+        "name": "declaration",
+        "source": "struct P { int x; };",
+        "expectKinds": [
+          "class"
+        ]
       }
     ]
   },
@@ -2047,6 +2082,13 @@
         "name": "empty",
         "source": "",
         "minTokens": 0
+      },
+      {
+        "name": "function-declaration",
+        "source": "function y = add(x, y)\ny = x + y;\nend",
+        "expectKinds": [
+          "function"
+        ]
       }
     ]
   },
@@ -2302,6 +2344,13 @@
         "name": "empty",
         "source": "",
         "minTokens": 0
+      },
+      {
+        "name": "declaration",
+        "source": "data Point = Point Int Int",
+        "expectKinds": [
+          "class"
+        ]
       }
     ]
   },
@@ -2663,6 +2712,13 @@
         "name": "empty",
         "source": "",
         "minTokens": 0
+      },
+      {
+        "name": "declaration",
+        "source": "struct P { int x; }",
+        "expectKinds": [
+          "class"
+        ]
       }
     ]
   },
