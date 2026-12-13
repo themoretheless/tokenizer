@@ -5,8 +5,10 @@ use std::collections::HashSet;
 
 use super::ast::*;
 use super::format::{serialize_value, unit_literal};
-use super::lexer::{BorrowedToken, Error, R, ident, string_end, tokenize_borrowed};
 use super::lint::{LintDecls, lint_declarations_from_tokens};
+use crate::frontend::tokenization::{
+    BorrowedToken, Error, R, ident, string_end, tokenize_borrowed,
+};
 
 struct Parser<'a> {
     source: &'a str,
@@ -18,7 +20,7 @@ struct Parser<'a> {
     /// through `child()` without passing `node()`, so they need their own
     /// ceiling; the markup depth counter keeps its previous budget.
     control_depth: usize,
-    spans: Option<Vec<ExpressionSpan>>,
+    spans: Option<Vec<SpanRoot>>,
     span_base: usize,
 }
 impl<'a> Parser<'a> {
@@ -158,8 +160,12 @@ impl<'a> Parser<'a> {
     }
     #[inline]
     fn record_span(&mut self, from: usize, to: usize, value: &V) {
+        self.record_chain(from, to, value, Vec::new());
+    }
+    fn record_chain(&mut self, from: usize, to: usize, value: &V, prefix_ends: Vec<usize>) {
         if let Some(spans) = &mut self.spans {
-            spans.push(ExpressionSpan {
+            spans.push(SpanRoot {
+                prefix_ends,
                 value: value.clone(),
                 from: from + self.span_base,
                 to: to + self.span_base,
@@ -171,23 +177,26 @@ impl<'a> Parser<'a> {
         if self.depth > 32 {
             return self.err("Превышен предел глубины разметки");
         }
-        let from = self.pos();
         let result = self.expression_inner(min);
         self.depth -= 1;
-        if let Ok(value) = &result {
-            let to = self.end();
-            self.record_span(from, to, value);
-        }
         result
     }
     fn expression_inner(&mut self, min: u8) -> R<V> {
         let from = self.pos();
+        let spanned = self.spans.is_some();
+        let base = self.span_base;
+        let mut prefix_ends = Vec::new();
+        let mut prefix = |end| {
+            if spanned {
+                prefix_ends.push(base + end);
+            }
+        };
         let mut left = self.primary()?;
         let mut left_end = self.end();
         loop {
             let op = self.peek();
             if ["?.", ".", "["].contains(&op) {
-                self.record_span(from, left_end, &left);
+                prefix(left_end);
                 self.i += 1;
                 let optional = op == "?.";
                 let computed = op == "[" || (optional && self.peek() == "[");
@@ -206,7 +215,9 @@ impl<'a> Parser<'a> {
                     json!(p)
                 };
                 if computed {
-                    left = json!({"expression":{"kind":"member","object":left,"property":prop,"optional":optional,"computed":true}})
+                    let mut outer = json!({"expression":{"kind":"member","object":null,"property":prop,"optional":optional,"computed":true}});
+                    outer["expression"]["object"] = left;
+                    left = outer;
                 } else {
                     let prop_str = prop.as_str().unwrap();
                     if !optional && !prop_str.contains('.') && self.peek() == "(" {
@@ -222,15 +233,20 @@ impl<'a> Parser<'a> {
                             }
                         }
                         self.take(")")?;
-                        left = json!({"expression":{"kind":"call","name":prop_str,"args":args}});
+                        let mut outer =
+                            json!({"expression":{"kind":"call","name":prop_str,"args":null}});
+                        outer["expression"]["args"] = V::Array(args);
+                        left = outer;
                     } else {
                         let prop_end = self.end();
                         let mut segments = prop_str.split('.').peekable();
                         let mut index = 0usize;
                         while let Some(part) = segments.next() {
-                            left = json!({"expression":{"kind":"member","object":left,"property":part,"optional":index==0&&optional,"computed":false}});
+                            let mut outer = json!({"expression":{"kind":"member","object":null,"property":part,"optional":index==0&&optional,"computed":false}});
+                            outer["expression"]["object"] = left;
+                            left = outer;
                             if segments.peek().is_some() {
-                                self.record_span(from, prop_end, &left);
+                                prefix(prop_end);
                             }
                             index += 1;
                         }
@@ -240,7 +256,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if op == "|>" && min <= 1 {
-                self.record_span(from, left_end, &left);
+                prefix(left_end);
                 self.i += 1;
                 let fn_name = self.take("")?;
                 if !is_pure_function(fn_name) {
@@ -257,17 +273,21 @@ impl<'a> Parser<'a> {
                     }
                     self.take(")")?;
                 }
-                left = json!({"expression":{"kind":"call","name":fn_name,"args":args}});
+                let mut outer = json!({"expression":{"kind":"call","name":fn_name,"args":null}});
+                outer["expression"]["args"] = V::Array(args);
+                left = outer;
                 left_end = self.end();
                 continue;
             }
             if op == "?" && min == 0 {
-                self.record_span(from, left_end, &left);
+                prefix(left_end);
                 self.i += 1;
                 let then = self.expression(0)?;
                 self.take(":")?;
                 let otherwise = self.expression(0)?;
-                left = json!({"expression":{"kind":"conditional","condition":left,"then":then,"else":otherwise}});
+                let mut outer = json!({"expression":{"kind":"conditional","condition":null,"then":then,"else":otherwise}});
+                outer["expression"]["condition"] = left;
+                left = outer;
                 left_end = self.end();
                 continue;
             }
@@ -284,11 +304,14 @@ impl<'a> Parser<'a> {
             if rank < min {
                 break;
             }
-            self.record_span(from, left_end, &left);
+            prefix(left_end);
             self.i += 1;
-            left = json!({"expression":{"kind":"binary","operator":op,"left":left,"right":self.expression(rank+1)?}});
+            let mut outer = json!({"expression":{"kind":"binary","operator":op,"left":null,"right":self.expression(rank+1)?}});
+            outer["expression"]["left"] = left;
+            left = outer;
             left_end = self.end();
         }
+        self.record_chain(from, left_end, &left, prefix_ends);
         Ok(left)
     }
     fn primary(&mut self) -> R<V> {
@@ -1648,14 +1671,13 @@ pub fn parse(source: &str) -> R<V> {
 pub fn parse_with_options(source: &str, fragment: bool) -> R<V> {
     Parser::new(source)?.document(fragment)
 }
-pub(crate) fn parse_with_span_table(source: &str) -> R<(V, SpanTable)> {
+pub(crate) fn parse_with_span_table(source: &str) -> R<(V, Vec<SpanRoot>)> {
     let mut parser = Parser::new_spanned(source, 0)?;
     let document = parser.document(false)?;
-    let mut entries = parser.spans.take().unwrap_or_default();
-    entries.sort_by_key(|e| (e.from, e.to));
-    Ok((document, SpanTable { entries }))
+    let entries = parser.spans.take().unwrap_or_default();
+    Ok((document, entries))
 }
-pub(super) fn parse_for_lint(source: &str) -> R<(V, SpanTable, LintDecls)> {
+pub(super) fn parse_for_lint(source: &str) -> R<(V, Vec<SpanRoot>, LintDecls)> {
     let mut parser = Parser::new_spanned(source, 0)?;
     let document = parser.document(false)?;
     let has_body = !document["designBody"].is_null()
@@ -1664,9 +1686,8 @@ pub(super) fn parse_for_lint(source: &str) -> R<(V, SpanTable, LintDecls)> {
         || nonempty(&document["propDefinitions"])
         || nonempty(&document["stateDefinitions"]);
     let lint_decls = lint_declarations_from_tokens(&parser.tokens, has_body);
-    let mut entries = parser.spans.take().unwrap_or_default();
-    entries.sort_by_key(|e| (e.from, e.to));
-    Ok((document, SpanTable { entries }, lint_decls))
+    let entries = parser.spans.take().unwrap_or_default();
+    Ok((document, entries, lint_decls))
 }
 pub fn parse_expression(source: &str) -> R<V> {
     let mut p = Parser::new(source)?;
@@ -1704,7 +1725,7 @@ fn decode(s: &str) -> String {
     }
     out
 }
-fn parse_string(s: &str, string_base: usize, spans: &mut Option<Vec<ExpressionSpan>>) -> R<V> {
+fn parse_string(s: &str, string_base: usize, spans: &mut Option<Vec<SpanRoot>>) -> R<V> {
     let body = &s[1..s.len() - 1];
     if !body.contains(['\\', '$']) {
         return Ok(json!(body));
@@ -1776,4 +1797,56 @@ fn parse_string(s: &str, string_base: usize, spans: &mut Option<Vec<ExpressionSp
         parts.push(json!(decode(&body[start..])))
     }
     Ok(json!({"interpolation":parts}))
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::*;
+
+    #[test]
+    fn long_binary_chain_retains_only_linear_span_storage() {
+        let terms = 48;
+        let source = format!(
+            "component A {{ Row {{ width: {}1; }} }}",
+            "1 + ".repeat(terms)
+        );
+        let (_, roots) = parse_with_span_table(&source).unwrap();
+        let retained: usize = roots.iter().map(|e| e.value.to_string().len()).sum();
+        assert!(retained < 128 * terms, "{retained} retained JSON bytes");
+        let spans = SpanTable::new(&roots);
+        let start = source.find('1').unwrap();
+        let prefixes: Vec<_> = spans.entries.iter().filter(|e| e.from == start).collect();
+        assert_eq!(prefixes.len(), terms + 1);
+        for (i, span) in prefixes.iter().enumerate() {
+            assert_eq!(span.to, start + 4 * i + 1);
+            if i > 0 {
+                assert!(std::ptr::eq(
+                    prefixes[i - 1].value,
+                    &span.value["expression"]["left"]
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_prefixes_keep_their_utf16_ranges_and_values() {
+        let source = "'🚀'[0].trim() |> trim ? 1 : 2";
+        let mut parser = Parser::new_spanned(source, 17).unwrap();
+        parser.expression(0).unwrap();
+        let roots = parser.spans.unwrap();
+        let spans = SpanTable::new(&roots);
+        let mut prefix_spans = spans.entries.iter().filter(|e| e.from == 17);
+        for prefix in [
+            "'🚀'",
+            "'🚀'[0]",
+            "'🚀'[0].trim()",
+            "'🚀'[0].trim() |> trim",
+            source,
+        ] {
+            let entry = prefix_spans.next().unwrap();
+            assert_eq!(entry.to, 17 + prefix.encode_utf16().count());
+            assert_eq!(entry.value, &parse_expression(prefix).unwrap());
+        }
+        assert!(prefix_spans.next().is_none());
+    }
 }

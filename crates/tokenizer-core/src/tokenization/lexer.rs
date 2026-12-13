@@ -7,9 +7,9 @@ use crate::{
     scan::match_common_operator, verify_lossless_spans,
 };
 
-use super::{
-    lookup::{KeywordLookup, classify_linear},
+use crate::{
     profile::FullProfile,
+    tokenization::lookup::{KeywordLookup, classify_linear},
 };
 
 /// Exact syntax kinds for the shared full pipeline.

@@ -1,4 +1,4 @@
-//! Dialect profile definition for [`super::FullEngine`].
+//! Dialect profile definition for [`crate::engine::FullEngine`].
 
 /// Declarative lexical and structural profile for a shared-pipeline language.
 #[derive(Debug, Clone, Copy)]

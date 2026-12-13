@@ -2,7 +2,7 @@
 
 use crate::{Diagnostic, Span};
 
-use super::lexer::Lexed;
+use crate::tokenization::lexer::Lexed;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module<'s> {

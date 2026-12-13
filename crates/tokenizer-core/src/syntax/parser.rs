@@ -2,11 +2,13 @@
 
 use crate::{Diagnostic, Span};
 
-use super::{
-    ast::{Block, Expr, Item, LitKind, Module, Parse, Stmt, expr_span, item_span, stmt_span},
-    lexer::{LexToken, Lexed, SyntaxKind, lex_full_with_lookup},
-    lookup::{KeywordLookup, contains_ascii_case_insensitive},
+use crate::{
     profile::FullProfile,
+    syntax::ast::{
+        Block, Expr, Item, LitKind, Module, Parse, Stmt, expr_span, item_span, stmt_span,
+    },
+    tokenization::lexer::{LexToken, Lexed, SyntaxKind, lex_full_with_lookup},
+    tokenization::lookup::{KeywordLookup, contains_ascii_case_insensitive},
 };
 
 const BUILTIN_FN_KWS: &[&str] = &["function", "fn", "def", "func", "fun", "sub", "procedure"];
@@ -808,7 +810,7 @@ pub fn parse_full_with_lookup_depth<'s>(
 #[cfg(test)]
 mod depth_tests {
     use super::*;
-    use crate::fullkit::FullProfile;
+    use crate::FullProfile;
 
     #[test]
     fn adversarial_nesting_is_capped_instead_of_overflowing() {

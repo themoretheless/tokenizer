@@ -2,8 +2,8 @@
 
 use serde_json::Value as V;
 
-use super::lexer::{Comment, R, tokenize_borrowed};
 use super::parser::parse;
+use crate::frontend::tokenization::{Comment, R, tokenize_borrowed};
 
 pub(super) fn unit_literal(s: &str) -> bool {
     if !s

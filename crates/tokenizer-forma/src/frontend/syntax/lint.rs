@@ -4,8 +4,8 @@ use serde_json::{Value as V, json};
 use std::collections::{HashMap, HashSet};
 
 use super::ast::{SpanTable, name, path};
-use super::lexer::{BorrowedToken, R};
 use super::parser::parse_for_lint;
+use crate::frontend::tokenization::{BorrowedToken, R};
 
 /// Usage sets gathered by walking the AST (`expr` nodes, bindings, events,
 /// forwards, applies) instead of matching raw source strings, so string
@@ -239,7 +239,8 @@ pub fn lint_document(source: &str) -> R<V> {
 }
 
 pub fn lint_document_with_context(source: &str, context: &crate::typecheck::TypeContext) -> R<V> {
-    let (doc, expression_spans, lint_decls) = parse_for_lint(source)?;
+    let (doc, roots, lint_decls) = parse_for_lint(source)?;
+    let expression_spans = SpanTable::new(&roots);
     let mut warnings = Vec::new();
     let mut usage = Usage::default();
 

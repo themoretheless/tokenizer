@@ -2,13 +2,12 @@
 
 use std::borrow::Cow;
 
-use crate::{Diagnostic, HostDiagnostic, HostSpan, HostToken, HostTokenization, Span};
-
-use super::{
-    ast::{Block, Item, Module, Parse, Stmt},
-    lexer::SyntaxKind,
-    parser::parse_full,
+use crate::{
+    Diagnostic, HostDiagnostic, HostSpan, HostToken, HostTokenization, Span,
     profile::FullProfile,
+    syntax::ast::{Block, Item, Module, Parse, Stmt},
+    syntax::parser::parse_full,
+    tokenization::lexer::SyntaxKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

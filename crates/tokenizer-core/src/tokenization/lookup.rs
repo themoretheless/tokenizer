@@ -1,6 +1,6 @@
 //! Compile-time open-addressed hash table for $O(1)$ case-insensitive keyword and type lookup.
 
-use super::{lexer::SyntaxKind, profile::FullProfile};
+use crate::{profile::FullProfile, tokenization::lexer::SyntaxKind};
 
 const LOOKUP_CAP: usize = 512;
 const LOOKUP_MASK: usize = LOOKUP_CAP - 1;

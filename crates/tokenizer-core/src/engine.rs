@@ -5,13 +5,13 @@ use crate::{
     HostTokenization, LanguageDescriptor,
 };
 
-use super::{
-    ast::Parse,
-    lexer::{Lexed, lex_full_with_lookup, lex_to_host},
-    lookup::KeywordLookup,
-    parser::{parse_full_with_lookup, parse_full_with_lookup_depth},
+use crate::{
     profile::FullProfile,
     semantic::{SemanticTokenization, semantic_full_owned},
+    syntax::ast::Parse,
+    syntax::parser::{parse_full_with_lookup, parse_full_with_lookup_depth},
+    tokenization::lexer::{Lexed, lex_full_with_lookup, lex_to_host},
+    tokenization::lookup::KeywordLookup,
 };
 
 /// Full engine capability bits. `VALIDATE` is deliberately absent: what this

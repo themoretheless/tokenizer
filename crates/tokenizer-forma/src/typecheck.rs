@@ -869,6 +869,7 @@ pub(crate) fn next_child_span(
     Some((span.from, span.to))
 }
 fn root_span(table: &SpanTable, value: &V, range: Option<Span>) -> Option<Span> {
+    let depth = SpanTable::binary_depth(value);
     if let Some(range) = range {
         let start = table.entries.partition_point(|e| e.from < range.from);
         let mut best: Option<Span> = None;
@@ -884,7 +885,7 @@ fn root_span(table: &SpanTable, value: &V, range: Option<Span>) -> Option<Span> 
             if !is_exact && best.is_some_and(|b| len < b.to - b.from) {
                 continue;
             }
-            if ast_span_equal(&entry.value, value) {
+            if entry.binary_depth == depth && ast_span_equal(entry.value, value) {
                 let candidate = Span {
                     from: entry.from,
                     to: entry.to,
@@ -903,7 +904,7 @@ fn root_span(table: &SpanTable, value: &V, range: Option<Span>) -> Option<Span> 
         if best.is_some_and(|b| len < b.to - b.from) {
             continue;
         }
-        if ast_span_equal(&entry.value, value) {
+        if entry.binary_depth == depth && ast_span_equal(entry.value, value) {
             best = Some(Span {
                 from: entry.from,
                 to: entry.to,
@@ -926,6 +927,7 @@ fn child_span_after(
     if min_from > parent.to {
         return None;
     }
+    let depth = SpanTable::binary_depth(value);
     let start = table.entries.partition_point(|e| e.from < min_from);
     let mut best: Option<((usize, usize), Span)> = None;
     for entry in &table.entries[start..] {
@@ -939,7 +941,7 @@ fn child_span_after(
         if best.is_some_and(|(bk, _)| key >= bk) {
             continue;
         }
-        if ast_span_equal(&entry.value, value) {
+        if entry.binary_depth == depth && ast_span_equal(entry.value, value) {
             best = Some((
                 key,
                 Span {
@@ -1091,7 +1093,7 @@ pub struct TypecheckReport {
 }
 struct Analyzer<'a> {
     doc: &'a V,
-    spans: &'a SpanTable,
+    spans: &'a SpanTable<'a>,
     context: &'a TypeContext,
     diagnostics: Vec<V>,
     expressions_total: usize,
@@ -1188,7 +1190,7 @@ fn contextual_struct_name<'a>(
     }
 }
 impl<'a> Analyzer<'a> {
-    fn new(doc: &'a V, spans: &'a SpanTable, context: &'a TypeContext) -> Self {
+    fn new(doc: &'a V, spans: &'a SpanTable<'a>, context: &'a TypeContext) -> Self {
         Self {
             doc,
             spans,
@@ -4096,5 +4098,5 @@ pub fn analyze_source(
 ) -> Result<TypecheckReport, crate::Diagnostic> {
     let (doc, spans) =
         crate::frontend::parse_with_span_table(source).map_err(crate::Diagnostic::from)?;
-    Ok(analyze(&doc, &spans, context))
+    Ok(analyze(&doc, &SpanTable::new(&spans), context))
 }
