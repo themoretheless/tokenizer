@@ -289,7 +289,7 @@ The same playground is published at
 [`themoretheless.github.io/tokenizer`](https://themoretheless.github.io/tokenizer/).
 GitHub Pages builds the adapter in `wasm/`, so production runs the actual Rust
 tokenizer as WebAssembly entirely in the browser. The deployment workflow is
-`.github/workflows/pages.yml` and runs after pushes to `main`.
+`.github/workflows/playground-pages.yml` and runs after pushes to `main`.
 
 ## Current limits
 

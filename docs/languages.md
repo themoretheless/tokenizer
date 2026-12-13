@@ -28,12 +28,14 @@ html::parse("<div/>"); // MarkupDoc AST
 
 ## Rush
 
+**Extraction completed** in `06a0a89` and `3f8558f`. Rush is maintained separately. The description below applies to the former engine.
+
 Rush uses a dedicated grammar and borrowing AST, with `//`, `return`, and `.r`.
 `rush::parse` returns Rush's own `Parse` / `StmtKind` / `ExprKind`, preserving
 function signatures, block boundaries, loop headers, match arms and pipelines.
 It advertises `LEX|PARSE|SEMANTIC|VALIDATE`; validation covers the documented
 syntax and control-flow placement, not type checking or execution.
-See [the Rush grammar and migration notes](../crates/tokenizer-rush/README.md).
+See [the historical Rush specification](rush-language-spec.md).
 
 ## Feature groups
 
@@ -44,7 +46,7 @@ See [the Rush grammar and migration notes](../crates/tokenizer-rush/README.md).
 | `next20` | next 20 popular languages, wave7 (`core::family::NEXT20_IDS`) |
 | `formats` | the 20 data/config/markup/timed-text formats (`core::family::FORMAT_IDS`) |
 | `wave1`…`wave7` | delivery batches |
-| `all-languages` | everything (71 engines) |
+| `all-languages` | everything (70 engines) |
 
 ```toml
 themoretheless-tokenizer = { version = "0.4", features = ["top20"] }
@@ -106,7 +108,7 @@ All **fullkit** (or native) editor engines:
 | 19 | verilog | fullkit |
 | 20 | graphql | fullkit |
 
-Plus markup/data: json (deepest), url, html, xml, css, yaml, toml, markdown, mongo, bash, powershell, dart, scala, lua, perl, objectivec, julia, rush, …
+Plus markup/data: json (deepest), url, html, xml, css, yaml, toml, markdown, mongo, bash, powershell, dart, scala, lua, perl, objectivec, julia, …
 
 ## Capability honesty
 
@@ -120,7 +122,7 @@ against the playground's own valid samples, the shared `fullkit` parser behind
 the wave languages raised `unexpected-token` / `expected-token` on **25 of 69**
 samples (valid go `s := "hi"` among them) while `function f( {` came back with
 zero diagnostics — wrong in both directions, so it cannot sell a verdict.
-`fullkit::FULL_ENGINE_CAPS` stops at `LEX|PARSE|SEMANTIC`, and an engine adds
+`engine::FULL_ENGINE_CAPS` stops at `LEX|PARSE|SEMANTIC`, and an engine adds
 `VALIDATE` to its own descriptor only when it has a grammar that earns it.
 
 The parser was then made to keep that promise. Both diagnostic sites are gone:
@@ -129,10 +131,10 @@ because it is evidence of a construct the shared grammar does not model rather
 than evidence of a broken document. What `fullkit` can still prove is
 structural and language-independent, so that is what it reports: bracket
 balance over the token stream (`unclosed-delimiter`, `stray-delimiter`, from
-`fullkit::check_delimiters`) plus the literals the lexer already checked
+`tokenization::lexer::check_delimiters`) plus the literals the lexer already checked
 (`unclosed-string`, `unclosed-block-comment`). Measured on the corpus each
-engine ships as valid — 51 language fixtures + 20 format fixtures, both layers —
-that is **0 diagnostics on 71 documents** (down from 76 across 25 engines), and
+engine ships as valid — 50 language fixtures + 20 format fixtures, both layers —
+that is **0 diagnostics on 70 documents** (down from 76 across 25 engines), and
 **11 of 11 broken shapes** across the brace, lisp-paren, sql-paren and shell
 families come back flagged. Two gates hold it:
 `every_engine_is_quiet_on_its_valid_fixture` and
@@ -159,22 +161,30 @@ The partition is now:
 
 | advertised caps | engines | who |
 |-----------------|---------|-----|
-| `LEX|PARSE|SEMANTIC` | 49 | every `fullkit` wave language |
-| `LEX|PARSE|SEMANTIC|VALIDATE` | 20 | 18 hand-written format engines, Rush and Forma |
-| `LEX|PARSE|SEMANTIC|VALIDATE|CST|NAVIGATE|VISITOR` | 1 | `json` |
-| `LEX|VALIDATE` | 1 | `url` |
+| `LEX\|PARSE\|SEMANTIC` | 49 | every `fullkit` wave language |
+| `LEX\|PARSE\|SEMANTIC\|VALIDATE` | 13 | 12 hand-written format engines and Forma |
+| `LEX\|PARSE\|VALIDATE` | 6 | `css`, `html`, `markdown`, `toml`, `xml`, `yaml`: their semantic stream equals the syntax stream, so they do not claim the bit |
+| `LEX\|PARSE\|SEMANTIC\|VALIDATE\|CST\|NAVIGATE\|VISITOR` | 1 | `json` |
+| `LEX\|VALIDATE` | 1 | `url` |
 
-i.e. **the 18 hand-written formats, Rush and Forma advertise validation** —
+i.e. **the 20 formats and Forma advertise validation** —
 pinned twice, by `only_native_grammars_advertise_validate` in
 `tests/wiring_completeness.rs` against the registry, and by
 `only native grammars advertise validation` plus
 `an engine that claims validation is quiet on valid input` in
-`playground/tests/catalog.test.js`: the second one replays all 89
+`playground/tests/catalog.test.js`: the second one replays all 79
 `expectValid: true` cases of the badge-holding engines and fails if any of them
-comes back flagged. Those 89 cover 16 of the 22; the rest (markdown, css, toml,
+comes back flagged. Those 79 cover 15 of the 21; the rest (markdown, css, toml,
 yaml, xml, url) are covered instead by the Rust fixture gate, which
 requires a zero-diagnostic parse of each format's own document. Either way the
 badge is earned on corpus, not asserted in a table.
+
+The `SEMANTIC` bit is measured the same way:
+`a_semantic_layer_refines_on_the_engines_own_corpus` in the same test file
+analyses each claiming engine's fixture and picker cases on both layers and
+fails when an engine claims the bit while the semantic stream never differs from
+the syntax stream. Eight engines that already do are pinned in that test;
+dropping the bit for them is the open decision tracked in `PLAN.md` 4.2.
 
 What a capability column still does *not* tell you is how well an engine
 understands its format.
@@ -192,12 +202,12 @@ For the 20 formats, measured on their playground samples:
 |----|-----------------|--------------------|-----------------------|--------|
 | json | lex\|parse\|semantic\|validate\|cst\|navigate\|visitor | no | `boolean`, `property` | hand-written recovering parser (deepest) |
 | url | lex\|validate | no | `u-scheme`, `u-host`, `u-path`, `u-port`, `u-user`, `u-key`, `u-val`, `u-sep`, `u-frag` | hand-written URL structure |
-| toml | lex\|parse\|semantic\|validate | no | `bare-key`, `basic-string`, `equals`, `newline`, `true` (+ full spec vocab) | hand-written recovering parser |
-| yaml | lex\|parse\|semantic\|validate | no | `value-indicator`, `plain-scalar`, `line-break` (+ node vocab) | hand-written recovering parser |
-| html | lex\|parse\|semantic\|validate | no | `tag`, `text` | markup AST (`core::markup_full`) |
-| xml | lex\|parse\|semantic\|validate | no | `tag`, `text` | markup AST (`core::markup_full`) |
-| markdown | lex\|parse\|semantic\|validate | no | `heading-marker`, `heading-text`, `code-span`, `code-fence-marker`, `fence-info`, `code-block-line`, `table-*`, `list-marker`, `blockquote-marker`, `footnote-*`, `link-*` (34-kind vocabulary) | hand-written recovering parser |
-| css | lex\|parse\|semantic\|validate | no | `type-selector`, `class-selector`, `id-selector`, `pseudo-class`, `property`, `value`, `unit`, `color`, `at-rule`, `important`, `variable` (34-kind vocabulary) | hand-written recovering parser |
+| toml | lex\|parse\|validate | no | `bare-key`, `basic-string`, `equals`, `newline`, `true` (+ full spec vocab) | hand-written recovering parser |
+| yaml | lex\|parse\|validate | no | `value-indicator`, `plain-scalar`, `line-break` (+ node vocab) | hand-written recovering parser |
+| html | lex\|parse\|validate | no | `tag`, `text` | markup AST (`core::markup_full`) |
+| xml | lex\|parse\|validate | no | `tag`, `text` | markup AST (`core::markup_full`) |
+| markdown | lex\|parse\|validate | no | `heading-marker`, `heading-text`, `code-span`, `code-fence-marker`, `fence-info`, `code-block-line`, `table-*`, `list-marker`, `blockquote-marker`, `footnote-*`, `link-*` (34-kind vocabulary) | hand-written recovering parser |
+| css | lex\|parse\|validate | no | `type-selector`, `class-selector`, `id-selector`, `pseudo-class`, `property`, `value`, `unit`, `color`, `at-rule`, `important`, `variable` (34-kind vocabulary) | hand-written recovering parser |
 | json5 | lex\|parse\|semantic\|validate | no | `unquoted-key`/`quoted-key`/`single-quoted-key` (syntax) or `property` (semantic), `single-quoted-string`, `hex-number`, `infinity`, `nan`, `trailing-comma`, `line-comment` | json engine with JSON5 lexer/parser options |
 | jsonl | lex\|parse\|semantic\|validate | no | `record-break` plus the json structural kinds | json engine framed one strict record per line |
 | csv | lex\|parse\|semantic\|validate | no | `header-field`, `field`, `quoted-field`, `integer-field`, `decimal-field`, `boolean-field`, `quote`, `escaped-quote`, `delimiter`, `record-break` | hand-written delimiter engine |

@@ -6,9 +6,9 @@
 /wasm/target/
 .DS_Store
 /packages/*/node_modules/
+# `packages/forma/node_modules` is a symlink, which git treats as a file and
+# only matches without the trailing slash.
 /packages/*/node_modules
 
 /packages/forma/wasm/target/
 /packages/forma/wasm-pkg/
-/rush-native/build/
-/rush-asm/build/

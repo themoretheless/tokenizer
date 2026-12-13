@@ -1,6 +1,10 @@
 # План развития `themoretheless-tokenizer`
 
-Единый актуальный план незавершённых задач и дальнейшей архитектуры репозитория (актуализирован по состоянию ветки `main` на коммите `ff40ec8`, PR `#65` «Budgets, depth ceilings and engine parity across the workspace»: оператор `??`, field punning, пределы вложенности во всех парсерах и передача host-бюджета `InputLimits::max_depth` в HTML/XML/YAML с клампом к потолку движка, lossless-покрытие дыр JSONL под бюджетом, каталог чистых функций и `#[sealed]` в Forma, playground-фикстуры, facade-исполнение `max_tokens`/`max_diagnostics` с lossless-покрывающим `error`-токеном, документ-бюджеты JSONL и декодирование JSON5, зарядка `json_parse`/`json_stringify`/`collect` в Rush против лимитов коллекций и строк). Всё уже реализованное исключено из этого файла и описано в нормативных документах:
+- [x] Выделение Rush из workspace tokenizer завершено (`06a0a89`, `3f8558f`). Удалены регистрация движка, интеграция с Playground и отдельное задание CI. Разделы 1 и 2 сохраняют задачи отдельного проекта Rush. Их выполнение здесь не проверяется.
+- Действующий роадмап Rush для математики, 2D/3D и языковых моделей ведётся в отдельном репозитории `rush`, файл `docs/PLAN.md`. Разделы 1 и 2 ниже написаны для удалённого крейта `crates/tokenizer-rush` и с новым движком не сверялись.
+- Раздел 4 относится к текущему workspace tokenizer.
+
+Исходная сводка (по состоянию ветки `main` на коммите `ff40ec8`, PR `#65` «Budgets, depth ceilings and engine parity across the workspace»: оператор `??`, field punning, пределы вложенности во всех парсерах и передача host-бюджета `InputLimits::max_depth` в HTML/XML/YAML с клампом к потолку движка, lossless-покрытие дыр JSONL под бюджетом, каталог чистых функций и `#[sealed]` в Forma, playground-фикстуры, facade-исполнение `max_tokens`/`max_diagnostics` с lossless-покрывающим `error`-токеном, документ-бюджеты JSONL и декодирование JSON5, зарядка `json_parse`/`json_stringify`/`collect` в Rush против лимитов коллекций и строк). Связанные документы:
 
 - Контракт плагинов и движков: [`docs/plugin-api-design.md`](docs/plugin-api-design.md)
 - Спецификация языка Rush: [`docs/rush-language-spec.md`](docs/rush-language-spec.md)
@@ -114,11 +118,34 @@
 ### 4.2. Контракт `DIALECT_SCOPE` и аудит честности `Capabilities::SEMANTIC`
 **Затрагиваемые модули:** `crates/tokenizer-core/src/`, `crates/tokenizer-languages/src/`.
 
+Аудит `SEMANTIC` выполнен. Из 63 движков с этим битом 8 на всём своём корпусе (фикстура +
+кейсы плейграунда) и на пробах реального синтаксиса возвращают тот же поток, что и
+синтаксический слой: `assembly`, `clojure`, `cobol`, `erlang`, `lisp`, `prolog`, `r`,
+`scheme`. Замер закреплён тестом `a_semantic_layer_refines_on_the_engines_own_corpus` в
+`tests/wiring_completeness.rs`. Остальные кандидаты уточнять умеют, у них был тонкий корпус:
+`matlab`/`powershell`/`sql` (`function`), `bash` (`function`, `let`), `c`/`dlang` (`struct`,
+`class`, `auto`), `haskell` (`data`, `class`, `type`), `mongo` (`function`, `const`) — для них
+в `tests/fixtures/playground-cases.json` добавлены корпусные кейсы `function-declaration` /
+`declaration`, бит подтверждён корпусом. Для оставшихся 8 форма объявления не моделируется
+общим парсером, честный выход — снять бит; это меняет только дескрипторы (рантайм слоя от
+бита не зависит: `analyze_host` его не проверяет), поэтому решение владельца API.
+По `DIALECT_SCOPE`: определения `DialectScope` в `docs/plugin-api-design.md` §12 нет, сначала
+нужна форма типа. `LANGUAGE_ID`, в отличие от него, существует — его эмитит
+`define_full_engine!` для 49 профильных языков, плюс вручную в `json`, `url`, `forma`.
+
 - Формализовать структурированную константу `pub const DIALECT_SCOPE: DialectScope` на уровне ядра и языковых движков согласно [`docs/plugin-api-design.md`](docs/plugin-api-design.md): в Rust-коде типа и константы нет ни в ядре, ни в движках.
 - Провести аудит оставшихся профильных языков в `tokenizer-languages`, заявляющих `Capabilities::SEMANTIC`: либо добавить реальные контекстные уточнения поверх `lex`, либо снять бит там, где семантический слой совпадает с синтаксическим.
 
 ### 4.3. Ускорение `tokenizer-json` и `tokenizer-core/src/scan.rs` без внешних зависимостей
 **Затрагиваемые модули:** `crates/tokenizer-json/src/`, `crates/tokenizer-core/src/scan.rs`.
+
+Частично выполнено (`1bbdc1e`). В [общих сканерах](crates/tokenizer-core/src/scan.rs) и [лексере JSON](crates/tokenizer-json/src/lexer.rs) есть SWAR. Тест `simd_scanners_match_scalar_reference` сравнивает общие сканеры со скалярной реализацией. NEON/AVX2 и проверка эквивалентности полных потоков токенов и диагностик остаются открытыми.
+
+Уточнение по NEON/AVX2: ядро объявляет `#![forbid(unsafe_code)]`
+([lib.rs](crates/tokenizer-core/src/lib.rs)), а интринсики `core::arch` без `unsafe`-блока
+не вызываются (`std::simd` на beta недоступен). Пункт выполним только после явного решения
+о сужении `forbid` для модуля сканеров; `tokenizer-json` такого запрета не имеет, поэтому
+SIMD в его лексере от этого решения не зависит. Плоское индексное AST в `tokenizer-json` не начато.
 
 - Применить SWAR (`u64`) и платформенные SIMD-интринсики (`aarch64` NEON / `x86_64` AVX2) со скалярным fallback для быстрого сканирования строк, escape-последовательностей и пробелов; зафиксировать инвариант побайтовой идентичности токенов и диагностик со скалярной реализацией.
 - Перевести узлы AST в `tokenizer-json` (`Parsed`) на плоское индексное хранение вместо разрозненных мелких аллокаций для ускорения `json::parse` и `json::tokenize` на малых и глубоко вложенных документах.
