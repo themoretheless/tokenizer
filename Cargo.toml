@@ -18,6 +18,8 @@ members = [
     "crates/tokenizer-ics",
     "crates/tokenizer-srt",
     "crates/tokenizer-forma",
+    "crates/rush-pkg",
+    "crates/mica",
     "wasm",
 ]
 resolver = "3"

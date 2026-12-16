@@ -12,3 +12,5 @@
 
 /packages/forma/wasm/target/
 /packages/forma/wasm-pkg/
+.airbug/
+/tools/tests/build/
