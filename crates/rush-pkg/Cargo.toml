@@ -1,0 +1,22 @@
+[package]
+name = "rush-pkg"
+version = "0.2.0"
+edition = "2024"
+authors = ["Denis Mezhov"]
+description = "Zero-dependency prototype of the Rush package versioning system, resolver, and ModuleBundle builder"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "rush_pkg"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rush-pkg"
+path = "src/bin/rush-pkg.rs"
+
+[[bench]]
+name = "pkg_bench"
+harness = false
+
+[dependencies]

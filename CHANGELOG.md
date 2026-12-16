@@ -6,6 +6,16 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [rush-v0.2.0] - 2026-12-17
+
+### Added
+
+- `rush-pkg` `0.2.0`: Git-native monorepo resolution, Sparse Registry (`RPKG1` + hash-chained transparency log), machine-checked SemVer (`surface.rs`), early-cutoff build cache (`cache.rs`), host capability filtering, and `release`/`build-plan`/`publish`/`registry verify` CLI.
+- `rush_json` `0.2.0`: zero-allocation RFC 8259 JSON tape/reader/writer and async/parallel NDJSON library (`packages/rush-json`).
+- `rush_lifecycle` `0.2.0`: `OnceCell<T>`, static/dynamic `Lazy`, thread-safe `SyncOnceInt`/`SyncOnceFloat`, and LIFO `Scope` + `Disposable` primitives (`packages/rush-lifecycle`).
+- `rush_serde_codegen` `0.2.0`: compile-time serde codegen library and CLI (`packages/rush-serde-codegen`).
+- `rush_yaml` `0.2.0`: YAML 1.2 parser/writer library and benchmarks for Rush (`packages/rush-yaml`).
+
 ### Changed
 
 - Forma indexes scalar keys for `unique` and `groupBy` while retaining first-seen

@@ -1,0 +1,8 @@
+[package]
+name = "rush_serde_codegen_cli"
+version = "0.2.0"
+rush = "^0.1.0"
+kind = "bin"
+
+[dependencies]
+rush_serde_codegen = { path = ".." }
