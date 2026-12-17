@@ -45,7 +45,7 @@ pub use git::{
 pub use hash::{ContentHash, HashParseError, Sha256, hash_bytes, hash_source_tree};
 pub use manifest::{
     DependencySpec, LockedDep, LockedPackage, Lockfile, ManifestError, PackageManifest, ParseError,
-    PolicyConfig, parse_duration_secs, parse_workspace_members,
+    PolicyConfig, RegistryConfig, parse_duration_secs, parse_workspace_members,
 };
 pub use ops::{
     AddDepSpec, LocalAndCasIndex, OpsError, ProjectPaths, ReleasePlanEntry, ReleasePlanReport,
@@ -57,11 +57,15 @@ pub use ops::{
     verify_project_with_options,
 };
 pub use registry::{
-    PublishReport, RegistryError, SparseRegistry, TransparencyLogEntry, TransparencyLogReport,
+    HttpCacheStatus, HttpSparseRegistry, PublishReport, RegistryEndpoint, RegistryError,
+    ScopedRegistryRouter, SparseRegistry, TransparencyLogEntry, TransparencyLogReport,
 };
 pub use resolver::{
     Advisory, CapabilityAuditEntry, DependencyPath, InMemoryIndex, IndexEntry, PackageIndex,
     ResolveError, ResolveMode, ResolveOptions, ResolvedGraph, ResolvedPackage, resolve,
 };
 pub use store::{CasStore, GcReport, StoreError, VendorReport, read_dir_tree};
-pub use surface::{extract_api_snapshot, extract_api_snapshot_from_source};
+pub use surface::{
+    DiscoveredModule, SubmoduleDecl, SubmoduleError, discover_package_modules,
+    extract_api_snapshot, extract_api_snapshot_from_source, parse_submodule_decls,
+};

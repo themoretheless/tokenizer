@@ -6,6 +6,7 @@ use std::fmt;
 use crate::core::{ApiEpoch, Capability, CapabilitySet, PackageId, Version};
 use crate::hash::{ContentHash, hash_source_tree};
 use crate::resolver::ResolvedGraph;
+use crate::surface::{SubmoduleError as SurfaceSubmoduleError, discover_package_modules};
 
 /// Globally unique key identifying a module inside a [`ModuleBundle`].
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -56,6 +57,8 @@ pub struct BundledPackage {
     pub capabilities: CapabilitySet,
     /// Entry module key.
     pub entry: ModuleKey,
+    /// Publicly exported submodule namespaces (`"scope"` / `"lazy.sync"` -> `ModuleKey`).
+    pub public_submodules: BTreeMap<String, ModuleKey>,
 }
 
 /// Self-contained, tamper-verified module graph ready for Rush `Program::instantiate`
@@ -145,6 +148,22 @@ pub enum BundleError {
         /// Relative path inside the package.
         path: String,
     },
+    /// Submodule discovery failed (`MissingFile`, `AmbiguousFile`, `InvalidName`, or `Cycle`).
+    SubmoduleError {
+        /// Package identifier.
+        package: PackageId,
+        /// Underlying submodule discovery failure.
+        error: SurfaceSubmoduleError,
+    },
+    /// A direct `mod <name>` declaration collided with an external dependency alias in the same module.
+    ImportNameCollision {
+        /// Package identifier.
+        package: PackageId,
+        /// Relative path of the module declaring the submodule.
+        module: String,
+        /// Colliding identifier.
+        name: String,
+    },
 }
 
 impl fmt::Display for BundleError {
@@ -168,6 +187,17 @@ impl fmt::Display for BundleError {
             Self::InvalidUtf8 { package, path } => {
                 write!(f, "non-UTF-8 source file '{path}' in {package}")
             }
+            Self::SubmoduleError { package, error } => {
+                write!(f, "submodule error in {package}: {error}")
+            }
+            Self::ImportNameCollision {
+                package,
+                module,
+                name,
+            } => write!(
+                f,
+                "submodule '{name}' in {package}:{module} collides with an external dependency alias"
+            ),
         }
     }
 }
@@ -297,15 +327,21 @@ impl ModuleBundle {
             verify_external_trees_seq(&external_keys, graph, &loaded_trees)?;
         }
 
-        // 3. Assemble sealed package metadata and strictly isolated per-module import maps.
+        // 3. Discover submodules & build sealed package metadata first so dependents see `public_submodules`.
+        struct PkgSubmoduleMaps {
+            all_submodules: BTreeMap<String, ModuleKey>,
+            children_by_rel_path: BTreeMap<String, Vec<(String, ModuleKey)>>,
+        }
+        let mut sub_maps_by_pkg: BTreeMap<(PackageId, ApiEpoch), PkgSubmoduleMaps> =
+            BTreeMap::new();
+
         for (pkg_key, resolved) in &graph.packages {
             let is_root = pkg_key == &root_key;
-            let owned_ext_files = if is_root {
-                None
+            let files_ref = if is_root {
+                root_files
             } else {
-                Some(loaded_trees.remove(pkg_key).expect("loaded above"))
+                loaded_trees.get(pkg_key).expect("loaded above")
             };
-            let files_ref = owned_ext_files.as_ref().unwrap_or(root_files);
 
             if !files_ref.contains_key(&resolved.entry) {
                 return Err(BundleError::MissingEntrypoint {
@@ -323,17 +359,44 @@ impl ModuleBundle {
                 root_entry = Some(entry_key.clone());
             }
 
-            let mut import_map = BTreeMap::new();
-            for (alias, (dep_id, dep_epoch, _)) in &resolved.direct_deps {
-                let dep_pkg = &graph.packages[&(dep_id.clone(), *dep_epoch)];
-                import_map.insert(
-                    alias.clone(),
-                    ModuleKey {
-                        package: dep_pkg.id.clone(),
-                        epoch: dep_pkg.epoch,
-                        rel_path: dep_pkg.entry.clone(),
-                    },
-                );
+            let discovered = discover_package_modules(&resolved.entry, files_ref).map_err(|e| {
+                BundleError::SubmoduleError {
+                    package: resolved.id.clone(),
+                    error: e,
+                }
+            })?;
+
+            let mut all_submodules = BTreeMap::new();
+            let mut public_submodules = BTreeMap::new();
+            for m in &discovered {
+                if m.module_path.is_empty() {
+                    continue;
+                }
+                let mod_key = ModuleKey {
+                    package: resolved.id.clone(),
+                    epoch: resolved.epoch,
+                    rel_path: m.rel_path.clone(),
+                };
+                if m.is_public {
+                    public_submodules.insert(m.module_path.clone(), mod_key.clone());
+                }
+                all_submodules.insert(m.module_path.clone(), mod_key);
+            }
+
+            let mut children_by_rel_path = BTreeMap::new();
+            for m in &discovered {
+                let mut direct_children = Vec::with_capacity(m.children.len());
+                for c in &m.children {
+                    let full_child_path = if m.module_path.is_empty() {
+                        c.name.clone()
+                    } else {
+                        format!("{}.{}", m.module_path, c.name)
+                    };
+                    if let Some(target_key) = all_submodules.get(&full_child_path) {
+                        direct_children.push((c.name.clone(), target_key.clone()));
+                    }
+                }
+                children_by_rel_path.insert(m.rel_path.clone(), direct_children);
             }
 
             let computed_hash = if is_root {
@@ -354,58 +417,79 @@ impl ModuleBundle {
                     transactional: resolved.transactional,
                     capabilities: resolved.capabilities.clone(),
                     entry: entry_key,
+                    public_submodules,
                 },
             );
+            sub_maps_by_pkg.insert(
+                pkg_key.clone(),
+                PkgSubmoduleMaps {
+                    all_submodules,
+                    children_by_rel_path,
+                },
+            );
+        }
 
-            if let Some(ext_files) = owned_ext_files {
-                for (rel_path, bytes) in ext_files {
-                    if !rel_path.ends_with(".r") {
-                        continue;
-                    }
-                    let source =
-                        String::from_utf8(bytes).map_err(|_| BundleError::InvalidUtf8 {
-                            package: resolved.id.clone(),
-                            path: rel_path.clone(),
-                        })?;
-                    let mod_key = ModuleKey {
-                        package: resolved.id.clone(),
-                        epoch: resolved.epoch,
-                        rel_path,
-                    };
-                    modules.insert(
-                        mod_key.clone(),
-                        BundledModule {
-                            key: mod_key,
-                            source,
-                            imports: import_map.clone(),
-                        },
-                    );
-                }
+        // 4. Populate strictly isolated per-module import maps (`alias`, `alias.submod`, `self.submod`, direct `mod` child).
+        for (pkg_key, resolved) in &graph.packages {
+            let is_root = pkg_key == &root_key;
+            let owned_ext_files = if is_root {
+                None
             } else {
-                for (rel_path, bytes) in root_files {
-                    if !rel_path.ends_with(".r") {
-                        continue;
-                    }
-                    let source = std::str::from_utf8(bytes)
-                        .map_err(|_| BundleError::InvalidUtf8 {
-                            package: resolved.id.clone(),
-                            path: rel_path.clone(),
-                        })?
-                        .to_string();
-                    let mod_key = ModuleKey {
-                        package: resolved.id.clone(),
-                        epoch: resolved.epoch,
-                        rel_path: rel_path.clone(),
-                    };
-                    modules.insert(
-                        mod_key.clone(),
-                        BundledModule {
-                            key: mod_key,
-                            source,
-                            imports: import_map.clone(),
-                        },
-                    );
+                Some(loaded_trees.remove(pkg_key).expect("loaded above"))
+            };
+            let files_ref = owned_ext_files.as_ref().unwrap_or(root_files);
+            let sub_maps = &sub_maps_by_pkg[pkg_key];
+
+            let mut base_imports = BTreeMap::new();
+            for (alias, (dep_id, dep_epoch, _)) in &resolved.direct_deps {
+                let dep_pkg = &packages[&(dep_id.clone(), *dep_epoch)];
+                base_imports.insert(alias.clone(), dep_pkg.entry.clone());
+                for (sub_path, sub_key) in &dep_pkg.public_submodules {
+                    base_imports.insert(format!("{alias}.{sub_path}"), sub_key.clone());
                 }
+            }
+            for (sub_path, sub_key) in &sub_maps.all_submodules {
+                base_imports.insert(format!("self.{sub_path}"), sub_key.clone());
+            }
+
+            for (rel_path, bytes) in files_ref {
+                if !rel_path.ends_with(".r") {
+                    continue;
+                }
+                let source = std::str::from_utf8(bytes)
+                    .map_err(|_| BundleError::InvalidUtf8 {
+                        package: resolved.id.clone(),
+                        path: rel_path.clone(),
+                    })?
+                    .to_string();
+
+                let mut mod_imports = base_imports.clone();
+                if let Some(direct_children) = sub_maps.children_by_rel_path.get(rel_path) {
+                    for (child_name, child_key) in direct_children {
+                        if mod_imports.contains_key(child_name) {
+                            return Err(BundleError::ImportNameCollision {
+                                package: resolved.id.clone(),
+                                module: rel_path.clone(),
+                                name: child_name.clone(),
+                            });
+                        }
+                        mod_imports.insert(child_name.clone(), child_key.clone());
+                    }
+                }
+
+                let mod_key = ModuleKey {
+                    package: resolved.id.clone(),
+                    epoch: resolved.epoch,
+                    rel_path: rel_path.clone(),
+                };
+                modules.insert(
+                    mod_key.clone(),
+                    BundledModule {
+                        key: mod_key,
+                        source,
+                        imports: mod_imports,
+                    },
+                );
             }
         }
 
@@ -420,6 +504,27 @@ impl ModuleBundle {
     /// Resolves `alias` strictly within the direct import map of module `from`.
     pub fn resolve_import(&self, from: &ModuleKey, alias: &str) -> Option<&ModuleKey> {
         self.modules.get(from)?.imports.get(alias)
+    }
+
+    /// Returns the public submodule map (`submodule_path -> ModuleKey`) for `(pkg, epoch)`.
+    pub fn public_submodules(
+        &self,
+        pkg: &PackageId,
+        epoch: ApiEpoch,
+    ) -> Option<&BTreeMap<String, ModuleKey>> {
+        self.packages
+            .get(&(pkg.clone(), epoch))
+            .map(|p| &p.public_submodules)
+    }
+
+    /// Resolves a public submodule path (e.g. `"scope"` or `"lazy.sync"`) inside `(pkg, epoch)`.
+    pub fn resolve_submodule(
+        &self,
+        pkg: &PackageId,
+        epoch: ApiEpoch,
+        submodule_path: &str,
+    ) -> Option<&ModuleKey> {
+        self.public_submodules(pkg, epoch)?.get(submodule_path)
     }
 
     /// Returns the granted capability set for `(pkg, epoch)` to filter host registrations.
@@ -609,5 +714,187 @@ mod tests {
         assert_eq!(net_allowed, vec![&"http_get", &"now_ms"]);
         assert!(bundle.is_capability_allowed(&net_id, e1, &regs[0].0));
         assert!(!bundle.is_capability_allowed(&net_id, e1, &regs[1].0));
+    }
+
+    #[test]
+    fn resolves_public_submodules_and_isolates_private_submodules() {
+        let lifecycle_id: PackageId = "@std/lifecycle".parse().unwrap();
+        let root_id: PackageId = "@app/service".parse().unwrap();
+        let e1 = ApiEpoch::Major(1);
+        let v1 = Version::new(1, 0, 0);
+
+        let lifecycle_files = BTreeMap::from([
+            (
+                "src/lib.r".to_string(),
+                b"pub mod scope\npub mod lazy\nmod internal\nexport fn init() {}".to_vec(),
+            ),
+            ("src/scope.r".to_string(), b"pub fn create() {}".to_vec()),
+            ("src/lazy/mod.r".to_string(), b"pub mod sync\n".to_vec()),
+            ("src/lazy/sync.r".to_string(), b"pub fn once() {}".to_vec()),
+            ("src/internal.r".to_string(), b"pub fn secret() {}".to_vec()),
+        ]);
+        let lifecycle_hash = crate::hash::hash_source_tree(&lifecycle_files);
+
+        let mut sources = InMemorySourceProvider::new();
+        sources.insert(lifecycle_id.clone(), v1.clone(), lifecycle_files);
+
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(
+            (lifecycle_id.clone(), e1),
+            ResolvedPackage {
+                id: lifecycle_id.clone(),
+                version: v1.clone(),
+                epoch: e1,
+                source: "workspace".to_string(),
+                content_hash: lifecycle_hash,
+                api_hash: hash_bytes("a", b"lc"),
+                state_epoch: 1,
+                transactional: true,
+                singleton: false,
+                entry: "src/lib.r".to_string(),
+                capabilities: CapabilitySet::new(),
+                direct_deps: BTreeMap::new(),
+            },
+        );
+        pkgs.insert(
+            (root_id.clone(), e1),
+            ResolvedPackage {
+                id: root_id.clone(),
+                version: v1.clone(),
+                epoch: e1,
+                source: "workspace".to_string(),
+                content_hash: hash_bytes("c", b"root"),
+                api_hash: hash_bytes("a", b"root"),
+                state_epoch: 1,
+                transactional: true,
+                singleton: false,
+                entry: "src/main.r".to_string(),
+                capabilities: CapabilitySet::new(),
+                direct_deps: BTreeMap::from([(
+                    "lifecycle".to_string(),
+                    (lifecycle_id.clone(), e1, false),
+                )]),
+            },
+        );
+
+        let graph = ResolvedGraph {
+            root_id: root_id.clone(),
+            root_epoch: e1,
+            packages: pkgs,
+            paths: BTreeMap::new(),
+            capability_audit: vec![],
+        };
+        let root_files = BTreeMap::from([(
+            "src/main.r".to_string(),
+            b"use lifecycle.scope\nfn main() {}".to_vec(),
+        )]);
+
+        let bundle = ModuleBundle::build(&graph, &root_files, &sources).unwrap();
+        let root_mod = ModuleKey {
+            package: root_id.clone(),
+            epoch: e1,
+            rel_path: "src/main.r".to_string(),
+        };
+        assert_eq!(
+            bundle
+                .resolve_import(&root_mod, "lifecycle")
+                .map(|k| k.rel_path.as_str()),
+            Some("src/lib.r")
+        );
+        assert_eq!(
+            bundle
+                .resolve_import(&root_mod, "lifecycle.scope")
+                .map(|k| k.rel_path.as_str()),
+            Some("src/scope.r")
+        );
+        assert_eq!(
+            bundle
+                .resolve_import(&root_mod, "lifecycle.lazy")
+                .map(|k| k.rel_path.as_str()),
+            Some("src/lazy/mod.r")
+        );
+        assert_eq!(
+            bundle
+                .resolve_import(&root_mod, "lifecycle.lazy.sync")
+                .map(|k| k.rel_path.as_str()),
+            Some("src/lazy/sync.r")
+        );
+        // Private submodule must NOT be exposed externally.
+        assert_eq!(bundle.resolve_import(&root_mod, "lifecycle.internal"), None);
+        assert_eq!(
+            bundle
+                .resolve_submodule(&lifecycle_id, e1, "lazy.sync")
+                .map(|k| k.rel_path.as_str()),
+            Some("src/lazy/sync.r")
+        );
+        assert_eq!(
+            bundle.resolve_submodule(&lifecycle_id, e1, "internal"),
+            None
+        );
+
+        // Modules inside `@std/lifecycle` can access both public and private submodules via `self.*` and direct child names.
+        let lc_entry = ModuleKey {
+            package: lifecycle_id.clone(),
+            epoch: e1,
+            rel_path: "src/lib.r".to_string(),
+        };
+        let lc_lazy = ModuleKey {
+            package: lifecycle_id,
+            epoch: e1,
+            rel_path: "src/lazy/mod.r".to_string(),
+        };
+        assert_eq!(
+            bundle
+                .resolve_import(&lc_entry, "self.internal")
+                .map(|k| k.rel_path.as_str()),
+            Some("src/internal.r")
+        );
+        assert_eq!(
+            bundle
+                .resolve_import(&lc_entry, "scope")
+                .map(|k| k.rel_path.as_str()),
+            Some("src/scope.r")
+        );
+        assert_eq!(
+            bundle
+                .resolve_import(&lc_lazy, "sync")
+                .map(|k| k.rel_path.as_str()),
+            Some("src/lazy/sync.r")
+        );
+        assert_eq!(
+            bundle
+                .resolve_import(&lc_lazy, "self.scope")
+                .map(|k| k.rel_path.as_str()),
+            Some("src/scope.r")
+        );
+
+        // Collision between `mod lifecycle` inside root and external dep alias `lifecycle`.
+        let collision_files = BTreeMap::from([
+            (
+                "src/main.r".to_string(),
+                b"mod lifecycle\nfn main() {}".to_vec(),
+            ),
+            ("src/lifecycle.r".to_string(), b"pub fn x() {}".to_vec()),
+        ]);
+        let err = ModuleBundle::build(&graph, &collision_files, &sources).unwrap_err();
+        assert!(matches!(
+            err,
+            BundleError::ImportNameCollision { name, .. } if name == "lifecycle"
+        ));
+
+        // Ambiguous `<name>.r` and `<name>/mod.r` fails bundle build cleanly.
+        let ambiguous_files = BTreeMap::from([
+            ("src/main.r".to_string(), b"mod dup\nfn main() {}".to_vec()),
+            ("src/dup.r".to_string(), b"".to_vec()),
+            ("src/dup/mod.r".to_string(), b"".to_vec()),
+        ]);
+        let err = ModuleBundle::build(&graph, &ambiguous_files, &sources).unwrap_err();
+        assert!(matches!(
+            err,
+            BundleError::SubmoduleError {
+                error: SurfaceSubmoduleError::AmbiguousFile { .. },
+                ..
+            }
+        ));
     }
 }

@@ -10,9 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rush_pkg::{
     AddDepSpec, BuildKeyConfig, BumpKind, GitOid, GitRef, GitUrl, LocalAndCasIndex, Lockfile,
-    OpsError, PackageBuildAction, PackageId, PackageManifest, ProjectPaths, ResolveMode,
-    ResolveOptions, SemverCheckReport, SparseRegistry, SyncOptions, UpdateOptions, VerifyOptions,
-    Version, VersionReq, add_dependency, build_plan_project, bundle_project,
+    OpsError, PackageBuildAction, PackageId, PackageManifest, ProjectPaths, RegistryEndpoint,
+    ResolveMode, ResolveOptions, SemverCheckReport, SparseRegistry, SyncOptions, UpdateOptions,
+    VerifyOptions, Version, VersionReq, add_dependency, build_plan_project, bundle_project,
     check_semver_against_git_tag, check_semver_dirs, check_workspace, format_bundle_manifest,
     gc_project, init_project, list_workspace_packages, plan_or_apply_release, resolve,
     sync_project, update_project, vendor_project, verify_project_with_options,
@@ -138,7 +138,7 @@ fn run() -> Result<(), String> {
         "release" => cmd_release(&paths, args),
         "build-plan" => cmd_build_plan(&paths, &globals.lang, globals.now_secs, args),
         "publish" => cmd_publish(&paths, globals.now_secs, args),
-        "registry" => cmd_registry(args),
+        "registry" => cmd_registry(&paths, args),
         "vendor" => cmd_vendor(&paths, args),
         "gc" => cmd_gc(&paths, args),
         "bundle" => cmd_bundle(&paths, &globals.lang, globals.now_secs, args),
@@ -178,7 +178,7 @@ COMMANDS:
   release [--subdir <path>] [--apply] [--sign]
   build-plan [--offline]
   publish --registry <dir> [--version <ver>]
-  registry verify --registry <dir>
+  registry verify --registry <dir|url>
   vendor [--out <dir>]   Default output: <manifest-dir>/vendor
   gc
   bundle [--offline] [-o <path>]"
@@ -903,32 +903,37 @@ fn cmd_publish(paths: &ProjectPaths, now_secs: u64, args: &[String]) -> Result<(
     Ok(())
 }
 
-fn cmd_registry(args: &[String]) -> Result<(), String> {
+fn cmd_registry(paths: &ProjectPaths, args: &[String]) -> Result<(), String> {
     let Some(sub) = args.first().map(String::as_str) else {
-        return Err("usage: rush-pkg registry verify --registry <dir>".to_string());
+        return Err("usage: rush-pkg registry verify --registry <dir|url>".to_string());
     };
     if sub != "verify" {
         return Err(format!(
             "unknown `registry` subcommand '{sub}' (expected `verify`)"
         ));
     }
-    let mut reg_dir: Option<PathBuf> = None;
+    let mut reg_spec: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--registry" => {
                 i += 1;
-                let v = args.get(i).ok_or("--registry requires a directory path")?;
-                reg_dir = Some(PathBuf::from(v));
+                let v = args
+                    .get(i)
+                    .ok_or("--registry requires a directory path or registry URL")?;
+                reg_spec = Some(v.clone());
             }
             other => return Err(format!("unknown option '{other}' for `registry verify`")),
         }
         i += 1;
     }
-    let reg_dir =
-        reg_dir.ok_or_else(|| "usage: rush-pkg registry verify --registry <dir>".to_string())?;
-    let reg = SparseRegistry::new(reg_dir);
-    let rep = reg.verify_transparency_log().map_err(|e| e.to_string())?;
+    let reg_spec = reg_spec
+        .ok_or_else(|| "usage: rush-pkg registry verify --registry <dir|url>".to_string())?;
+    let endpoint = RegistryEndpoint::parse(&reg_spec, paths.cache_dir.join("registry-cache"))
+        .map_err(|e| e.to_string())?;
+    let rep = endpoint
+        .verify_transparency_log()
+        .map_err(|e| e.to_string())?;
     let head = rep
         .head_hash
         .map_or_else(|| "<empty>".to_string(), |h| h.to_string());

@@ -135,6 +135,57 @@ pub fn parse_duration_secs(raw: &str) -> Result<u64, String> {
         .map_err(|_| format!("duration '{raw}' must end with s, m, h, or d"))
 }
 
+fn validate_registry_spec(spec: &str, line: usize) -> Result<(), ParseError> {
+    if spec.is_empty() {
+        return Err(ParseError::new(line, "registry endpoint cannot be empty"));
+    }
+    if spec.starts_with('-') {
+        return Err(ParseError::new(
+            line,
+            format!("registry endpoint '{spec}' cannot start with '-'"),
+        ));
+    }
+    if spec
+        .chars()
+        .any(|c| c.is_control() || c.is_ascii_whitespace())
+    {
+        return Err(ParseError::new(
+            line,
+            format!("registry endpoint '{spec}' cannot contain whitespace or control characters"),
+        ));
+    }
+    Ok(())
+}
+
+fn is_valid_scope_key(scope: &str) -> bool {
+    let bytes = scope.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_lowercase() || bytes[bytes.len() - 1] == b'-' {
+        return false;
+    }
+    if scope.contains("--") {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// Root-level `[registries]` routing configuration (`default` and per-scope overrides).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegistryConfig {
+    /// Default sparse registry URL (`http://`/`https://`) or local directory / `file://` path.
+    pub default: Option<String>,
+    /// Scoped registry overrides keyed by normalized scope name without leading `@`.
+    pub scoped: BTreeMap<String, String>,
+}
+
+impl RegistryConfig {
+    /// Returns `true` if neither `default` nor any scoped registry is configured.
+    pub fn is_empty(&self) -> bool {
+        self.default.is_none() && self.scoped.is_empty()
+    }
+}
+
 /// Parsed representation of a `rush.pkg` manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageManifest {
@@ -176,6 +227,8 @@ pub struct PackageManifest {
     pub grants: BTreeMap<PackageId, CapabilitySet>,
     /// Local path overrides (root only).
     pub overrides: BTreeMap<PackageId, String>,
+    /// Sparse/HTTP registry routing configuration (root only).
+    pub registries: RegistryConfig,
     has_root_only_sections: bool,
 }
 
@@ -371,6 +424,42 @@ impl PackageManifest {
             }
         }
 
+        let mut registries = RegistryConfig::default();
+        if let Some(reg_table) = doc.tables.get("registries") {
+            has_root_only_sections = true;
+            for (reg_key, val) in reg_table {
+                let endpoint = val
+                    .as_str()
+                    .ok_or_else(|| {
+                        ParseError::new(
+                            val.line,
+                            "registries value must be a URL or directory string",
+                        )
+                    })?
+                    .trim()
+                    .to_string();
+                validate_registry_spec(&endpoint, val.line)?;
+                if reg_key == "default" {
+                    registries.default = Some(endpoint);
+                } else {
+                    let scope = reg_key.strip_prefix('@').unwrap_or(reg_key.as_str());
+                    if !is_valid_scope_key(scope) {
+                        return Err(ParseError::new(
+                            val.line,
+                            format!("invalid registry scope key '{reg_key}'"),
+                        ));
+                    }
+                    if registries.scoped.contains_key(scope) {
+                        return Err(ParseError::new(
+                            val.line,
+                            format!("duplicate registry scope '@{scope}'"),
+                        ));
+                    }
+                    registries.scoped.insert(scope.to_string(), endpoint);
+                }
+            }
+        }
+
         Ok(Self {
             name,
             version,
@@ -391,6 +480,7 @@ impl PackageManifest {
             policy,
             grants,
             overrides,
+            registries,
             has_root_only_sections,
         })
     }
@@ -423,7 +513,7 @@ impl PackageManifest {
 
         if !is_root && self.has_root_only_sections {
             errors.push(ManifestError::new(
-                "library manifests cannot declare [workspace], [policy], [grants], or [overrides]",
+                "library manifests cannot declare [workspace], [policy], [grants], [overrides], or [registries]",
             ));
         }
 
@@ -1460,5 +1550,59 @@ version = "1.0.0"
             errs.iter()
                 .any(|e| e.message.contains("must use SemVer version tags"))
         );
+    }
+
+    #[test]
+    fn parses_registries_section_and_rejects_in_library() {
+        let root_src = r#"
+[package]
+name = "@app/demo"
+version = "0.1.0"
+
+[dependencies]
+"@std/math" = "1.0.0"
+"@corp/utils" = "1.0.0"
+
+[registries]
+default = "https://pkg.rush-lang.org/"
+"@corp" = "http://127.0.0.1:8080/corp"
+"#;
+        let m = PackageManifest::parse(root_src).unwrap();
+        assert!(m.validate(true).is_ok());
+        assert_eq!(
+            m.registries.default.as_deref(),
+            Some("https://pkg.rush-lang.org/")
+        );
+        assert_eq!(
+            m.registries.scoped.get("corp").map(String::as_str),
+            Some("http://127.0.0.1:8080/corp")
+        );
+
+        let lib_src = r#"
+[package]
+name = "@lib/bad"
+version = "1.0.0"
+
+[registries]
+default = "https://pkg.rush-lang.org"
+"#;
+        let lib_m = PackageManifest::parse(lib_src).unwrap();
+        assert!(lib_m.validate(false).is_err());
+
+        let bad_url = r#"
+[package]
+name = "@app/demo"
+[registries]
+default = "--option-inject"
+"#;
+        assert!(PackageManifest::parse(bad_url).is_err());
+
+        let bad_scope = r#"
+[package]
+name = "@app/demo"
+[registries]
+"@Bad_Scope" = "https://example.com"
+"#;
+        assert!(PackageManifest::parse(bad_scope).is_err());
     }
 }

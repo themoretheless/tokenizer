@@ -11,8 +11,378 @@ use crate::api::{ApiSnapshot, ExportedItem, FieldSpec, NominalTypeId, ParamSpec,
 use crate::core::{ApiEpoch, PackageId};
 use crate::manifest::PackageManifest;
 
+/// Declaration of a direct submodule (`mod name` / `pub mod name`) inside a Rush file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmoduleDecl {
+    /// Submodule identifier (e.g. `"scope"` or `"sync"`).
+    pub name: String,
+    /// Whether this submodule is publicly re-exported outside the package (`pub mod` / `export mod` / `export name`).
+    pub is_public: bool,
+}
+
+/// Discovered module in a package's file tree starting from its entrypoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredModule {
+    /// Dot-separated submodule path relative to package root (`""` for entrypoint, `"scope"`, `"lazy.sync"`).
+    pub module_path: String,
+    /// Normalized relative path inside the package (e.g. `"src/lib.r"`, `"src/lazy/mod.r"`).
+    pub rel_path: String,
+    /// Effective visibility from package root (`parent.is_public && decl.is_public`).
+    pub is_public: bool,
+    /// Direct `mod` / `pub mod` children declared inside this module.
+    pub children: Vec<SubmoduleDecl>,
+}
+
+/// Error returned while discovering or validating submodules in a Rush package tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubmoduleError {
+    /// Submodule name failed identifier rules (`[a-z][a-z0-9_]*` and not reserved).
+    InvalidName {
+        /// Declaring module path.
+        parent: String,
+        /// Invalid submodule name.
+        name: String,
+    },
+    /// Declared submodule has neither `<name>.r` nor `<name>/mod.r`.
+    MissingFile {
+        /// Declaring module path.
+        parent: String,
+        /// Submodule name.
+        name: String,
+        /// Expected single-file module candidate path.
+        file_candidate: String,
+        /// Expected directory module candidate path.
+        dir_candidate: String,
+    },
+    /// Declared submodule has both `<name>.r` and `<name>/mod.r` present.
+    AmbiguousFile {
+        /// Declaring module path.
+        parent: String,
+        /// Submodule name.
+        name: String,
+        /// Conflicting single-file module path.
+        file_candidate: String,
+        /// Conflicting directory module path.
+        dir_candidate: String,
+    },
+    /// Submodule hierarchy formed a cycle pointing back to an already-visited file.
+    Cycle {
+        /// Relative module path forming the cycle.
+        path: String,
+    },
+}
+
+impl std::fmt::Display for SubmoduleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidName { parent, name } => {
+                write!(f, "invalid submodule name '{name}' declared in '{parent}'")
+            }
+            Self::MissingFile {
+                parent,
+                name,
+                file_candidate,
+                dir_candidate,
+            } => write!(
+                f,
+                "submodule '{name}' declared in '{parent}' not found (expected '{file_candidate}' or '{dir_candidate}')"
+            ),
+            Self::AmbiguousFile {
+                parent,
+                name,
+                file_candidate,
+                dir_candidate,
+            } => write!(
+                f,
+                "ambiguous submodule '{name}' declared in '{parent}': both '{file_candidate}' and '{dir_candidate}' exist"
+            ),
+            Self::Cycle { path } => {
+                write!(f, "cyclic submodule inclusion detected at '{path}'")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SubmoduleError {}
+
+fn is_valid_submodule_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    if !bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+    {
+        return false;
+    }
+    !matches!(
+        name,
+        "self" | "super" | "mod" | "lib" | "pub" | "export" | "import" | "use"
+    )
+}
+
+fn upsert_submodule_decl(out: &mut Vec<SubmoduleDecl>, name: String, is_public: bool) {
+    if let Some(existing) = out.iter_mut().find(|d| d.name == name) {
+        if is_public {
+            existing.is_public = true;
+        }
+    } else {
+        out.push(SubmoduleDecl { name, is_public });
+    }
+}
+
+/// Parses top-level `mod <name>`, `pub mod <name>`, `export mod <name>`, and
+/// `export <mod_name>` visibility upgrades from a Rush source file.
+pub fn parse_submodule_decls(source: &str) -> Vec<SubmoduleDecl> {
+    let tokens = tokenize(source);
+    let mut decls = Vec::new();
+    let mut exported_idents = BTreeSet::new();
+    let mut i = 0usize;
+
+    while i < tokens.len() {
+        match &tokens[i].kind {
+            TokKind::LBrace => {
+                let mut depth = 0usize;
+                while i < tokens.len() {
+                    match tokens[i].kind {
+                        TokKind::LBrace => depth += 1,
+                        TokKind::RBrace => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            TokKind::Ident(kw) if kw == "pub" => {
+                if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Ident(m)) if m == "mod")
+                    && let Some(TokKind::Ident(name)) = tokens.get(i + 2).map(|t| &t.kind)
+                {
+                    upsert_submodule_decl(&mut decls, name.clone(), true);
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+            }
+            TokKind::Ident(kw) if kw == "mod" => {
+                if let Some(TokKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
+                    upsert_submodule_decl(&mut decls, name.clone(), false);
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            TokKind::Ident(kw) if kw == "export" => {
+                i += 1;
+                if matches!(tokens.get(i).map(|t| &t.kind), Some(TokKind::Ident(m)) if m == "mod") {
+                    if let Some(TokKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
+                        upsert_submodule_decl(&mut decls, name.clone(), true);
+                        i += 2;
+                    }
+                    continue;
+                }
+                if matches!(
+                    tokens.get(i).map(|t| &t.kind),
+                    Some(TokKind::Ident(next))
+                        if matches!(
+                            next.as_str(),
+                            "fn" | "async" | "struct" | "enum" | "let" | "param" | "const"
+                        )
+                ) {
+                    continue;
+                }
+                while let Some(tok) = tokens.get(i) {
+                    match &tok.kind {
+                        TokKind::Newline | TokKind::Semi => {
+                            i += 1;
+                            break;
+                        }
+                        TokKind::Comma => i += 1,
+                        TokKind::Ident(name) => {
+                            exported_idents.insert(name.clone());
+                            i += 1;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+
+    for decl in &mut decls {
+        if exported_idents.contains(&decl.name) {
+            decl.is_public = true;
+        }
+    }
+    decls
+}
+
+fn child_base_dir(entry_rel_path: &str, parent_rel: &str) -> String {
+    if parent_rel == entry_rel_path || parent_rel == "mod.r" || parent_rel.ends_with("/mod.r") {
+        parent_rel
+            .rsplit_once('/')
+            .map(|(dir, _)| dir.to_string())
+            .unwrap_or_default()
+    } else if let Some(stem) = parent_rel.strip_suffix(".r") {
+        stem.to_string()
+    } else {
+        parent_rel
+            .rsplit_once('/')
+            .map(|(dir, _)| dir.to_string())
+            .unwrap_or_default()
+    }
+}
+
+fn discover_recursive(
+    entry_rel_path: &str,
+    rel_path: &str,
+    module_path: String,
+    is_public: bool,
+    files: &BTreeMap<String, Vec<u8>>,
+    visited: &mut BTreeSet<String>,
+    out: &mut Vec<DiscoveredModule>,
+) -> Result<(), SubmoduleError> {
+    let source = files
+        .get(rel_path)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .unwrap_or("");
+    let children = parse_submodule_decls(source);
+    let base_dir = child_base_dir(entry_rel_path, rel_path);
+
+    out.push(DiscoveredModule {
+        module_path: module_path.clone(),
+        rel_path: rel_path.to_string(),
+        is_public,
+        children: children.clone(),
+    });
+
+    for child in &children {
+        if !is_valid_submodule_name(&child.name) {
+            return Err(SubmoduleError::InvalidName {
+                parent: rel_path.to_string(),
+                name: child.name.clone(),
+            });
+        }
+        let file_candidate = if base_dir.is_empty() {
+            format!("{}.r", child.name)
+        } else {
+            format!("{base_dir}/{}.r", child.name)
+        };
+        let dir_candidate = if base_dir.is_empty() {
+            format!("{}/mod.r", child.name)
+        } else {
+            format!("{base_dir}/{}/mod.r", child.name)
+        };
+
+        let has_file = files.contains_key(&file_candidate);
+        let has_dir = files.contains_key(&dir_candidate);
+        let child_rel = match (has_file, has_dir) {
+            (true, true) => {
+                return Err(SubmoduleError::AmbiguousFile {
+                    parent: rel_path.to_string(),
+                    name: child.name.clone(),
+                    file_candidate,
+                    dir_candidate,
+                });
+            }
+            (false, false) => {
+                return Err(SubmoduleError::MissingFile {
+                    parent: rel_path.to_string(),
+                    name: child.name.clone(),
+                    file_candidate,
+                    dir_candidate,
+                });
+            }
+            (true, false) => file_candidate,
+            (false, true) => dir_candidate,
+        };
+
+        if !visited.insert(child_rel.clone()) {
+            return Err(SubmoduleError::Cycle { path: child_rel });
+        }
+
+        let child_mod_path = if module_path.is_empty() {
+            child.name.clone()
+        } else {
+            format!("{module_path}.{}", child.name)
+        };
+        discover_recursive(
+            entry_rel_path,
+            &child_rel,
+            child_mod_path,
+            is_public && child.is_public,
+            files,
+            visited,
+            out,
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Discovers the module tree rooted at `entry_rel_path` by following `mod` / `pub mod` declarations.
+pub fn discover_package_modules(
+    entry_rel_path: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<DiscoveredModule>, SubmoduleError> {
+    let Some(entry_bytes) = files.get(entry_rel_path) else {
+        return Ok(Vec::new());
+    };
+    if std::str::from_utf8(entry_bytes).is_err() {
+        return Ok(Vec::new());
+    }
+
+    let mut visited = BTreeSet::from([entry_rel_path.to_string()]);
+    let mut out = Vec::new();
+    discover_recursive(
+        entry_rel_path,
+        entry_rel_path,
+        String::new(),
+        true,
+        files,
+        &mut visited,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+fn extract_module_exports(
+    manifest: &PackageManifest,
+    epoch: ApiEpoch,
+    module_rel_path: &str,
+    source: &str,
+) -> BTreeMap<String, ExportedItem> {
+    let tokens = tokenize(source);
+    let mut parser = SurfaceParser {
+        src: source,
+        tokens: &tokens,
+        pos: 0,
+        manifest,
+        epoch,
+        module_rel_path,
+        declarations: BTreeMap::new(),
+        explicit_exports: BTreeSet::new(),
+    };
+    parser.parse_module();
+
+    parser
+        .declarations
+        .into_iter()
+        .filter(|(name, _)| parser.explicit_exports.contains(name))
+        .collect()
+}
+
 /// Extracts a canonical [`ApiSnapshot`] from a package's `manifest` and source `files` tree.
 ///
+/// Includes public submodules (`pub mod` / `export mod` / `export <submod>`) under
+/// dot-qualified keys (`"<submodule>.<item>"`), while excluding private submodules so
+/// changes inside private submodules preserve `api_hash` (early cutoff).
 /// If the entry module (`manifest.entry`) is absent or invalid UTF-8, returns an
 /// [`ApiSnapshot`] with empty exports and populated manifest metadata.
 pub fn extract_api_snapshot(
@@ -20,11 +390,33 @@ pub fn extract_api_snapshot(
     epoch: ApiEpoch,
     files: &BTreeMap<String, Vec<u8>>,
 ) -> ApiSnapshot {
-    let source = files
+    let entry_source = files
         .get(&manifest.entry)
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .unwrap_or("");
-    extract_api_snapshot_from_source(manifest, epoch, source)
+    let mut snapshot = extract_api_snapshot_from_source(manifest, epoch, entry_source);
+
+    if let Ok(discovered) = discover_package_modules(&manifest.entry, files) {
+        for module in discovered {
+            if module.module_path.is_empty() || !module.is_public {
+                continue;
+            }
+            let Some(sub_source) = files
+                .get(&module.rel_path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            else {
+                continue;
+            };
+            let sub_exports = extract_module_exports(manifest, epoch, &module.rel_path, sub_source);
+            for (name, item) in sub_exports {
+                snapshot
+                    .exports
+                    .insert(format!("{}.{}", module.module_path, name), item);
+            }
+        }
+    }
+
+    snapshot
 }
 
 /// Extracts a canonical [`ApiSnapshot`] directly from the entry module's Rush source text.
@@ -47,23 +439,7 @@ pub fn extract_api_snapshot_from_source(
         })
         .collect();
 
-    let tokens = tokenize(entry_source);
-    let mut parser = SurfaceParser {
-        src: entry_source,
-        tokens: &tokens,
-        pos: 0,
-        manifest,
-        epoch,
-        declarations: BTreeMap::new(),
-        explicit_exports: BTreeSet::new(),
-    };
-    parser.parse_module();
-
-    let exports = parser
-        .declarations
-        .into_iter()
-        .filter(|(name, _)| parser.explicit_exports.contains(name))
-        .collect();
+    let exports = extract_module_exports(manifest, epoch, &manifest.entry, entry_source);
 
     ApiSnapshot {
         package: manifest.name.clone(),
@@ -302,6 +678,7 @@ struct SurfaceParser<'a> {
     pos: usize,
     manifest: &'a PackageManifest,
     epoch: ApiEpoch,
+    module_rel_path: &'a str,
     declarations: BTreeMap<String, ExportedItem>,
     explicit_exports: BTreeSet<String>,
 }
@@ -345,6 +722,17 @@ impl<'a> SurfaceParser<'a> {
                 break;
             };
             match &tok.kind {
+                TokKind::Ident(kw) if kw == "pub" => {
+                    self.pos += 1;
+                    self.parse_pub();
+                }
+                TokKind::Ident(kw) if kw == "mod" => {
+                    self.pos += 1;
+                    let _ = self.consume_ident_str();
+                    if matches!(self.peek().map(|t| &t.kind), Some(TokKind::Semi)) {
+                        self.pos += 1;
+                    }
+                }
                 TokKind::Ident(kw) if kw == "export" => {
                     self.pos += 1;
                     self.parse_export();
@@ -379,33 +767,60 @@ impl<'a> SurfaceParser<'a> {
         }
     }
 
-    fn parse_export(&mut self) {
+    fn parse_pub(&mut self) {
+        if self.matches_ident("mod") {
+            self.pos += 1;
+            let _ = self.consume_ident_str();
+            if matches!(self.peek().map(|t| &t.kind), Some(TokKind::Semi)) {
+                self.pos += 1;
+            }
+            return;
+        }
+        self.parse_exported_decl();
+    }
+
+    fn parse_exported_decl(&mut self) -> bool {
         if self.matches_ident("async") || self.matches_ident("fn") {
             if let Some((name, item)) = self.parse_fn() {
                 self.explicit_exports.insert(name.clone());
                 self.declarations.insert(name, item);
             }
-            return;
+            return true;
         }
         if self.matches_ident("struct") {
             if let Some((name, item)) = self.parse_struct() {
                 self.explicit_exports.insert(name.clone());
                 self.declarations.insert(name, item);
             }
-            return;
+            return true;
         }
         if self.matches_ident("enum") {
             if let Some((name, item)) = self.parse_enum() {
                 self.explicit_exports.insert(name.clone());
                 self.declarations.insert(name, item);
             }
-            return;
+            return true;
         }
         if self.matches_ident("let") || self.matches_ident("param") || self.matches_ident("const") {
             if let Some((name, item)) = self.parse_binding_decl() {
                 self.explicit_exports.insert(name.clone());
                 self.declarations.insert(name, item);
             }
+            return true;
+        }
+        false
+    }
+
+    fn parse_export(&mut self) {
+        if self.matches_ident("mod") {
+            self.pos += 1;
+            let _ = self.consume_ident_str();
+            if matches!(self.peek().map(|t| &t.kind), Some(TokKind::Semi)) {
+                self.pos += 1;
+            }
+            return;
+        }
+        if self.parse_exported_decl() {
             return;
         }
 
@@ -663,14 +1078,22 @@ impl<'a> SurfaceParser<'a> {
     fn parse_type_ref(&mut self) -> Option<TypeRef> {
         let first = self.consume_ident_str()?;
         if matches!(self.peek().map(|t| &t.kind), Some(TokKind::Dot)) {
-            self.pos += 1;
-            if let Some(type_name) = self.consume_ident_str() {
+            let mut segments = vec![first];
+            while matches!(self.peek().map(|t| &t.kind), Some(TokKind::Dot)) {
+                self.pos += 1;
+                if let Some(seg) = self.consume_ident_str() {
+                    segments.push(seg);
+                } else {
+                    break;
+                }
+            }
+            if segments.len() >= 2 {
                 if let Some(dep) = self
                     .manifest
                     .public_dependencies
                     .iter()
                     .chain(self.manifest.dependencies.iter())
-                    .find(|d| d.alias == first)
+                    .find(|d| d.alias == segments[0])
                 {
                     let dep_epoch = dep
                         .req
@@ -678,20 +1101,33 @@ impl<'a> SurfaceParser<'a> {
                         .into_iter()
                         .next()
                         .unwrap_or(ApiEpoch::Major(1));
+                    let type_name = segments.last().cloned().unwrap_or_default();
+                    let module = if segments.len() == 2 {
+                        "src/lib.r".to_string()
+                    } else {
+                        format!("src/{}.r", segments[1..segments.len() - 1].join("/"))
+                    };
                     return Some(TypeRef::Nominal(NominalTypeId {
                         package: dep.package.clone(),
                         epoch: dep_epoch,
-                        module: "src/lib.r".to_string(),
+                        module,
                         name: type_name,
                     }));
                 }
                 return Some(TypeRef::Nominal(NominalTypeId {
                     package: self.manifest.name.clone(),
                     epoch: self.epoch,
-                    module: self.manifest.entry.clone(),
-                    name: format!("{first}.{type_name}"),
+                    module: self.module_rel_path.to_string(),
+                    name: segments.join("."),
                 }));
             }
+            let first = segments.into_iter().next().unwrap();
+            return Some(TypeRef::Nominal(NominalTypeId {
+                package: self.manifest.name.clone(),
+                epoch: self.epoch,
+                module: self.module_rel_path.to_string(),
+                name: first,
+            }));
         }
 
         if matches!(self.peek().map(|t| &t.kind), Some(TokKind::LBracket)) {
@@ -767,7 +1203,7 @@ impl<'a> SurfaceParser<'a> {
                     TypeRef::Nominal(NominalTypeId {
                         package: self.manifest.name.clone(),
                         epoch: self.epoch,
-                        module: self.manifest.entry.clone(),
+                        module: self.module_rel_path.to_string(),
                         name: first,
                     })
                 }
@@ -793,7 +1229,7 @@ impl<'a> SurfaceParser<'a> {
             _ => TypeRef::Nominal(NominalTypeId {
                 package: self.manifest.name.clone(),
                 epoch: self.epoch,
-                module: self.manifest.entry.clone(),
+                module: self.module_rel_path.to_string(),
                 name: first,
             }),
         })
@@ -1090,5 +1526,166 @@ export fn make_widget() -> internal.Widget {
             leaks[0].referenced_package,
             "@studio/internal".parse().unwrap()
         );
+    }
+
+    #[test]
+    fn discovers_file_and_dir_submodules_and_enforces_visibility_and_errors() {
+        let files = BTreeMap::from([
+            (
+                "src/lib.r".to_string(),
+                b"pub mod scope\npub mod lazy\nmod internal\n".to_vec(),
+            ),
+            ("src/scope.r".to_string(), b"pub fn create() {}".to_vec()),
+            ("src/lazy/mod.r".to_string(), b"pub mod sync\n".to_vec()),
+            ("src/lazy/sync.r".to_string(), b"pub fn once() {}".to_vec()),
+            (
+                "src/internal.r".to_string(),
+                b"pub mod hidden\npub fn secret() {}".to_vec(),
+            ),
+            (
+                "src/internal/hidden.r".to_string(),
+                b"pub fn buried() {}".to_vec(),
+            ),
+        ]);
+
+        let discovered = discover_package_modules("src/lib.r", &files).unwrap();
+        let summary: Vec<(&str, &str, bool)> = discovered
+            .iter()
+            .map(|m| (m.module_path.as_str(), m.rel_path.as_str(), m.is_public))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("", "src/lib.r", true),
+                ("scope", "src/scope.r", true),
+                ("lazy", "src/lazy/mod.r", true),
+                ("lazy.sync", "src/lazy/sync.r", true),
+                ("internal", "src/internal.r", false),
+                ("internal.hidden", "src/internal/hidden.r", false),
+            ]
+        );
+
+        let missing = BTreeMap::from([("src/lib.r".to_string(), b"pub mod absent\n".to_vec())]);
+        assert!(matches!(
+            discover_package_modules("src/lib.r", &missing),
+            Err(SubmoduleError::MissingFile { name, .. }) if name == "absent"
+        ));
+
+        let ambiguous = BTreeMap::from([
+            ("src/lib.r".to_string(), b"pub mod scope\n".to_vec()),
+            ("src/scope.r".to_string(), b"".to_vec()),
+            ("src/scope/mod.r".to_string(), b"".to_vec()),
+        ]);
+        assert!(matches!(
+            discover_package_modules("src/lib.r", &ambiguous),
+            Err(SubmoduleError::AmbiguousFile { name, .. }) if name == "scope"
+        ));
+
+        let invalid = BTreeMap::from([("src/lib.r".to_string(), b"pub mod BadName\n".to_vec())]);
+        assert!(matches!(
+            discover_package_modules("src/lib.r", &invalid),
+            Err(SubmoduleError::InvalidName { name, .. }) if name == "BadName"
+        ));
+    }
+
+    #[test]
+    fn submodule_api_snapshot_semver_early_cutoff_and_private_dep_leak() {
+        let manifest = PackageManifest::parse(
+            r#"
+[package]
+name = "@std/lifecycle"
+version = "1.0.0"
+
+[dependencies]
+priv_dep = { package = "@std/secret", version = "1.0.0" }
+"#,
+        )
+        .unwrap();
+
+        let base_files = BTreeMap::from([
+            (
+                "src/lib.r".to_string(),
+                b"pub mod scope\npub mod lazy\nmod internal\npub fn version() -> int { return 1i }\n"
+                    .to_vec(),
+            ),
+            (
+                "src/scope.r".to_string(),
+                b"pub struct Scope { cap: int }\npub fn new(cap: int) -> Scope { return Scope { cap: cap } }\n"
+                    .to_vec(),
+            ),
+            ("src/lazy/mod.r".to_string(), b"pub mod sync\n".to_vec()),
+            (
+                "src/lazy/sync.r".to_string(),
+                b"export fn once(x: int) -> int { return x }\n".to_vec(),
+            ),
+            (
+                "src/internal.r".to_string(),
+                b"pub fn helper() -> int { return 10i }\n".to_vec(),
+            ),
+        ]);
+
+        let snap1 = extract_api_snapshot(&manifest, ApiEpoch::Major(1), &base_files);
+        assert!(snap1.exports.contains_key("version"));
+        assert!(snap1.exports.contains_key("scope.Scope"));
+        assert!(snap1.exports.contains_key("scope.new"));
+        assert!(snap1.exports.contains_key("lazy.sync.once"));
+        assert!(!snap1.exports.contains_key("internal.helper"));
+
+        match &snap1.exports["scope.new"] {
+            ExportedItem::Function {
+                ret: TypeRef::Nominal(nom),
+                ..
+            } => {
+                assert_eq!(nom.module, "src/scope.r");
+                assert_eq!(nom.name, "Scope");
+            }
+            other => panic!("expected scope.new fn, got {other:?}"),
+        }
+
+        // Editing a private submodule must preserve `api_hash` (early cutoff).
+        let mut patch_files = base_files.clone();
+        patch_files.insert(
+            "src/internal.r".to_string(),
+            b"pub fn helper() -> int { return 99i }\npub struct Hidden { a: int }\n".to_vec(),
+        );
+        let snap_patch = extract_api_snapshot(&manifest, ApiEpoch::Major(1), &patch_files);
+        assert_eq!(snap1.api_hash(), snap_patch.api_hash());
+        assert_eq!(diff_api(&snap1, &snap_patch).required_bump, BumpKind::Patch);
+
+        // Adding a `pub fn` inside a public submodule requires Minor.
+        let mut minor_files = base_files.clone();
+        minor_files.insert(
+            "src/scope.r".to_string(),
+            b"pub struct Scope { cap: int }\npub fn new(cap: int) -> Scope { return Scope { cap: cap } }\npub fn close(s: Scope) -> int { return 0i }\n".to_vec(),
+        );
+        let snap_minor = extract_api_snapshot(&manifest, ApiEpoch::Major(1), &minor_files);
+        assert_eq!(diff_api(&snap1, &snap_minor).required_bump, BumpKind::Minor);
+
+        // Making `pub mod scope` private requires Major.
+        let mut major_files = base_files.clone();
+        major_files.insert(
+            "src/lib.r".to_string(),
+            b"mod scope\npub mod lazy\nmod internal\npub fn version() -> int { return 1i }\n"
+                .to_vec(),
+        );
+        let snap_major = extract_api_snapshot(&manifest, ApiEpoch::Major(1), &major_files);
+        assert_eq!(diff_api(&snap1, &snap_major).required_bump, BumpKind::Major);
+
+        // Leaking a private dependency submodule type in `src/scope.r` must be caught.
+        let mut leak_files = base_files;
+        leak_files.insert(
+            "src/scope.r".to_string(),
+            b"pub fn leak() -> priv_dep.sub.Secret { return 0 }\n".to_vec(),
+        );
+        let snap_leak = extract_api_snapshot(&manifest, ApiEpoch::Major(1), &leak_files);
+        let priv_deps: BTreeSet<PackageId> = manifest
+            .dependencies
+            .iter()
+            .map(|d| d.package.clone())
+            .collect();
+        let leaks = check_private_dependency_leaks(&snap_leak, &priv_deps);
+        assert_eq!(leaks.len(), 1);
+        assert_eq!(leaks[0].export_name, "scope.leak");
+        assert_eq!(leaks[0].referenced_package, "@std/secret".parse().unwrap());
     }
 }

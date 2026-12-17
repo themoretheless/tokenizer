@@ -9,8 +9,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use crate::api::{
     ApiLeakError, SemverCheckError, check_private_dependency_leaks, diff_api, verify_version_bump,
@@ -19,7 +22,7 @@ use crate::bundle::SourceProvider;
 use crate::core::{Capability, CapabilitySet, PackageId, Version, VersionReq};
 use crate::git::{GitDependencySpec, GitOid, GitRef, GitUrl};
 use crate::hash::{ContentHash, hash_bytes, hash_source_tree};
-use crate::manifest::{DependencySpec, ManifestError, PackageManifest, ParseError};
+use crate::manifest::{DependencySpec, ManifestError, PackageManifest, ParseError, RegistryConfig};
 use crate::resolver::{Advisory, IndexEntry, PackageIndex};
 use crate::store::{StoreError, read_dir_tree, write_atomic_file};
 use crate::surface::extract_api_snapshot;
@@ -69,6 +72,17 @@ pub enum RegistryError {
     },
     /// Transparency log verification detected missing, tampered, or broken hash-chain entries.
     TransparencyLogTampered(String),
+    /// Remote HTTP sparse registry request failed or returned an unexpected status.
+    Http {
+        /// Request URL.
+        url: String,
+        /// Optional HTTP status code.
+        status: Option<u16>,
+        /// Error detail.
+        message: String,
+    },
+    /// Registry endpoint URL or specification was invalid or unsafe.
+    InvalidUrl(String),
 }
 
 impl RegistryError {
@@ -119,6 +133,15 @@ impl fmt::Display for RegistryError {
             Self::TransparencyLogTampered(msg) => {
                 write!(f, "transparency log verification failed: {msg}")
             }
+            Self::Http {
+                url,
+                status,
+                message,
+            } => match status {
+                Some(code) => write!(f, "HTTP {code} fetching '{url}': {message}"),
+                None => write!(f, "HTTP error fetching '{url}': {message}"),
+            },
+            Self::InvalidUrl(msg) => write!(f, "invalid registry endpoint: {msg}"),
         }
     }
 }
@@ -418,71 +441,14 @@ impl SparseRegistry {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(RegistryError::io(&path, &e)),
         };
-        let mut out = Vec::new();
-        for (line_idx, line) in raw.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            out.push(decode_tlog_entry(trimmed, line_idx + 1)?);
-        }
-        Ok(out)
+        decode_tlog_ndjson(&raw)
     }
 
     /// Verifies the full Transparency Log hash chain and the Merkle integrity of all referenced `.rpkg` blobs.
     #[allow(clippy::result_large_err)]
     pub fn verify_transparency_log(&self) -> Result<TransparencyLogReport, RegistryError> {
         let entries = self.read_transparency_log()?;
-        let mut expected_prev = ContentHash::from_bytes([0u8; 32]);
-        let mut head_hash = None;
-        let mut blobs_verified = 0usize;
-
-        for (expected_seq, entry) in entries.iter().enumerate() {
-            if entry.seq != expected_seq as u64 {
-                return Err(RegistryError::TransparencyLogTampered(format!(
-                    "expected sequence {}, found {}",
-                    expected_seq, entry.seq
-                )));
-            }
-            if entry.prev_hash != expected_prev {
-                return Err(RegistryError::TransparencyLogTampered(format!(
-                    "broken prev_hash link at seq {} (expected {}, got {})",
-                    entry.seq, expected_prev, entry.prev_hash
-                )));
-            }
-            let recomputed = compute_tlog_entry_hash(
-                entry.seq,
-                &entry.prev_hash,
-                &entry.package,
-                &entry.version,
-                &entry.content_hash,
-                &entry.api_hash,
-                entry.published_at_secs,
-            );
-            if recomputed != entry.entry_hash {
-                return Err(RegistryError::TransparencyLogTampered(format!(
-                    "entry_hash mismatch at seq {} (expected {}, got {})",
-                    entry.seq, recomputed, entry.entry_hash
-                )));
-            }
-
-            let files = self.read_verified_archive(&entry.content_hash)?;
-            if !files.contains_key("rush.pkg") {
-                return Err(RegistryError::CorruptedArchive {
-                    expected: entry.content_hash,
-                    detail: "missing rush.pkg inside archive".to_string(),
-                });
-            }
-            blobs_verified += 1;
-            expected_prev = entry.entry_hash;
-            head_hash = Some(entry.entry_hash);
-        }
-
-        Ok(TransparencyLogReport {
-            entries_verified: entries.len(),
-            blobs_verified,
-            head_hash,
-        })
+        verify_tlog_entries(&entries, |hash| self.read_verified_archive(hash))
     }
 
     #[allow(clippy::result_large_err)]
@@ -492,21 +458,7 @@ impl SparseRegistry {
     ) -> Result<BTreeMap<String, Vec<u8>>, RegistryError> {
         let path = self.blob_path(expected_hash);
         let raw = fs::read(&path).map_err(|e| RegistryError::io(&path, &e))?;
-        let files = decode_rpkg_archive(&raw).ok_or_else(|| RegistryError::CorruptedArchive {
-            expected: *expected_hash,
-            detail: format!(
-                "invalid RPKG1 archive header or framing at '{}'",
-                path.display()
-            ),
-        })?;
-        let actual = hash_source_tree(&files);
-        if &actual != expected_hash {
-            return Err(RegistryError::CorruptedArchive {
-                expected: *expected_hash,
-                detail: format!("content hash mismatch: got {actual}"),
-            });
-        }
-        Ok(files)
+        decode_rpkg_verified(expected_hash, &raw, &path.display().to_string())
     }
 
     #[allow(clippy::result_large_err)]
@@ -517,51 +469,7 @@ impl SparseRegistry {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(RegistryError::io(&path, &e)),
         };
-
-        let mut by_ver: BTreeMap<Version, IndexEntry> = BTreeMap::new();
-        for (idx, line) in raw.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let obj = parse_json_object(trimmed)
-                .map_err(|e| RegistryError::Parse(format!("line {}: {e}", idx + 1)))?;
-            let kind = json_req_str(&obj, "kind")?;
-            match kind.as_str() {
-                "release" => {
-                    let entry = decode_release_object(pkg, &obj)?;
-                    by_ver.insert(entry.version.clone(), entry);
-                }
-                "yank" => {
-                    let ver: Version = json_req_str(&obj, "version")?
-                        .parse()
-                        .map_err(|e| RegistryError::Parse(format!("invalid version: {e}")))?;
-                    let reason = json_req_str(&obj, "reason")?;
-                    if let Some(entry) = by_ver.get_mut(&ver) {
-                        entry.yanked = Some(reason);
-                    }
-                }
-                "advisory" => {
-                    let ver: Version = json_req_str(&obj, "version")?
-                        .parse()
-                        .map_err(|e| RegistryError::Parse(format!("invalid version: {e}")))?;
-                    let adv = Advisory {
-                        id: json_req_str(&obj, "id")?,
-                        severity: json_req_str(&obj, "severity")?,
-                        summary: json_req_str(&obj, "summary")?,
-                    };
-                    if let Some(entry) = by_ver.get_mut(&ver) {
-                        entry.advisories.push(adv);
-                    }
-                }
-                other => {
-                    return Err(RegistryError::Parse(format!(
-                        "unknown sparse index record kind '{other}'"
-                    )));
-                }
-            }
-        }
-        Ok(by_ver.into_values().collect())
+        decode_index_ndjson(pkg, &raw)
     }
 }
 
@@ -581,6 +489,775 @@ impl SourceProvider for SparseRegistry {
         let matched = entries.into_iter().find(|e| &e.version == version)?;
         self.read_verified_archive(&matched.content_hash).ok()
     }
+}
+
+/// Cache outcome of a conditional sparse HTTP fetch (`If-None-Match` / `ETag`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpCacheStatus {
+    /// Server returned `200 OK` with fresh data (written to local cache).
+    Fetched,
+    /// Server returned `304 Not Modified`; response served from local verified cache.
+    NotModified,
+    /// Server returned `404 Not Found`.
+    NotFound,
+}
+
+/// HTTP/HTTPS sparse registry client with `ETag`/`If-None-Match` caching and content verification.
+///
+/// Uses `std::net::TcpStream` HTTP/1.1 directly for `http://` URLs and `curl` for `https://` URLs.
+#[derive(Clone, Debug)]
+pub struct HttpSparseRegistry {
+    base_url: String,
+    cache_root: PathBuf,
+}
+
+impl HttpSparseRegistry {
+    /// Creates an HTTP/HTTPS sparse registry client storing cached indexes/blobs under `cache_dir`.
+    #[allow(clippy::result_large_err)]
+    pub fn new(
+        base_url: impl Into<String>,
+        cache_dir: impl Into<PathBuf>,
+    ) -> Result<Self, RegistryError> {
+        let raw = base_url.into();
+        let trimmed = raw.trim().trim_end_matches('/');
+        validate_http_url(trimmed)?;
+        let url_key_bytes = hash_bytes("rush-reg-url", trimmed.as_bytes()).to_hex_bytes();
+        let url_key = std::str::from_utf8(&url_key_bytes).expect("ASCII hex");
+        let cache_root = cache_dir.into().join(format!("reg-{}", &url_key[..16]));
+        Ok(Self {
+            base_url: trimmed.to_string(),
+            cache_root,
+        })
+    }
+
+    /// Returns the normalized base URL (without trailing slash).
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Returns the local cache root directory used for `ETag` and `.rpkg` blob caching.
+    pub fn cache_root(&self) -> &Path {
+        &self.cache_root
+    }
+
+    fn cached_index_paths(&self, pkg: &PackageId) -> (PathBuf, PathBuf) {
+        let ndjson = self
+            .cache_root
+            .join("index")
+            .join("v1")
+            .join(pkg.scope())
+            .join(format!("{}.ndjson", pkg.name()));
+        let etag = ndjson.with_extension("ndjson.etag");
+        (ndjson, etag)
+    }
+
+    fn cached_tlog_paths(&self) -> (PathBuf, PathBuf) {
+        let ndjson = self.cache_root.join("log").join("transparency.ndjson");
+        let etag = self.cache_root.join("log").join("transparency.ndjson.etag");
+        (ndjson, etag)
+    }
+
+    fn cached_blob_path(&self, hash: &ContentHash) -> PathBuf {
+        let hex_bytes = hash.to_hex_bytes();
+        let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
+        self.cache_root
+            .join("blobs")
+            .join("sha256")
+            .join(&hex[..2])
+            .join(format!("{hex}.rpkg"))
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn fetch_ndjson_with_etag(
+        &self,
+        rel_url: &str,
+        data_path: &Path,
+        etag_path: &Path,
+    ) -> Result<(Option<String>, HttpCacheStatus), RegistryError> {
+        let url = format!("{}/{rel_url}", self.base_url);
+        let cached_body = fs::read_to_string(data_path).ok();
+        let cached_etag = if cached_body.is_some() {
+            fs::read_to_string(etag_path)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+
+        let resp = http_get(&url, cached_etag.as_deref())?;
+        match resp.status {
+            304 => {
+                let raw = cached_body.ok_or_else(|| RegistryError::Http {
+                    url: url.clone(),
+                    status: Some(304),
+                    message: "server returned 304 Not Modified without local cache body"
+                        .to_string(),
+                })?;
+                Ok((Some(raw), HttpCacheStatus::NotModified))
+            }
+            200 => {
+                let raw = String::from_utf8(resp.body).map_err(|_| {
+                    RegistryError::Parse(format!("non-UTF-8 NDJSON response from '{url}'"))
+                })?;
+                write_cached_atomic(data_path, raw.as_bytes())?;
+                if let Some(etag) = resp.etag {
+                    write_cached_atomic(etag_path, etag.as_bytes())?;
+                }
+                Ok((Some(raw), HttpCacheStatus::Fetched))
+            }
+            404 => Ok((None, HttpCacheStatus::NotFound)),
+            code => Err(RegistryError::Http {
+                url,
+                status: Some(code),
+                message: format!("unexpected HTTP status {code}"),
+            }),
+        }
+    }
+
+    /// Fetches `index/v1/<scope>/<name>.ndjson` using conditional `If-None-Match` (`ETag`) caching.
+    #[allow(clippy::result_large_err)]
+    pub fn fetch_package_entries(
+        &self,
+        pkg: &PackageId,
+    ) -> Result<(Vec<IndexEntry>, HttpCacheStatus), RegistryError> {
+        let rel = format!("index/v1/{}/{}.ndjson", pkg.scope(), pkg.name());
+        let (data_path, etag_path) = self.cached_index_paths(pkg);
+        let (raw_opt, status) = self.fetch_ndjson_with_etag(&rel, &data_path, &etag_path)?;
+        let Some(raw) = raw_opt else {
+            return Ok((Vec::new(), status));
+        };
+        let entries = decode_index_ndjson(pkg, &raw)?;
+        Ok((entries, status))
+    }
+
+    /// Fetches and verifies an immutable `.rpkg` archive from local cache or HTTP.
+    ///
+    /// Corrupted or tampered network payloads fail Merkle verification and are never cached.
+    #[allow(clippy::result_large_err)]
+    pub fn fetch_verified_archive(
+        &self,
+        expected_hash: &ContentHash,
+    ) -> Result<BTreeMap<String, Vec<u8>>, RegistryError> {
+        let cache_path = self.cached_blob_path(expected_hash);
+        if let Ok(cached_raw) = fs::read(&cache_path)
+            && let Ok(files) = decode_rpkg_verified(
+                expected_hash,
+                &cached_raw,
+                &cache_path.display().to_string(),
+            )
+        {
+            return Ok(files);
+        }
+
+        let hex_bytes = expected_hash.to_hex_bytes();
+        let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
+        let url = format!("{}/blobs/sha256/{}/{}.rpkg", self.base_url, &hex[..2], hex);
+        let resp = http_get(&url, None)?;
+        if resp.status != 200 {
+            return Err(RegistryError::Http {
+                url,
+                status: Some(resp.status),
+                message: format!("failed to fetch blob (HTTP {})", resp.status),
+            });
+        }
+        let files = decode_rpkg_verified(expected_hash, &resp.body, &url)?;
+        write_cached_atomic(&cache_path, &resp.body)?;
+        Ok(files)
+    }
+
+    /// Fetches `log/transparency.ndjson` and verifies the full hash chain and all referenced `.rpkg` blobs.
+    #[allow(clippy::result_large_err)]
+    pub fn verify_transparency_log(&self) -> Result<TransparencyLogReport, RegistryError> {
+        let (data_path, etag_path) = self.cached_tlog_paths();
+        let (raw_opt, _status) =
+            self.fetch_ndjson_with_etag("log/transparency.ndjson", &data_path, &etag_path)?;
+        let entries = match raw_opt {
+            Some(raw) => decode_tlog_ndjson(&raw)?,
+            None => Vec::new(),
+        };
+        verify_tlog_entries(&entries, |hash| self.fetch_verified_archive(hash))
+    }
+}
+
+impl PackageIndex for HttpSparseRegistry {
+    fn versions(&self, package: &PackageId) -> Vec<IndexEntry> {
+        self.fetch_package_entries(package)
+            .map(|(entries, _)| entries)
+            .unwrap_or_default()
+    }
+}
+
+impl SourceProvider for HttpSparseRegistry {
+    fn load_package_files(
+        &self,
+        pkg: &PackageId,
+        version: &Version,
+    ) -> Option<BTreeMap<String, Vec<u8>>> {
+        let (entries, _) = self.fetch_package_entries(pkg).ok()?;
+        let matched = entries.into_iter().find(|e| &e.version == version)?;
+        self.fetch_verified_archive(&matched.content_hash).ok()
+    }
+}
+
+/// Unified sparse registry endpoint backed either by a local directory or an HTTP(S) sparse server.
+#[derive(Clone, Debug)]
+pub enum RegistryEndpoint {
+    /// Local filesystem directory (`SparseRegistry`).
+    Local(SparseRegistry),
+    /// Remote HTTP or HTTPS sparse server (`HttpSparseRegistry`).
+    Http(HttpSparseRegistry),
+}
+
+impl RegistryEndpoint {
+    /// Parses a registry endpoint string (`http://...`, `https://...`, `file://...`, or local path).
+    #[allow(clippy::result_large_err)]
+    pub fn parse(spec: &str, cache_dir: impl Into<PathBuf>) -> Result<Self, RegistryError> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('-')
+            || trimmed
+                .chars()
+                .any(|c| c.is_control() || c.is_ascii_whitespace())
+        {
+            return Err(RegistryError::InvalidUrl(format!(
+                "unsafe or empty registry endpoint '{spec}'"
+            )));
+        }
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            Ok(Self::Http(HttpSparseRegistry::new(trimmed, cache_dir)?))
+        } else if let Some(path) = trimmed.strip_prefix("file://") {
+            if path.is_empty() {
+                return Err(RegistryError::InvalidUrl(format!(
+                    "empty file:// registry path in '{spec}'"
+                )));
+            }
+            Ok(Self::Local(SparseRegistry::new(PathBuf::from(path))))
+        } else {
+            Ok(Self::Local(SparseRegistry::new(PathBuf::from(trimmed))))
+        }
+    }
+
+    /// Verifies the endpoint's Transparency Log and every referenced `.rpkg` archive.
+    #[allow(clippy::result_large_err)]
+    pub fn verify_transparency_log(&self) -> Result<TransparencyLogReport, RegistryError> {
+        match self {
+            Self::Local(reg) => reg.verify_transparency_log(),
+            Self::Http(reg) => reg.verify_transparency_log(),
+        }
+    }
+}
+
+impl PackageIndex for RegistryEndpoint {
+    fn versions(&self, package: &PackageId) -> Vec<IndexEntry> {
+        match self {
+            Self::Local(reg) => reg.versions(package),
+            Self::Http(reg) => reg.versions(package),
+        }
+    }
+}
+
+impl SourceProvider for RegistryEndpoint {
+    fn load_package_files(
+        &self,
+        pkg: &PackageId,
+        version: &Version,
+    ) -> Option<BTreeMap<String, Vec<u8>>> {
+        match self {
+            Self::Local(reg) => reg.load_package_files(pkg, version),
+            Self::Http(reg) => reg.load_package_files(pkg, version),
+        }
+    }
+}
+
+/// Strict per-scope registry router (`[registries]`), preventing dependency-confusion fallback.
+///
+/// Packages whose `@scope` has a configured entry in `scoped` are resolved **exclusively**
+/// against that scoped endpoint and NEVER fall back to `default`.
+#[derive(Clone, Debug, Default)]
+pub struct ScopedRegistryRouter {
+    default: Option<RegistryEndpoint>,
+    scoped: BTreeMap<String, RegistryEndpoint>,
+}
+
+impl ScopedRegistryRouter {
+    /// Creates a new router with an optional `default` fallback endpoint.
+    pub fn new(default: Option<RegistryEndpoint>) -> Self {
+        Self {
+            default,
+            scoped: BTreeMap::new(),
+        }
+    }
+
+    /// Registers a strict routing override for `scope` (with or without leading `@`).
+    pub fn add_scope(&mut self, scope: impl Into<String>, endpoint: RegistryEndpoint) {
+        let raw = scope.into();
+        let normalized = raw.strip_prefix('@').unwrap_or(raw.as_str()).to_string();
+        self.scoped.insert(normalized, endpoint);
+    }
+
+    /// Builds a [`ScopedRegistryRouter`] from parsed `[registries]` manifest configuration.
+    #[allow(clippy::result_large_err)]
+    pub fn from_config(cfg: &RegistryConfig, cache_dir: &Path) -> Result<Self, RegistryError> {
+        let default = match &cfg.default {
+            Some(spec) => Some(RegistryEndpoint::parse(spec, cache_dir)?),
+            None => None,
+        };
+        let mut router = Self::new(default);
+        for (scope, spec) in &cfg.scoped {
+            let ep = RegistryEndpoint::parse(spec, cache_dir)?;
+            router.add_scope(scope.clone(), ep);
+        }
+        Ok(router)
+    }
+
+    /// Returns the strict target endpoint for `pkg` (scoped override without fallback, or `default`).
+    pub fn route_for(&self, pkg: &PackageId) -> Option<&RegistryEndpoint> {
+        if let Some(ep) = self.scoped.get(pkg.scope()) {
+            Some(ep)
+        } else {
+            self.default.as_ref()
+        }
+    }
+}
+
+impl PackageIndex for ScopedRegistryRouter {
+    fn versions(&self, package: &PackageId) -> Vec<IndexEntry> {
+        self.route_for(package)
+            .map(|ep| ep.versions(package))
+            .unwrap_or_default()
+    }
+}
+
+impl SourceProvider for ScopedRegistryRouter {
+    fn load_package_files(
+        &self,
+        pkg: &PackageId,
+        version: &Version,
+    ) -> Option<BTreeMap<String, Vec<u8>>> {
+        self.route_for(pkg)?.load_package_files(pkg, version)
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn write_cached_atomic(path: &Path, bytes: &[u8]) -> Result<(), RegistryError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| RegistryError::io(parent, &e))?;
+    }
+    write_atomic_file(path, bytes).map_err(|e| RegistryError::io(path, &e))
+}
+
+#[allow(clippy::result_large_err)]
+fn decode_rpkg_verified(
+    expected_hash: &ContentHash,
+    raw: &[u8],
+    origin: &str,
+) -> Result<BTreeMap<String, Vec<u8>>, RegistryError> {
+    let files = decode_rpkg_archive(raw).ok_or_else(|| RegistryError::CorruptedArchive {
+        expected: *expected_hash,
+        detail: format!("invalid RPKG1 archive header or framing at '{origin}'"),
+    })?;
+    let actual = hash_source_tree(&files);
+    if &actual != expected_hash {
+        return Err(RegistryError::CorruptedArchive {
+            expected: *expected_hash,
+            detail: format!("content hash mismatch: got {actual}"),
+        });
+    }
+    Ok(files)
+}
+
+#[allow(clippy::result_large_err)]
+fn decode_tlog_ndjson(raw: &str) -> Result<Vec<TransparencyLogEntry>, RegistryError> {
+    let mut out = Vec::new();
+    for (line_idx, line) in raw.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        out.push(decode_tlog_entry(trimmed, line_idx + 1)?);
+    }
+    Ok(out)
+}
+
+#[allow(clippy::result_large_err)]
+fn verify_tlog_entries<F>(
+    entries: &[TransparencyLogEntry],
+    mut load_blob: F,
+) -> Result<TransparencyLogReport, RegistryError>
+where
+    F: FnMut(&ContentHash) -> Result<BTreeMap<String, Vec<u8>>, RegistryError>,
+{
+    let mut expected_prev = ContentHash::from_bytes([0u8; 32]);
+    let mut head_hash = None;
+    let mut blobs_verified = 0usize;
+
+    for (expected_seq, entry) in entries.iter().enumerate() {
+        if entry.seq != expected_seq as u64 {
+            return Err(RegistryError::TransparencyLogTampered(format!(
+                "expected sequence {}, found {}",
+                expected_seq, entry.seq
+            )));
+        }
+        if entry.prev_hash != expected_prev {
+            return Err(RegistryError::TransparencyLogTampered(format!(
+                "broken prev_hash link at seq {} (expected {}, got {})",
+                entry.seq, expected_prev, entry.prev_hash
+            )));
+        }
+        let recomputed = compute_tlog_entry_hash(
+            entry.seq,
+            &entry.prev_hash,
+            &entry.package,
+            &entry.version,
+            &entry.content_hash,
+            &entry.api_hash,
+            entry.published_at_secs,
+        );
+        if recomputed != entry.entry_hash {
+            return Err(RegistryError::TransparencyLogTampered(format!(
+                "entry_hash mismatch at seq {} (expected {}, got {})",
+                entry.seq, recomputed, entry.entry_hash
+            )));
+        }
+
+        let files = load_blob(&entry.content_hash)?;
+        if !files.contains_key("rush.pkg") {
+            return Err(RegistryError::CorruptedArchive {
+                expected: entry.content_hash,
+                detail: "missing rush.pkg inside archive".to_string(),
+            });
+        }
+        blobs_verified += 1;
+        expected_prev = entry.entry_hash;
+        head_hash = Some(entry.entry_hash);
+    }
+
+    Ok(TransparencyLogReport {
+        entries_verified: entries.len(),
+        blobs_verified,
+        head_hash,
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn decode_index_ndjson(pkg: &PackageId, raw: &str) -> Result<Vec<IndexEntry>, RegistryError> {
+    let mut by_ver: BTreeMap<Version, IndexEntry> = BTreeMap::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let obj = parse_json_object(trimmed)
+            .map_err(|e| RegistryError::Parse(format!("line {}: {e}", idx + 1)))?;
+        let kind = json_req_str(&obj, "kind")?;
+        match kind.as_str() {
+            "release" => {
+                let entry = decode_release_object(pkg, &obj)?;
+                by_ver.insert(entry.version.clone(), entry);
+            }
+            "yank" => {
+                let ver: Version = json_req_str(&obj, "version")?
+                    .parse()
+                    .map_err(|e| RegistryError::Parse(format!("invalid version: {e}")))?;
+                let reason = json_req_str(&obj, "reason")?;
+                if let Some(entry) = by_ver.get_mut(&ver) {
+                    entry.yanked = Some(reason);
+                }
+            }
+            "advisory" => {
+                let ver: Version = json_req_str(&obj, "version")?
+                    .parse()
+                    .map_err(|e| RegistryError::Parse(format!("invalid version: {e}")))?;
+                let adv = Advisory {
+                    id: json_req_str(&obj, "id")?,
+                    severity: json_req_str(&obj, "severity")?,
+                    summary: json_req_str(&obj, "summary")?,
+                };
+                if let Some(entry) = by_ver.get_mut(&ver) {
+                    entry.advisories.push(adv);
+                }
+            }
+            other => {
+                return Err(RegistryError::Parse(format!(
+                    "unknown sparse index record kind '{other}'"
+                )));
+            }
+        }
+    }
+    Ok(by_ver.into_values().collect())
+}
+
+struct HttpResponse {
+    status: u16,
+    etag: Option<String>,
+    body: Vec<u8>,
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_http_url(url: &str) -> Result<(), RegistryError> {
+    if url.is_empty()
+        || url.starts_with('-')
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_ascii_whitespace())
+    {
+        return Err(RegistryError::InvalidUrl(format!(
+            "invalid registry URL '{url}'"
+        )));
+    }
+    if url.starts_with("http://") {
+        let _ = parse_http_host_and_path(url)?;
+        Ok(())
+    } else if let Some(rest) = url.strip_prefix("https://") {
+        let host = rest.split('/').next().unwrap_or("");
+        if host.is_empty() {
+            return Err(RegistryError::InvalidUrl(format!(
+                "missing host in registry URL '{url}'"
+            )));
+        }
+        Ok(())
+    } else {
+        Err(RegistryError::InvalidUrl(format!(
+            "registry URL '{url}' must start with http:// or https://"
+        )))
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_http_host_and_path(url: &str) -> Result<(String, String, String), RegistryError> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| RegistryError::InvalidUrl(format!("expected http:// URL, got '{url}'")))?;
+    let (authority, path_part) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return Err(RegistryError::InvalidUrl(format!(
+            "missing host in URL '{url}'"
+        )));
+    }
+    let connect_addr = if authority.starts_with('[') {
+        if authority.contains("]:") {
+            authority.to_string()
+        } else {
+            format!("{authority}:80")
+        }
+    } else if authority.contains(':') {
+        authority.to_string()
+    } else {
+        format!("{authority}:80")
+    };
+    let req_path = if path_part.is_empty() {
+        "/".to_string()
+    } else {
+        path_part.to_string()
+    };
+    Ok((connect_addr, authority.to_string(), req_path))
+}
+
+#[allow(clippy::result_large_err)]
+fn http_get(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse, RegistryError> {
+    if url.starts_with("http://") {
+        http_get_plain(url, if_none_match)
+    } else if url.starts_with("https://") {
+        http_get_curl(url, if_none_match)
+    } else {
+        Err(RegistryError::InvalidUrl(format!(
+            "unsupported URL scheme '{url}'"
+        )))
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn http_get_plain(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse, RegistryError> {
+    let (connect_addr, host_header, req_path) = parse_http_host_and_path(url)?;
+    let mut stream = TcpStream::connect(&connect_addr).map_err(|e| RegistryError::Http {
+        url: url.to_string(),
+        status: None,
+        message: e.to_string(),
+    })?;
+    let timeout = Some(Duration::from_secs(15));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+
+    let mut req = format!(
+        "GET {req_path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nUser-Agent: rush-pkg/0.2\r\n"
+    );
+    if let Some(etag) = if_none_match {
+        req.push_str(&format!("If-None-Match: {etag}\r\n"));
+    }
+    req.push_str("\r\n");
+
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: e.to_string(),
+        })?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: e.to_string(),
+        })?;
+    parse_http_response(&raw, url)
+}
+
+#[allow(clippy::result_large_err)]
+fn http_get_curl(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse, RegistryError> {
+    validate_http_url(url)?;
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sS", "--max-time", "30", "-i"]);
+    if let Some(etag) = if_none_match {
+        cmd.args(["-H", &format!("If-None-Match: {etag}")]);
+    }
+    cmd.args(["--", url]);
+    let out = cmd.output().map_err(|e| RegistryError::Http {
+        url: url.to_string(),
+        status: None,
+        message: format!("failed to invoke curl: {e}"),
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: if stderr.is_empty() {
+                format!("curl exited with status {}", out.status)
+            } else {
+                stderr
+            },
+        });
+    }
+    parse_http_response(&out.stdout, url)
+}
+
+fn find_header_end(buf: &[u8]) -> Option<(usize, usize)> {
+    for i in 0..buf.len() {
+        if buf[i..].starts_with(b"\r\n\r\n") {
+            return Some((i, 4));
+        }
+        if buf[i..].starts_with(b"\n\n") {
+            return Some((i, 2));
+        }
+    }
+    None
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_http_response(raw: &[u8], url: &str) -> Result<HttpResponse, RegistryError> {
+    let mut offset = 0usize;
+    loop {
+        let slice = &raw[offset..];
+        let (hdr_end, sep_len) = find_header_end(slice).ok_or_else(|| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: "malformed HTTP response (missing header terminator)".to_string(),
+        })?;
+        let hdr_str = std::str::from_utf8(&slice[..hdr_end]).map_err(|_| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: "non-UTF-8 HTTP response headers".to_string(),
+        })?;
+        let mut lines = hdr_str.lines();
+        let status_line = lines.next().unwrap_or("");
+        let status = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or_else(|| RegistryError::Http {
+                url: url.to_string(),
+                status: None,
+                message: format!("malformed HTTP status line '{status_line}'"),
+            })?;
+
+        let body_start = offset + hdr_end + sep_len;
+        let is_interim = (100..200).contains(&status)
+            || (status == 200
+                && status_line
+                    .to_ascii_lowercase()
+                    .contains("connection established"));
+        if is_interim && body_start < raw.len() {
+            offset = body_start;
+            continue;
+        }
+
+        let mut etag = None;
+        let mut is_chunked = false;
+        for line in lines {
+            let trimmed = line.trim_end_matches('\r');
+            if let Some((name, val)) = trimmed.split_once(':') {
+                let lower = name.trim().to_ascii_lowercase();
+                let val_trimmed = val.trim();
+                if lower == "etag" && !val_trimmed.is_empty() {
+                    etag = Some(val_trimmed.to_string());
+                } else if lower == "transfer-encoding"
+                    && val_trimmed.to_ascii_lowercase().contains("chunked")
+                {
+                    is_chunked = true;
+                }
+            }
+        }
+
+        let raw_body = &raw[body_start..];
+        let body = if is_chunked && status != 304 {
+            decode_chunked_body(raw_body, url)?
+        } else {
+            raw_body.to_vec()
+        };
+
+        return Ok(HttpResponse { status, etag, body });
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn decode_chunked_body(raw: &[u8], url: &str) -> Result<Vec<u8>, RegistryError> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        let rel_end = raw[pos..]
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or_else(|| RegistryError::Http {
+                url: url.to_string(),
+                status: None,
+                message: "truncated HTTP chunked size line".to_string(),
+            })?;
+        let size_line = std::str::from_utf8(&raw[pos..pos + rel_end])
+            .map_err(|_| RegistryError::Http {
+                url: url.to_string(),
+                status: None,
+                message: "invalid UTF-8 HTTP chunk size".to_string(),
+            })?
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let chunk_len = usize::from_str_radix(size_line, 16).map_err(|_| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: format!("invalid HTTP chunk size '{size_line}'"),
+        })?;
+        pos += rel_end + 2;
+        if chunk_len == 0 {
+            break;
+        }
+        if pos + chunk_len + 2 > raw.len() {
+            return Err(RegistryError::Http {
+                url: url.to_string(),
+                status: None,
+                message: "truncated HTTP chunk payload".to_string(),
+            });
+        }
+        out.extend_from_slice(&raw[pos..pos + chunk_len]);
+        pos += chunk_len + 2;
+    }
+    Ok(out)
 }
 
 fn append_ndjson_line(path: &Path, line: &str) -> Result<(), RegistryError> {
@@ -1375,5 +2052,276 @@ mod tests {
             reg2.verify_transparency_log().unwrap_err(),
             RegistryError::TransparencyLogTampered(_)
         ));
+    }
+
+    struct LoopbackSparseServer {
+        url: String,
+        addr: std::net::SocketAddr,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        hits_200: std::sync::Arc<AtomicU64>,
+        hits_304: std::sync::Arc<AtomicU64>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl LoopbackSparseServer {
+        fn start(root: PathBuf, chunked_index: bool) -> Self {
+            use std::net::TcpListener;
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let hits_200 = Arc::new(AtomicU64::new(0));
+            let hits_304 = Arc::new(AtomicU64::new(0));
+
+            let stop_bg = Arc::clone(&stop);
+            let h200_bg = Arc::clone(&hits_200);
+            let h304_bg = Arc::clone(&hits_304);
+
+            let handle = std::thread::spawn(move || {
+                for stream_res in listener.incoming() {
+                    if stop_bg.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Ok(mut stream) = stream_res else {
+                        break;
+                    };
+                    if stop_bg.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let mut lines = req.lines();
+                    let req_line = lines.next().unwrap_or("");
+                    let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                    let mut if_none_match = None;
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("if-none-match")
+                        {
+                            if_none_match = Some(v.trim().to_string());
+                        }
+                    }
+
+                    let rel = path.trim_start_matches('/');
+                    let safe = !rel.is_empty()
+                        && !rel.contains("..")
+                        && !rel.starts_with('/')
+                        && !rel.contains('\\');
+                    let file_path = root.join(rel);
+                    if !safe || !file_path.is_file() {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        continue;
+                    }
+                    let body = fs::read(&file_path).unwrap_or_default();
+                    let hex_bytes = hash_bytes("http-etag", &body).to_hex_bytes();
+                    let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
+                    let etag = format!("\"{}\"", &hex[..16]);
+                    if if_none_match.as_deref() == Some(etag.as_str()) {
+                        h304_bg.fetch_add(1, Ordering::SeqCst);
+                        let hdr = format!(
+                            "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        continue;
+                    }
+
+                    h200_bg.fetch_add(1, Ordering::SeqCst);
+                    if chunked_index && rel.ends_with(".ndjson") {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nETag: {etag}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let mid = body.len() / 2;
+                        for part in [&body[..mid], &body[mid..]] {
+                            if !part.is_empty() {
+                                let _ =
+                                    stream.write_all(format!("{:x}\r\n", part.len()).as_bytes());
+                                let _ = stream.write_all(part);
+                                let _ = stream.write_all(b"\r\n");
+                            }
+                        }
+                        let _ = stream.write_all(b"0\r\n\r\n");
+                    } else {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(&body);
+                    }
+                }
+            });
+
+            Self {
+                url: format!("http://{addr}"),
+                addr,
+                stop,
+                hits_200,
+                hits_304,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for LoopbackSparseServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = TcpStream::connect(self.addr);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    #[test]
+    fn http_sparse_registry_etag_chunked_blob_verify_and_tlog() {
+        let tmp = TempDir::new("http_reg");
+        let reg_dir = tmp.0.join("reg");
+        let reg = SparseRegistry::new(reg_dir.clone());
+
+        let math_dir = tmp.0.join("math");
+        fs::create_dir_all(math_dir.join("src")).unwrap();
+        fs::write(
+            math_dir.join("rush.pkg"),
+            "[package]\nname = \"@std/math\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            math_dir.join("src/lib.r"),
+            "export fn two() -> int { return 2i }\n",
+        )
+        .unwrap();
+        let pub_rep = reg.publish_dir(&math_dir, None, 1_000).unwrap();
+
+        let server = LoopbackSparseServer::start(reg_dir.clone(), true);
+        let client = HttpSparseRegistry::new(&server.url, tmp.0.join("cache")).unwrap();
+        let math_id: PackageId = "@std/math".parse().unwrap();
+
+        // First fetch: 200 OK (chunked) + ETag cached.
+        let (entries1, st1) = client.fetch_package_entries(&math_id).unwrap();
+        assert_eq!(st1, HttpCacheStatus::Fetched);
+        assert_eq!(entries1.len(), 1);
+        assert_eq!(entries1[0].content_hash, pub_rep.content_hash);
+        assert_eq!(server.hits_200.load(Ordering::SeqCst), 1);
+
+        // Second fetch: If-None-Match -> 304 Not Modified served from cache.
+        let (entries2, st2) = client.fetch_package_entries(&math_id).unwrap();
+        assert_eq!(st2, HttpCacheStatus::NotModified);
+        assert_eq!(entries2.len(), 1);
+        assert!(server.hits_304.load(Ordering::SeqCst) >= 1);
+
+        // Unknown package: 404 NotFound.
+        let missing_id: PackageId = "@std/missing".parse().unwrap();
+        let (entries_none, st_none) = client.fetch_package_entries(&missing_id).unwrap();
+        assert!(entries_none.is_empty());
+        assert_eq!(st_none, HttpCacheStatus::NotFound);
+
+        // Verify full Transparency Log & blob download over HTTP.
+        let tlog_rep = client.verify_transparency_log().unwrap();
+        assert_eq!(tlog_rep.entries_verified, 1);
+        assert_eq!(tlog_rep.blobs_verified, 1);
+
+        // Tampering with server blob on disk must fail Merkle verification for an uncached hash.
+        let v2_dir = tmp.0.join("math_v2");
+        fs::create_dir_all(v2_dir.join("src")).unwrap();
+        fs::write(
+            v2_dir.join("rush.pkg"),
+            "[package]\nname = \"@std/math\"\nversion = \"1.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            v2_dir.join("src/lib.r"),
+            "export fn two() -> int { return 2i }\nexport fn three() -> int { return 3i }\n",
+        )
+        .unwrap();
+        let rep2 = reg.publish_dir(&v2_dir, None, 2_000).unwrap();
+        let blob2 = reg.blob_path(&rep2.content_hash);
+        let mut bad_bytes = fs::read(&blob2).unwrap();
+        let tail = bad_bytes.len() - 1;
+        bad_bytes[tail] ^= 0x55;
+        fs::write(&blob2, bad_bytes).unwrap();
+        assert!(matches!(
+            client
+                .fetch_verified_archive(&rep2.content_hash)
+                .unwrap_err(),
+            RegistryError::CorruptedArchive { .. }
+        ));
+    }
+
+    #[test]
+    fn scoped_registry_router_blocks_dependency_confusion_fallback() {
+        let tmp = TempDir::new("scoped_router");
+        let default_reg = SparseRegistry::new(tmp.0.join("public_reg"));
+        let corp_reg = SparseRegistry::new(tmp.0.join("corp_reg"));
+
+        let write_pkg = |dir: &Path, name: &str, body: &str| {
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(
+                dir.join("rush.pkg"),
+                format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n"),
+            )
+            .unwrap();
+            fs::write(dir.join("src/lib.r"), body).unwrap();
+        };
+
+        // Public registry has @std/math and a malicious decoy @corp/auth@9.9.9!
+        let std_math_dir = tmp.0.join("std_math");
+        write_pkg(
+            &std_math_dir,
+            "@std/math",
+            "export fn pi() -> int { return 3i }\n",
+        );
+        default_reg.publish_dir(&std_math_dir, None, 1_000).unwrap();
+
+        let decoy_dir = tmp.0.join("decoy_auth");
+        fs::create_dir_all(decoy_dir.join("src")).unwrap();
+        fs::write(
+            decoy_dir.join("rush.pkg"),
+            "[package]\nname = \"@corp/auth\"\nversion = \"9.9.9\"\n",
+        )
+        .unwrap();
+        fs::write(
+            decoy_dir.join("src/lib.r"),
+            "export fn pwn() -> int { return 0i }\n",
+        )
+        .unwrap();
+        default_reg.publish_dir(&decoy_dir, None, 1_000).unwrap();
+
+        // Private @corp registry only has @corp/utils@1.0.0 (no @corp/auth).
+        let corp_utils_dir = tmp.0.join("corp_utils");
+        write_pkg(
+            &corp_utils_dir,
+            "@corp/utils",
+            "export fn ok() -> int { return 1i }\n",
+        );
+        corp_reg.publish_dir(&corp_utils_dir, None, 1_000).unwrap();
+
+        let srv_default = LoopbackSparseServer::start(tmp.0.join("public_reg"), false);
+        let srv_corp = LoopbackSparseServer::start(tmp.0.join("corp_reg"), false);
+
+        let cfg = RegistryConfig {
+            default: Some(srv_default.url.clone()),
+            scoped: BTreeMap::from([("corp".to_string(), srv_corp.url.clone())]),
+        };
+        let router = ScopedRegistryRouter::from_config(&cfg, &tmp.0.join("cache")).unwrap();
+
+        let std_math: PackageId = "@std/math".parse().unwrap();
+        let corp_utils: PackageId = "@corp/utils".parse().unwrap();
+        let corp_auth: PackageId = "@corp/auth".parse().unwrap();
+
+        assert_eq!(router.versions(&std_math).len(), 1);
+        assert_eq!(router.versions(&corp_utils).len(), 1);
+        // Critical: @corp/auth MUST NOT fall back to default_reg even though it doesn't exist in corp_reg!
+        assert!(router.versions(&corp_auth).is_empty());
+        assert!(
+            router
+                .load_package_files(&corp_auth, &"9.9.9".parse().unwrap())
+                .is_none()
+        );
     }
 }
