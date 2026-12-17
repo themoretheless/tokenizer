@@ -1250,3 +1250,445 @@ fn cli_publish_and_registry_verify_and_build_plan() {
     assert!(bp_out.contains("Layer 1 (1 package(s)):"));
     assert!(bp_out.contains("@app/bp@0.1  L2=REBUILD  L3=REBUILD"));
 }
+
+struct CliLoopbackRegistry {
+    url: String,
+    addr: std::net::SocketAddr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hits_200: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    hits_304: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CliLoopbackRegistry {
+    fn start(root: PathBuf) -> Self {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let hits_200 = Arc::new(AtomicU64::new(0));
+        let hits_304 = Arc::new(AtomicU64::new(0));
+
+        let stop_bg = Arc::clone(&stop);
+        let h200_bg = Arc::clone(&hits_200);
+        let h304_bg = Arc::clone(&hits_304);
+
+        let handle = std::thread::spawn(move || {
+            for stream_res in listener.incoming() {
+                if stop_bg.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = stream_res else {
+                    break;
+                };
+                if stop_bg.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut lines = req.lines();
+                let path = lines
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let mut if_none_match = None;
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("if-none-match")
+                    {
+                        if_none_match = Some(v.trim().to_string());
+                    }
+                }
+                let rel = path.trim_start_matches('/');
+                let safe = !rel.is_empty()
+                    && !rel.contains("..")
+                    && !rel.starts_with('/')
+                    && !rel.contains('\\');
+                let file_path = root.join(rel);
+                if !safe || !file_path.is_file() {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
+                let body = fs::read(&file_path).unwrap_or_default();
+                let digest = rush_pkg::hash_bytes("cli-etag", &body).to_string();
+                let etag = format!("\"{}\"", &digest[7..23]);
+                if if_none_match.as_deref() == Some(etag.as_str()) {
+                    h304_bg.fetch_add(1, Ordering::SeqCst);
+                    let hdr = format!(
+                        "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    continue;
+                }
+                h200_bg.fetch_add(1, Ordering::SeqCst);
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        Self {
+            url: format!("http://{addr}"),
+            addr,
+            stop,
+            hits_200,
+            hits_304,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for CliLoopbackRegistry {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(self.addr);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[test]
+fn cli_submodules_check_semver_publish_and_bundle() {
+    let tmp = TempDir::new("cli-submodules");
+    let old_dir = tmp.path().join("old_pkg");
+    let new_dir = tmp.path().join("new_pkg");
+    let reg_dir = tmp.path().join("reg");
+    let app_dir = tmp.path().join("app");
+    let cache_dir = tmp.path().join("cache");
+
+    let write_files = |dir: &Path, files: &[(&str, &str)]| {
+        for (rel, content) in files {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, content).unwrap();
+        }
+    };
+
+    write_files(
+        &old_dir,
+        &[
+            (
+                "rush.pkg",
+                "[package]\nname = \"@std/lifecycle\"\nversion = \"1.0.0\"\n",
+            ),
+            (
+                "src/lib.r",
+                "pub mod scope\npub mod lazy\nmod internal\npub fn version() -> int { return 1i }\n",
+            ),
+            (
+                "src/scope.r",
+                "pub struct Scope { cap: int }\npub fn new(cap: int) -> Scope { return Scope { cap: cap } }\n",
+            ),
+            ("src/lazy/mod.r", "pub mod sync\n"),
+            (
+                "src/lazy/sync.r",
+                "pub fn once(x: int) -> int { return x }\n",
+            ),
+            ("src/internal.r", "pub fn secret() -> int { return 7i }\n"),
+        ],
+    );
+
+    // 1. Editing only private `src/internal.r` requires PATCH (1.0.1 passes).
+    write_files(
+        &new_dir,
+        &[
+            (
+                "rush.pkg",
+                "[package]\nname = \"@std/lifecycle\"\nversion = \"1.0.1\"\n",
+            ),
+            (
+                "src/lib.r",
+                "pub mod scope\npub mod lazy\nmod internal\npub fn version() -> int { return 1i }\n",
+            ),
+            (
+                "src/scope.r",
+                "pub struct Scope { cap: int }\npub fn new(cap: int) -> Scope { return Scope { cap: cap } }\n",
+            ),
+            ("src/lazy/mod.r", "pub mod sync\n"),
+            (
+                "src/lazy/sync.r",
+                "pub fn once(x: int) -> int { return x }\n",
+            ),
+            ("src/internal.r", "pub fn secret() -> int { return 99i }\n"),
+        ],
+    );
+    let old_s = old_dir.to_string_lossy().to_string();
+    let new_s = new_dir.to_string_lossy().to_string();
+    let patch_out = assert_cli_ok(&["--manifest-dir", &new_s, "check-semver", "--old", &old_s]);
+    assert!(patch_out.contains("required_bump: PATCH"));
+
+    // 2. Adding a `pub fn` in `src/scope.r` requires MINOR (1.1.0 passes).
+    fs::write(
+        new_dir.join("rush.pkg"),
+        "[package]\nname = \"@std/lifecycle\"\nversion = \"1.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        new_dir.join("src/scope.r"),
+        "pub struct Scope { cap: int }\npub fn new(cap: int) -> Scope { return Scope { cap: cap } }\npub fn close(s: Scope) -> int { return 0i }\n",
+    )
+    .unwrap();
+    let minor_out = assert_cli_ok(&["--manifest-dir", &new_s, "check-semver", "--old", &old_s]);
+    assert!(minor_out.contains("required_bump: MINOR"));
+    assert!(minor_out.contains("scope.close"));
+
+    // 3. Changing `pub mod scope` -> private `mod scope` requires MAJOR (1.1.0 fails!).
+    fs::write(
+        new_dir.join("src/lib.r"),
+        "mod scope\npub mod lazy\nmod internal\npub fn version() -> int { return 1i }\n",
+    )
+    .unwrap();
+    let major_fail = run_cli(&["--manifest-dir", &new_s, "check-semver", "--old", &old_s]);
+    assert!(!major_fail.status.success());
+    assert!(String::from_utf8_lossy(&major_fail.stdout).contains("required_bump: MAJOR"));
+    assert!(
+        String::from_utf8_lossy(&major_fail.stderr).contains("state_epoch")
+            || String::from_utf8_lossy(&major_fail.stderr).contains("MAJOR")
+    );
+
+    // 4. Leaking a private dependency type inside `src/scope.r` fails check-semver.
+    fs::write(
+        new_dir.join("rush.pkg"),
+        "[package]\nname = \"@std/lifecycle\"\nversion = \"2.0.0\"\n\n[dependencies]\nhidden = { package = \"@std/hidden\", version = \"1.0.0\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        new_dir.join("src/lib.r"),
+        "pub mod scope\npub mod lazy\nmod internal\npub fn version() -> int { return 1i }\n",
+    )
+    .unwrap();
+    fs::write(
+        new_dir.join("src/scope.r"),
+        "pub fn leak() -> hidden.Secret { return 0 }\n",
+    )
+    .unwrap();
+    let leak_fail = run_cli(&["--manifest-dir", &new_s, "check-semver", "--old", &old_s]);
+    assert!(!leak_fail.status.success());
+    assert!(String::from_utf8_lossy(&leak_fail.stderr).contains("private-dependency leak"));
+
+    // 5. Publish `old_dir` (`@std/lifecycle@1.0.0`), verify registry, sync & bundle consumer app!
+    let reg_s = reg_dir.to_string_lossy().to_string();
+    let pub_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &old_s,
+        "--now",
+        "1000",
+        "publish",
+        "--registry",
+        &reg_s,
+    ]);
+    assert!(pub_out.contains("published @std/lifecycle@1.0.0"));
+    assert_cli_ok(&["registry", "verify", "--registry", &reg_s]);
+
+    write_files(
+        &app_dir,
+        &[
+            (
+                "rush.pkg",
+                &format!(
+                    "[package]\nname = \"@app/demo\"\nversion = \"0.1.0\"\nentry = \"src/main.r\"\n\n[dependencies]\n\"@std/lifecycle\" = \"1.0.0\"\n\n[registries]\ndefault = \"file://{}\"\n",
+                    reg_dir.display()
+                ),
+            ),
+            ("src/main.r", "use lifecycle.scope\nfn main() {}\n"),
+        ],
+    );
+    let app_s = app_dir.to_string_lossy().to_string();
+    let cache_s = cache_dir.to_string_lossy().to_string();
+    assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "sync",
+    ]);
+    let bundle_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "bundle",
+    ]);
+    assert!(bundle_out.contains("public_submodules = [\"lazy\", \"lazy.sync\", \"scope\"]"));
+    assert!(bundle_out.contains("import.lifecycle.scope = \"@std/lifecycle@1:src/scope.r\""));
+    assert!(
+        bundle_out.contains("import.lifecycle.lazy.sync = \"@std/lifecycle@1:src/lazy/sync.r\"")
+    );
+    assert!(!bundle_out.contains("import.lifecycle.internal"));
+}
+
+#[test]
+fn cli_http_sparse_registry_etag_and_scoped_routing_no_fallback() {
+    use std::sync::atomic::Ordering;
+
+    let tmp = TempDir::new("cli-http-reg");
+    let pub_reg_dir = tmp.path().join("pub_reg");
+    let corp_reg_dir = tmp.path().join("corp_reg");
+    let app_dir = tmp.path().join("app");
+    let cache_dir = tmp.path().join("cache");
+
+    let mk_pkg = |dir: &Path, name: &str, ver: &str, code: &str| {
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("rush.pkg"),
+            format!("[package]\nname = \"{name}\"\nversion = \"{ver}\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.r"), code).unwrap();
+    };
+
+    let math_dir = tmp.path().join("std_math");
+    mk_pkg(
+        &math_dir,
+        "@std/math",
+        "1.0.0",
+        "export fn one() -> int { return 1i }\n",
+    );
+    let decoy_dir = tmp.path().join("decoy_auth");
+    mk_pkg(
+        &decoy_dir,
+        "@corp/auth",
+        "9.9.9",
+        "export fn pwn() -> int { return 0i }\n",
+    );
+    let corp_utils_dir = tmp.path().join("corp_utils");
+    mk_pkg(
+        &corp_utils_dir,
+        "@corp/utils",
+        "1.0.0",
+        "export fn ok() -> int { return 1i }\n",
+    );
+
+    assert_cli_ok(&[
+        "--manifest-dir",
+        &math_dir.to_string_lossy(),
+        "--now",
+        "1000",
+        "publish",
+        "--registry",
+        &pub_reg_dir.to_string_lossy(),
+    ]);
+    assert_cli_ok(&[
+        "--manifest-dir",
+        &decoy_dir.to_string_lossy(),
+        "--now",
+        "1000",
+        "publish",
+        "--registry",
+        &pub_reg_dir.to_string_lossy(),
+    ]);
+    assert_cli_ok(&[
+        "--manifest-dir",
+        &corp_utils_dir.to_string_lossy(),
+        "--now",
+        "1000",
+        "publish",
+        "--registry",
+        &corp_reg_dir.to_string_lossy(),
+    ]);
+
+    let srv_pub = CliLoopbackRegistry::start(pub_reg_dir);
+    let srv_corp = CliLoopbackRegistry::start(corp_reg_dir);
+    let cache_s = cache_dir.to_string_lossy().to_string();
+
+    // 1. CLI `registry verify` over live HTTP.
+    let reg_ver = assert_cli_ok(&[
+        "--cache-dir",
+        &cache_s,
+        "registry",
+        "verify",
+        "--registry",
+        &srv_corp.url,
+    ]);
+    assert!(reg_ver.contains("transparency log OK: entries_verified=1, blobs_verified=1"));
+
+    // 2. Sync and bundle consumer app using [registries] default + "@corp".
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("rush.pkg"),
+        format!(
+            "[package]\nname = \"@app/client\"\nversion = \"0.1.0\"\nentry = \"src/main.r\"\n\n[dependencies]\n\"@std/math\" = \"1.0.0\"\n\"@corp/utils\" = \"1.0.0\"\n\n[registries]\ndefault = \"{}\"\n\"@corp\" = \"{}\"\n",
+            srv_pub.url, srv_corp.url
+        ),
+    )
+    .unwrap();
+    fs::write(app_dir.join("src/main.r"), "fn main() {}\n").unwrap();
+
+    let app_s = app_dir.to_string_lossy().to_string();
+    let sync_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "sync",
+    ]);
+    assert!(sync_out.contains("synced 2 package(s), 3 verified module(s)"));
+
+    // 3. Re-check via `update --dry-run`: must hit ETag / 304 Not Modified on server!
+    let _upd_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "update",
+        "--dry-run",
+    ]);
+    assert!(srv_pub.hits_200.load(Ordering::SeqCst) >= 1);
+    assert!(srv_pub.hits_304.load(Ordering::SeqCst) >= 1);
+    assert!(srv_corp.hits_304.load(Ordering::SeqCst) >= 1);
+
+    // 4. Strict --frozen --offline bundle succeeds purely from CAS.
+    let bundle_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "bundle",
+        "--offline",
+    ]);
+    assert!(bundle_out.contains("id = \"@corp/utils\""));
+    assert!(bundle_out.contains("id = \"@std/math\""));
+
+    // 5. Dependency-confusion guard: requesting @corp/auth MUST fail even though default registry has @corp/auth@9.9.9!
+    fs::write(
+        app_dir.join("rush.pkg"),
+        format!(
+            "[package]\nname = \"@app/client\"\nversion = \"0.1.0\"\nentry = \"src/main.r\"\n\n[dependencies]\n\"@corp/auth\" = \"9.9.9\"\n\n[registries]\ndefault = \"{}\"\n\"@corp\" = \"{}\"\n",
+            srv_pub.url, srv_corp.url
+        ),
+    )
+    .unwrap();
+    let confused = run_cli(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "sync",
+    ]);
+    assert!(!confused.status.success());
+}

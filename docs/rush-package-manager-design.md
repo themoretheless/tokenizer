@@ -144,6 +144,14 @@
 - **Zero Phantom Dependencies**: таблица `ImportMap` строится персонально для каждого пакета строго из его `[public_dependencies]` + `[dependencies]`. Транзитивные пакеты физически неразрешимы в `import`.
 - **Нет пользовательских feature-флагов**: вместо глобально унифицируемых `features = [...]` (источник комбинаторного взрыва в Cargo) используются именованные точки входа в `[exports]` (`"." = "src/lib.r"`, `"debug" = "src/debug.r"`) и отдельные адаптер-пакеты (`@std/geom-json`). Целевой отбор (например, под WASM/хост) допустим только декларативно.
 
+### 4.4. Подмодули и пространства имён (`mod` / `pub mod`)
+Внутри одного пакета допускается иерархия файлов-подмодулей (гибрид Go-подпакетов и Rust `pub mod`), обрабатываемая при построении `ApiSnapshot` и `ModuleBundle`:
+- **Декларация в родительском модуле:** `mod scope` (приватный по умолчанию), `pub mod scope` / `export mod scope` или `export scope` (публичный реэкспорт). Дочерний файл ищется однозначно как `<dir>/<name>.r` или `<dir>/<name>/mod.r`; наличие обоих даёт ошибку `AmbiguousFile`, отсутствие обоих — `MissingFile`.
+- **Изоляция графа импортов в `ModuleBundle`:**
+  - Потребители пакета получают в карту импортов `alias` → корневой модуль и `alias.<submod>` (например `lifecycle.scope`, `lifecycle.lazy.sync`) **только** для подмодулей с эффективной видимостью `is_public == true` (публичный ребёнок внутри приватного родителя остаётся скрытым).
+  - Модули внутри одного пакета видят все свои подмодули по `self.<submod>` и прямых детей по короткому `<child>` (коллизия `<child>` с алиасом внешней зависимости отклоняется с `ImportNameCollision`).
+- **Qualified `ApiSnapshot` и Early Cutoff:** `extract_api_snapshot` собирает экспорты (`export ...` и `pub fn`/`pub struct`/`pub enum`/`pub const`) корня и всех эффективных `pub mod` под ключами `<submod>.<item>`, сохраняя точный `NominalTypeId::module`. Изменения внутри приватных подмодулей не попадают в `ApiSnapshot` и сохраняют прежний `api_hash`.
+
 ---
 
 ## 5. Алгоритм разрешения зависимостей (`MVS + PubGrub`)
@@ -240,10 +248,14 @@ deny_advisories = true
 
 [overrides]
 "@std/noise" = "../local-noise"
+
+[registries]
+default = "https://pkg.rush-lang.org"
+"@corp" = "https://pkg.corp.internal"
 ```
 
 Правила валидации манифеста (`PackageManifest::validate`):
-- Для не-корневых библиотек запрещены `Exact` (`=`), `MultiEpoch` в `public_dependencies`, `0.x` в `public_dependencies` при версии пакета `>= 1.0.0`, а также корневые секции `[policy]`, `[grants]`, `[overrides]`, `[workspace]`.
+- Для не-корневых библиотек запрещены `Exact` (`=`), `MultiEpoch` в `public_dependencies`, `0.x` в `public_dependencies` при версии пакета `>= 1.0.0`, а также корневые секции `[policy]`, `[grants]`, `[overrides]`, `[workspace]`, `[registries]`.
 - Локальные алиасы импорта не должны дублироваться между `[public_dependencies]` и `[dependencies]`.
 
 ### 7.2. Формат `rush.lock`
@@ -329,11 +341,12 @@ live_ui = { package = "@studio/ui", git = "https://github.com/studio/ui.git", ch
 
 ## 9. Протокол Sparse HTTP Index и CLI UX
 
-### 9.1. Sparse HTTP Index и Transparency Log
-Реализованы в [`registry.rs`](../crates/rush-pkg/src/registry.rs) поверх файлового или HTTP-раздаваемого дерева без внешних зависимостей:
-- Индекс по предсказуемому пути: `index/v1/<scope>/<name>.ndjson` (одна JSON-строка на `release`, `yank` или `advisory`, кэширование через `ETag` / `If-None-Match`).
-- Иммутабельные бинарные архивы `RPKG1`: `blobs/sha256/<2hex>/<64hex>.rpkg` с заголовком `Cache-Control: public, max-age=31536000, immutable`.
-- Прозрачный журнал публикаций: `log/transparency.ndjson` (append-only цепочка SHA-256 хэшей `seq`, `prev_hash`, `entry_hash` и сверка каждого `.rpkg`-блоба через `verify_transparency_log`).
+### 9.1. Sparse HTTP Index, Scoped Routing и Transparency Log
+Реализованы в [`registry.rs`](../crates/rush-pkg/src/registry.rs) без внешних зависимостей:
+- Индекс по предсказуемому пути: `index/v1/<scope>/<name>.ndjson` (одна JSON-строка на `release`, `yank` или `advisory`); `HttpSparseRegistry` кэширует ответы локально в `~/.rush/registry-cache/` с условными запросами `If-None-Match` / `ETag` (`304 Not Modified`, включая `Transfer-Encoding: chunked`).
+- Иммутабельные бинарные архивы `RPKG1`: `blobs/sha256/<2hex>/<64hex>.rpkg` с обязательной сверкой SHA-256 Merkle-дерева до записи в локальный кэш.
+- **Scoped Registry Routing (`ScopedRegistryRouter`, секция `[registries]`)**: пакеты из настроенного `@scope` направляются строго на выделенный endpoint без fallback в `default` (защита от dependency confusion).
+- Прозрачный журнал публикаций: `log/transparency.ndjson` (append-only цепочка SHA-256 хэшей `seq`, `prev_hash`, `entry_hash` и сверка каждого `.rpkg`-блоба через `verify_transparency_log`, поддерживающая как локальные директории/`file://`, так и `http://`/`https://`).
 
 ### 9.2. Основные команды CLI (`rush-pkg`)
 Реализованные в бинарнике [`crates/rush-pkg/src/bin/rush-pkg.rs`](../crates/rush-pkg/src/bin/rush-pkg.rs) с глобальной базовой директорией `$RUSH_HOME` / `~/.rush`:
@@ -353,9 +366,9 @@ live_ui = { package = "@studio/ui", git = "https://github.com/studio/ui.git", ch
 - `rush-pkg release [--subdir <path>] [--apply] [--sign]` — автоматическое планирование и тегирование релизов по Machine-Checked SemVer в одиночных репо и монорепозиториях (`<subdir>/vX.Y.Z` только для изменившихся пакетов).
 - `rush-pkg build-plan [--offline]` — топологический план инкрементальной L2/L3-сборки (`HIT`/`REBUILD`) с early cutoff по `api_hash`.
 - `rush-pkg publish --registry <dir> [--version <ver>]` — публикация в `SparseRegistry` (архив `RPKG1`, проверка утечек и Machine-Checked SemVer, запись в `index/v1` и `log/transparency.ndjson`).
-- `rush-pkg registry verify --registry <dir>` — сквозная проверка цепочки Transparency Log и Merkle-хэшей всех `.rpkg`-архивов.
+- `rush-pkg registry verify --registry <dir|url>` — сквозная проверка цепочки Transparency Log и Merkle-хэшей всех `.rpkg`-архивов (локально и по HTTP/HTTPS).
 - `rush-pkg vendor [--out <dir>]` / `rush-pkg gc` — оффлайн-экспорт замкнутого подмножества CAS и сборка мусора неиспользуемых записей.
-- `rush-pkg bundle [--offline] [-o app.rbundle]` — сборка запечатанного `ModuleBundle`.
+- `rush-pkg bundle [--offline] [-o app.rbundle]` — сборка запечатанного `ModuleBundle` (включая `public_submodules` и изолированные `import.<alias>.<submod>`).
 
 ---
 

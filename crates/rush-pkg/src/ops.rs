@@ -25,6 +25,7 @@ use crate::manifest::{
     DependencySpec, LockedPackage, Lockfile, ManifestError, PackageManifest, ParseError,
     parse_workspace_members,
 };
+use crate::registry::{RegistryError, ScopedRegistryRouter};
 use crate::resolver::{
     IndexEntry, PackageIndex, ResolveError, ResolveMode, ResolveOptions, ResolvedGraph, resolve,
 };
@@ -51,6 +52,8 @@ pub enum OpsError {
     Bundle(Box<BundleError>),
     /// Git mirror or verification error.
     Git(Box<GitError>),
+    /// Sparse/HTTP registry error.
+    Registry(Box<RegistryError>),
     /// CAS storage error.
     Store(StoreError),
     /// Target project already has a `rush.pkg`.
@@ -99,6 +102,7 @@ impl fmt::Display for OpsError {
             Self::Resolve(e) => write!(f, "{e}"),
             Self::Bundle(e) => write!(f, "{e}"),
             Self::Git(e) => write!(f, "{e}"),
+            Self::Registry(e) => write!(f, "{e}"),
             Self::Store(e) => write!(f, "{e}"),
             Self::AlreadyExists(p) => write!(f, "manifest already exists at '{}'", p.display()),
             Self::MissingLockfile(p) => write!(
@@ -151,6 +155,12 @@ impl From<BundleError> for OpsError {
 impl From<GitError> for OpsError {
     fn from(e: GitError) -> Self {
         Self::Git(Box::new(e))
+    }
+}
+
+impl From<RegistryError> for OpsError {
+    fn from(e: RegistryError) -> Self {
+        Self::Registry(Box::new(e))
     }
 }
 
@@ -544,6 +554,7 @@ pub struct LocalAndCasIndex {
     cas_read: CasStore,
     cas_write: CasStore,
     git_index: Option<GitPackageIndex>,
+    registry_router: Option<ScopedRegistryRouter>,
     locked: Option<Lockfile>,
     offline: bool,
     override_trees: Mutex<TreeCache>,
@@ -564,6 +575,7 @@ impl LocalAndCasIndex {
             cas_read: cas_store.clone(),
             cas_write: cas_store,
             git_index: Some(GitPackageIndex::new(git_cache_dir)),
+            registry_router: None,
             locked: None,
             offline: false,
             override_trees: Mutex::new(BTreeMap::new()),
@@ -584,11 +596,18 @@ impl LocalAndCasIndex {
             cas_read: cas_read.clone(),
             cas_write: cas_read,
             git_index: None,
+            registry_router: None,
             locked: Some(lockfile),
             offline: true,
             override_trees: Mutex::new(BTreeMap::new()),
             last_error: Mutex::new(None),
         }
+    }
+
+    /// Attaches a scoped sparse/HTTP registry router for resolving non-Git dependencies.
+    pub fn with_registries(mut self, router: ScopedRegistryRouter) -> Self {
+        self.registry_router = Some(router);
+        self
     }
 
     /// Takes the most recent deferred error recorded during [`PackageIndex::versions_for_dep`].
@@ -793,10 +812,17 @@ fn locked_matches_dep(pkg: &LockedPackage, dep: &DependencySpec) -> bool {
 
 impl PackageIndex for LocalAndCasIndex {
     fn versions(&self, package: &PackageId) -> Vec<IndexEntry> {
-        self.git_index
+        let mut out = self
+            .git_index
             .as_ref()
             .map(|g| g.versions(package))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if out.is_empty()
+            && let Some(router) = &self.registry_router
+        {
+            out = router.versions(package);
+        }
+        out
     }
 
     fn versions_for_dep(&self, dep: &DependencySpec) -> Vec<IndexEntry> {
@@ -818,6 +844,17 @@ impl PackageIndex for LocalAndCasIndex {
                     Vec::new()
                 }
             };
+        }
+
+        if dep.git.is_some() {
+            let Some(git_index) = &self.git_index else {
+                return Vec::new();
+            };
+            return git_index.versions_for_dep(dep);
+        }
+
+        if let Some(router) = &self.registry_router {
+            return router.versions_for_dep(dep);
         }
 
         let Some(git_index) = &self.git_index else {
@@ -848,6 +885,12 @@ impl SourceProvider for LocalAndCasIndex {
             let _ = self.cas_write.put_tree(&files);
             return Some(files);
         }
+        if let Some(router) = &self.registry_router
+            && let Some(files) = router.load_package_files(pkg, version)
+        {
+            let _ = self.cas_write.put_tree(&files);
+            return Some(files);
+        }
         None
     }
 }
@@ -866,6 +909,25 @@ fn try_resolve_from_lock(
     );
     let graph = resolve(root, &lock_index, resolve_opts).ok()?;
     Some((graph, lock_index))
+}
+
+#[allow(clippy::result_large_err)]
+fn build_online_index(
+    paths: &ProjectPaths,
+    root: &PackageManifest,
+) -> Result<LocalAndCasIndex, OpsError> {
+    let mut index = LocalAndCasIndex::online(
+        paths.project_dir.clone(),
+        root.overrides.clone(),
+        paths.git_cache_dir(),
+        paths.cas_store(),
+    );
+    if !root.registries.is_empty() {
+        let reg_cache = paths.cache_dir.join("registry-cache");
+        let router = ScopedRegistryRouter::from_config(&root.registries, &reg_cache)?;
+        index = index.with_registries(router);
+    }
+    Ok(index)
 }
 
 #[allow(clippy::result_large_err)]
@@ -900,12 +962,7 @@ fn resolve_for_sync_or_bundle(
         return Ok((graph, lock_index));
     }
 
-    let index = LocalAndCasIndex::online(
-        paths.project_dir.clone(),
-        root.overrides.clone(),
-        paths.git_cache_dir(),
-        paths.cas_store(),
-    );
+    let index = build_online_index(paths, root)?;
     match resolve(root, &index, resolve_opts) {
         Ok(g) => Ok((g, index)),
         Err(err) => Err(index
@@ -989,12 +1046,7 @@ pub fn update_project(
         ResolveOptions::from_root(&root, opts.now_secs, opts.current_lang.clone());
     resolve_opts.mode = ResolveMode::Latest;
 
-    let index = LocalAndCasIndex::online(
-        paths.project_dir.clone(),
-        root.overrides.clone(),
-        paths.git_cache_dir(),
-        paths.cas_store(),
-    );
+    let index = build_online_index(paths, &root)?;
 
     let graph = match resolve(&root, &index, &resolve_opts) {
         Ok(g) => g,
@@ -1867,6 +1919,12 @@ pub fn format_bundle_manifest(bundle: &ModuleBundle) -> String {
             .map(|c| format!("\"{c}\""))
             .collect();
         out.push_str(&format!("capabilities = [{}]\n", caps.join(", ")));
+        let subs: Vec<String> = pkg
+            .public_submodules
+            .keys()
+            .map(|s| format!("\"{s}\""))
+            .collect();
+        out.push_str(&format!("public_submodules = [{}]\n", subs.join(", ")));
     }
     for m in bundle.modules.values() {
         out.push_str("\n[[bundled_module]]\n");
