@@ -1,0 +1,8 @@
+[package]
+name = "json_bench"
+version = "0.2.0"
+rush = "^0.1.0"
+kind = "bin"
+
+[dependencies]
+json = { path = ".." }

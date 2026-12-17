@@ -1,0 +1,5 @@
+[package]
+name = "time"
+version = "0.1.0"
+rush = "^0.1.0"
+kind = "lib"
