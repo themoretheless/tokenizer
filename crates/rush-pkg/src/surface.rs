@@ -132,6 +132,39 @@ fn upsert_submodule_decl(out: &mut Vec<SubmoduleDecl>, name: String, is_public: 
     }
 }
 
+fn skip_balanced_tokens(tokens: &[Token], mut i: usize) -> usize {
+    type TokPred = fn(&TokKind) -> bool;
+    let (is_open, is_close): (TokPred, TokPred) = match tokens.get(i).map(|t| &t.kind) {
+        Some(TokKind::LBrace) => (
+            |k| matches!(k, TokKind::LBrace),
+            |k| matches!(k, TokKind::RBrace),
+        ),
+        Some(TokKind::LParen) => (
+            |k| matches!(k, TokKind::LParen),
+            |k| matches!(k, TokKind::RParen),
+        ),
+        Some(TokKind::LBracket) => (
+            |k| matches!(k, TokKind::LBracket),
+            |k| matches!(k, TokKind::RBracket),
+        ),
+        _ => return i + 1,
+    };
+    let mut depth = 0usize;
+    while i < tokens.len() {
+        let kind = &tokens[i].kind;
+        if is_open(kind) {
+            depth += 1;
+        } else if is_close(kind) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    i
+}
+
 /// Parses top-level `mod <name>`, `pub mod <name>`, `export mod <name>`, and
 /// `export <mod_name>` visibility upgrades from a Rush source file.
 pub fn parse_submodule_decls(source: &str) -> Vec<SubmoduleDecl> {
@@ -139,27 +172,23 @@ pub fn parse_submodule_decls(source: &str) -> Vec<SubmoduleDecl> {
     let mut decls = Vec::new();
     let mut exported_idents = BTreeSet::new();
     let mut i = 0usize;
+    let mut at_stmt_start = true;
 
     while i < tokens.len() {
         match &tokens[i].kind {
-            TokKind::LBrace => {
-                let mut depth = 0usize;
-                while i < tokens.len() {
-                    match tokens[i].kind {
-                        TokKind::LBrace => depth += 1,
-                        TokKind::RBrace => {
-                            depth = depth.saturating_sub(1);
-                            if depth == 0 {
-                                i += 1;
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    i += 1;
+            TokKind::Newline | TokKind::Semi => {
+                at_stmt_start = true;
+                i += 1;
+            }
+            TokKind::LBrace | TokKind::LParen | TokKind::LBracket => {
+                let is_brace = matches!(tokens[i].kind, TokKind::LBrace);
+                i = skip_balanced_tokens(&tokens, i);
+                if is_brace {
+                    at_stmt_start = true;
                 }
             }
-            TokKind::Ident(kw) if kw == "pub" => {
+            TokKind::Ident(kw) if at_stmt_start && kw == "pub" => {
+                at_stmt_start = false;
                 if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Ident(m)) if m == "mod")
                     && let Some(TokKind::Ident(name)) = tokens.get(i + 2).map(|t| &t.kind)
                 {
@@ -169,7 +198,8 @@ pub fn parse_submodule_decls(source: &str) -> Vec<SubmoduleDecl> {
                 }
                 i += 1;
             }
-            TokKind::Ident(kw) if kw == "mod" => {
+            TokKind::Ident(kw) if at_stmt_start && kw == "mod" => {
+                at_stmt_start = false;
                 if let Some(TokKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
                     upsert_submodule_decl(&mut decls, name.clone(), false);
                     i += 2;
@@ -177,7 +207,8 @@ pub fn parse_submodule_decls(source: &str) -> Vec<SubmoduleDecl> {
                 }
                 i += 1;
             }
-            TokKind::Ident(kw) if kw == "export" => {
+            TokKind::Ident(kw) if at_stmt_start && kw == "export" => {
+                at_stmt_start = false;
                 i += 1;
                 if matches!(tokens.get(i).map(|t| &t.kind), Some(TokKind::Ident(m)) if m == "mod") {
                     if let Some(TokKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
@@ -199,6 +230,7 @@ pub fn parse_submodule_decls(source: &str) -> Vec<SubmoduleDecl> {
                 while let Some(tok) = tokens.get(i) {
                     match &tok.kind {
                         TokKind::Newline | TokKind::Semi => {
+                            at_stmt_start = true;
                             i += 1;
                             break;
                         }
@@ -211,7 +243,10 @@ pub fn parse_submodule_decls(source: &str) -> Vec<SubmoduleDecl> {
                     }
                 }
             }
-            _ => i += 1,
+            _ => {
+                at_stmt_start = false;
+                i += 1;
+            }
         }
     }
 
@@ -1687,5 +1722,33 @@ priv_dep = { package = "@std/secret", version = "1.0.0" }
         assert_eq!(leaks.len(), 1);
         assert_eq!(leaks[0].export_name, "scope.leak");
         assert_eq!(leaks[0].referenced_package, "@std/secret".parse().unwrap());
+    }
+
+    #[test]
+    fn ignores_mod_inside_expressions_params_and_braces() {
+        let src = "\
+let r = a mod b
+let s = (mod expr) + [mod idx]
+fn helper(mod: int) -> int {
+    mod inner_ignored
+    return mod
+}
+pub mod scope
+mod internal
+";
+        let decls = parse_submodule_decls(src);
+        assert_eq!(
+            decls,
+            vec![
+                SubmoduleDecl {
+                    name: "scope".to_string(),
+                    is_public: true,
+                },
+                SubmoduleDecl {
+                    name: "internal".to_string(),
+                    is_public: false,
+                },
+            ]
+        );
     }
 }

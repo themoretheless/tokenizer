@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::api::{
@@ -81,6 +82,15 @@ pub enum RegistryError {
         /// Error detail.
         message: String,
     },
+    /// Registry rejected publish or authentication credentials (HTTP 401/403).
+    Unauthorized {
+        /// Request URL.
+        url: String,
+        /// HTTP 401 or 403 status code.
+        status: u16,
+        /// Error detail.
+        message: String,
+    },
     /// Registry endpoint URL or specification was invalid or unsafe.
     InvalidUrl(String),
 }
@@ -141,6 +151,11 @@ impl fmt::Display for RegistryError {
                 Some(code) => write!(f, "HTTP {code} fetching '{url}': {message}"),
                 None => write!(f, "HTTP error fetching '{url}': {message}"),
             },
+            Self::Unauthorized {
+                url,
+                status,
+                message,
+            } => write!(f, "unauthorized (HTTP {status}) at '{url}': {message}"),
             Self::InvalidUrl(msg) => write!(f, "invalid registry endpoint: {msg}"),
         }
     }
@@ -260,13 +275,49 @@ impl SparseRegistry {
         published_at_secs: u64,
     ) -> Result<PublishReport, RegistryError> {
         let files = read_dir_tree(pkg_dir)?;
-        let manifest_str = files
-            .get("rush.pkg")
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .ok_or_else(|| {
-                RegistryError::Parse("package directory missing valid UTF-8 rush.pkg".into())
-            })?;
-        let mut manifest = PackageManifest::parse(manifest_str)?;
+        let source_hint = format!("sparse+{}#", self.root.display());
+        self.publish_files_with_source(files, version_override, published_at_secs, &source_hint)
+    }
+
+    /// Validates and commits an uploaded `RPKG1` archive into the sparse index, blob store,
+    /// and append-only Transparency Log (server-side receiver for remote HTTP publish).
+    #[allow(clippy::result_large_err)]
+    pub fn accept_rpkg_publish(
+        &self,
+        rpkg_bytes: &[u8],
+        expected_content_hash: Option<&ContentHash>,
+        version_override: Option<Version>,
+        published_at_secs: u64,
+    ) -> Result<PublishReport, RegistryError> {
+        let files = match expected_content_hash {
+            Some(expected) => decode_rpkg_verified(expected, rpkg_bytes, "http-publish")?,
+            None => decode_rpkg_entries(rpkg_bytes, "http-publish")?,
+        };
+        let source_hint = format!("sparse+{}#", self.root.display());
+        self.publish_files_with_source(files, version_override, published_at_secs, &source_hint)
+    }
+
+    /// Validates, SemVer-checks, archives, indexes, and transparency-logs an in-memory file tree.
+    #[allow(clippy::result_large_err)]
+    pub fn publish_files(
+        &self,
+        files: BTreeMap<String, Vec<u8>>,
+        version_override: Option<Version>,
+        published_at_secs: u64,
+    ) -> Result<PublishReport, RegistryError> {
+        let source_hint = format!("sparse+{}#", self.root.display());
+        self.publish_files_with_source(files, version_override, published_at_secs, &source_hint)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn publish_files_with_source(
+        &self,
+        files: BTreeMap<String, Vec<u8>>,
+        version_override: Option<Version>,
+        published_at_secs: u64,
+        source_prefix: &str,
+    ) -> Result<PublishReport, RegistryError> {
+        let mut manifest = parse_manifest_from_pkg_files(&files, "package directory")?;
         if let Some(ver) = version_override {
             manifest.version = ver;
             manifest.version_explicit = true;
@@ -301,14 +352,8 @@ impl SparseRegistry {
             .max_by(|a, b| a.version.cmp(&b.version))
         {
             let prev_files = self.read_verified_archive(&prev.content_hash)?;
-            let prev_manifest_str = prev_files
-                .get("rush.pkg")
-                .and_then(|b| std::str::from_utf8(b).ok())
-                .ok_or_else(|| RegistryError::CorruptedArchive {
-                    expected: prev.content_hash,
-                    detail: "missing rush.pkg inside previous release archive".to_string(),
-                })?;
-            let prev_manifest = PackageManifest::parse(prev_manifest_str)?;
+            let prev_manifest =
+                parse_manifest_from_pkg_files(&prev_files, "previous release archive")?;
             let prev_api =
                 extract_api_snapshot(&prev_manifest, prev.version.api_epoch(), &prev_files);
             let report = diff_api(&prev_api, &new_api);
@@ -332,7 +377,7 @@ impl SparseRegistry {
                 .map_err(|e| RegistryError::io(&blob_path, &e))?;
         }
 
-        let source = format!("sparse+{}#{}", self.root.display(), manifest.name);
+        let source = format!("{source_prefix}{}", manifest.name);
         let entry = IndexEntry {
             package: manifest.name.clone(),
             version: manifest.version.clone(),
@@ -509,6 +554,8 @@ pub enum HttpCacheStatus {
 pub struct HttpSparseRegistry {
     base_url: String,
     cache_root: PathBuf,
+    version_hashes: Arc<Mutex<BTreeMap<(PackageId, Version), ContentHash>>>,
+    last_error: Arc<Mutex<Option<RegistryError>>>,
 }
 
 impl HttpSparseRegistry {
@@ -527,7 +574,32 @@ impl HttpSparseRegistry {
         Ok(Self {
             base_url: trimmed.to_string(),
             cache_root,
+            version_hashes: Arc::new(Mutex::new(BTreeMap::new())),
+            last_error: Arc::new(Mutex::new(None)),
         })
+    }
+
+    fn record_error(&self, err: RegistryError) {
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
+    }
+
+    fn record_version_hashes(&self, pkg: &PackageId, entries: &[IndexEntry]) {
+        let mut cache = self
+            .version_hashes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for entry in entries {
+            cache.insert((pkg.clone(), entry.version.clone()), entry.content_hash);
+        }
+    }
+
+    /// Takes and clears the most recent background HTTP/parse error recorded during
+    /// [`PackageIndex`] or [`SourceProvider`] calls.
+    pub fn take_last_error(&self) -> Option<RegistryError> {
+        self.last_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// Returns the normalized base URL (without trailing slash).
@@ -579,8 +651,7 @@ impl HttpSparseRegistry {
         let cached_etag = if cached_body.is_some() {
             fs::read_to_string(etag_path)
                 .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
+                .and_then(|s| sanitize_etag(&s))
         } else {
             None
         };
@@ -628,6 +699,7 @@ impl HttpSparseRegistry {
             return Ok((Vec::new(), status));
         };
         let entries = decode_index_ndjson(pkg, &raw)?;
+        self.record_version_hashes(pkg, &entries);
         Ok((entries, status))
     }
 
@@ -678,13 +750,150 @@ impl HttpSparseRegistry {
         };
         verify_tlog_entries(&entries, |hash| self.fetch_verified_archive(hash))
     }
+
+    /// Validates, SemVer-checks, archives as `RPKG1`, and publishes a package directory
+    /// to `<base_url>/api/v1/publish` with optional Bearer authentication.
+    #[allow(clippy::result_large_err)]
+    pub fn publish_dir(
+        &self,
+        pkg_dir: &Path,
+        version_override: Option<Version>,
+        published_at_secs: u64,
+        auth_token: Option<&str>,
+    ) -> Result<PublishReport, RegistryError> {
+        let files = read_dir_tree(pkg_dir)?;
+        let mut manifest = parse_manifest_from_pkg_files(&files, "package directory")?;
+        if let Some(ver) = version_override {
+            manifest.version = ver;
+            manifest.version_explicit = true;
+        } else if !manifest.version_explicit {
+            return Err(RegistryError::MissingVersion(manifest.name));
+        }
+        manifest.validate(false).map_err(RegistryError::Manifest)?;
+
+        let (existing, _) = self.fetch_package_entries(&manifest.name)?;
+        if existing.iter().any(|e| e.version == manifest.version) {
+            return Err(RegistryError::AlreadyPublished {
+                package: manifest.name,
+                version: manifest.version,
+            });
+        }
+
+        let epoch = manifest.version.api_epoch();
+        let new_api = extract_api_snapshot(&manifest, epoch, &files);
+        let priv_deps: BTreeSet<PackageId> = manifest
+            .dependencies
+            .iter()
+            .map(|d| d.package.clone())
+            .collect();
+        let leaks = check_private_dependency_leaks(&new_api, &priv_deps);
+        if !leaks.is_empty() {
+            return Err(RegistryError::PrivateDependencyLeak(leaks));
+        }
+
+        if let Some(prev) = existing
+            .iter()
+            .filter(|e| e.version < manifest.version)
+            .max_by(|a, b| a.version.cmp(&b.version))
+        {
+            let prev_files = self.fetch_verified_archive(&prev.content_hash)?;
+            let prev_manifest =
+                parse_manifest_from_pkg_files(&prev_files, "previous release archive")?;
+            let prev_api =
+                extract_api_snapshot(&prev_manifest, prev.version.api_epoch(), &prev_files);
+            let report = diff_api(&prev_api, &new_api);
+            verify_version_bump(
+                &prev.version,
+                &manifest.version,
+                prev.state_epoch,
+                manifest.state_epoch,
+                &report,
+            )
+            .map_err(RegistryError::SemverViolation)?;
+        }
+
+        let content_hash = hash_source_tree(&files);
+        let api_hash = new_api.api_hash();
+        let archive = encode_rpkg_archive(&files);
+        let url = format!("{}/api/v1/publish", self.base_url);
+        let headers = [
+            ("X-Rush-Package", manifest.name.to_string()),
+            ("X-Rush-Version", manifest.version.to_string()),
+            ("X-Rush-Content-Hash", content_hash.to_string()),
+            ("X-Rush-Api-Hash", api_hash.to_string()),
+            ("X-Rush-Published-At", published_at_secs.to_string()),
+        ];
+        let resp = http_post_bytes(&url, &archive, &headers, auth_token)?;
+        match resp.status {
+            200 | 201 => {
+                let raw = String::from_utf8(resp.body).map_err(|_| RegistryError::Http {
+                    url: url.clone(),
+                    status: Some(resp.status),
+                    message: "publish response body is not UTF-8 JSON".to_string(),
+                })?;
+                let rep = decode_publish_report_json(&raw)?;
+                if rep.package != manifest.name
+                    || rep.version != manifest.version
+                    || rep.content_hash != content_hash
+                    || rep.api_hash != api_hash
+                {
+                    return Err(RegistryError::Http {
+                        url,
+                        status: Some(resp.status),
+                        message: format!(
+                            "server publish receipt mismatch for {}@{}",
+                            manifest.name, manifest.version
+                        ),
+                    });
+                }
+                self.version_hashes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert((rep.package.clone(), rep.version.clone()), rep.content_hash);
+                let _ = write_cached_atomic(&self.cached_blob_path(&rep.content_hash), &archive);
+                Ok(rep)
+            }
+            401 | 403 => {
+                let msg = String::from_utf8_lossy(&resp.body).trim().to_string();
+                Err(RegistryError::Unauthorized {
+                    url,
+                    status: resp.status,
+                    message: if msg.is_empty() {
+                        "missing or invalid registry token".to_string()
+                    } else {
+                        msg
+                    },
+                })
+            }
+            409 => Err(RegistryError::AlreadyPublished {
+                package: manifest.name,
+                version: manifest.version,
+            }),
+            code => {
+                let msg = String::from_utf8_lossy(&resp.body).trim().to_string();
+                Err(RegistryError::Http {
+                    url,
+                    status: Some(code),
+                    message: if msg.is_empty() {
+                        format!("publish failed with HTTP {code}")
+                    } else {
+                        msg
+                    },
+                })
+            }
+        }
+    }
 }
 
 impl PackageIndex for HttpSparseRegistry {
     fn versions(&self, package: &PackageId) -> Vec<IndexEntry> {
-        self.fetch_package_entries(package)
-            .map(|(entries, _)| entries)
-            .unwrap_or_default()
+        match self.fetch_package_entries(package) {
+            Ok((entries, _)) => entries,
+            Err(err) => {
+                self.record_error(err);
+                Vec::new()
+            }
+        }
     }
 }
 
@@ -694,9 +903,32 @@ impl SourceProvider for HttpSparseRegistry {
         pkg: &PackageId,
         version: &Version,
     ) -> Option<BTreeMap<String, Vec<u8>>> {
-        let (entries, _) = self.fetch_package_entries(pkg).ok()?;
-        let matched = entries.into_iter().find(|e| &e.version == version)?;
-        self.fetch_verified_archive(&matched.content_hash).ok()
+        let cached_hash = self
+            .version_hashes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(pkg.clone(), version.clone()))
+            .copied();
+        let hash = match cached_hash {
+            Some(h) => h,
+            None => match self.fetch_package_entries(pkg) {
+                Ok((entries, _)) => entries
+                    .into_iter()
+                    .find(|e| &e.version == version)
+                    .map(|e| e.content_hash)?,
+                Err(err) => {
+                    self.record_error(err);
+                    return None;
+                }
+            },
+        };
+        match self.fetch_verified_archive(&hash) {
+            Ok(files) => Some(files),
+            Err(err) => {
+                self.record_error(err);
+                None
+            }
+        }
     }
 }
 
@@ -744,6 +976,31 @@ impl RegistryEndpoint {
         match self {
             Self::Local(reg) => reg.verify_transparency_log(),
             Self::Http(reg) => reg.verify_transparency_log(),
+        }
+    }
+
+    /// Publishes a package directory to this registry endpoint (locally or via HTTP(S) `POST`).
+    #[allow(clippy::result_large_err)]
+    pub fn publish_dir(
+        &self,
+        pkg_dir: &Path,
+        version_override: Option<Version>,
+        published_at_secs: u64,
+        auth_token: Option<&str>,
+    ) -> Result<PublishReport, RegistryError> {
+        match self {
+            Self::Local(reg) => reg.publish_dir(pkg_dir, version_override, published_at_secs),
+            Self::Http(reg) => {
+                reg.publish_dir(pkg_dir, version_override, published_at_secs, auth_token)
+            }
+        }
+    }
+
+    /// Takes and clears the most recent background HTTP/parse error recorded on this endpoint.
+    pub fn take_last_error(&self) -> Option<RegistryError> {
+        match self {
+            Self::Local(_) => None,
+            Self::Http(reg) => reg.take_last_error(),
         }
     }
 }
@@ -819,6 +1076,22 @@ impl ScopedRegistryRouter {
             self.default.as_ref()
         }
     }
+
+    /// Takes and clears the first recorded background HTTP/parse error across configured endpoints.
+    pub fn take_last_error(&self) -> Option<RegistryError> {
+        let mut first = self
+            .default
+            .as_ref()
+            .and_then(RegistryEndpoint::take_last_error);
+        for ep in self.scoped.values() {
+            if let Some(err) = ep.take_last_error()
+                && first.is_none()
+            {
+                first = Some(err);
+            }
+        }
+        first
+    }
 }
 
 impl PackageIndex for ScopedRegistryRouter {
@@ -845,6 +1118,37 @@ fn write_cached_atomic(path: &Path, bytes: &[u8]) -> Result<(), RegistryError> {
         fs::create_dir_all(parent).map_err(|e| RegistryError::io(parent, &e))?;
     }
     write_atomic_file(path, bytes).map_err(|e| RegistryError::io(path, &e))
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_manifest_from_pkg_files(
+    files: &BTreeMap<String, Vec<u8>>,
+    origin: &str,
+) -> Result<PackageManifest, RegistryError> {
+    let (file_name, raw) = if let Some(b) = files.get("rush.pkg") {
+        ("rush.pkg", b)
+    } else if let Some(b) = files.get("Rush.toml") {
+        ("Rush.toml", b)
+    } else {
+        return Err(RegistryError::Parse(format!(
+            "{origin} missing valid UTF-8 rush.pkg or Rush.toml"
+        )));
+    };
+    let manifest_str = std::str::from_utf8(raw)
+        .map_err(|_| RegistryError::Parse(format!("{origin} contains non-UTF-8 {file_name}")))?;
+    PackageManifest::parse_manifest_file(file_name, manifest_str).map_err(RegistryError::from)
+}
+
+#[allow(clippy::result_large_err)]
+fn decode_rpkg_entries(
+    raw: &[u8],
+    origin: &str,
+) -> Result<BTreeMap<String, Vec<u8>>, RegistryError> {
+    decode_rpkg_archive(raw).ok_or_else(|| {
+        RegistryError::Parse(format!(
+            "invalid RPKG1 archive header or framing at '{origin}'"
+        ))
+    })
 }
 
 #[allow(clippy::result_large_err)]
@@ -988,6 +1292,7 @@ fn decode_index_ndjson(pkg: &PackageId, raw: &str) -> Result<Vec<IndexEntry>, Re
     Ok(by_ver.into_values().collect())
 }
 
+#[derive(Debug)]
 struct HttpResponse {
     status: u16,
     etag: Option<String>,
@@ -1070,28 +1375,43 @@ fn http_get(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse, Regi
     }
 }
 
+const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ETAG_BYTES: usize = 256;
+const MAX_AUTH_TOKEN_BYTES: usize = 4096;
+
+fn sanitize_header_value(raw: &str, max_len: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > max_len {
+        return None;
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn sanitize_etag(raw: &str) -> Option<String> {
+    sanitize_header_value(raw, MAX_ETAG_BYTES)
+}
+
 #[allow(clippy::result_large_err)]
-fn http_get_plain(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse, RegistryError> {
-    let (connect_addr, host_header, req_path) = parse_http_host_and_path(url)?;
+fn send_http_plain_request(
+    url: &str,
+    req_bytes: &[u8],
+    timeout_secs: u64,
+) -> Result<HttpResponse, RegistryError> {
+    let (connect_addr, _host, _path) = parse_http_host_and_path(url)?;
     let mut stream = TcpStream::connect(&connect_addr).map_err(|e| RegistryError::Http {
         url: url.to_string(),
         status: None,
         message: e.to_string(),
     })?;
-    let timeout = Some(Duration::from_secs(15));
+    let timeout = Some(Duration::from_secs(timeout_secs));
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
 
-    let mut req = format!(
-        "GET {req_path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nUser-Agent: rush-pkg/0.2\r\n"
-    );
-    if let Some(etag) = if_none_match {
-        req.push_str(&format!("If-None-Match: {etag}\r\n"));
-    }
-    req.push_str("\r\n");
-
     stream
-        .write_all(req.as_bytes())
+        .write_all(req_bytes)
         .map_err(|e| RegistryError::Http {
             url: url.to_string(),
             status: None,
@@ -1099,13 +1419,184 @@ fn http_get_plain(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse
         })?;
     let mut raw = Vec::new();
     stream
+        .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
         .read_to_end(&mut raw)
         .map_err(|e| RegistryError::Http {
             url: url.to_string(),
             status: None,
             message: e.to_string(),
         })?;
+    if raw.len() > MAX_HTTP_RESPONSE_BYTES {
+        return Err(RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: format!("HTTP response exceeded {MAX_HTTP_RESPONSE_BYTES} byte limit"),
+        });
+    }
     parse_http_response(&raw, url)
+}
+
+#[allow(clippy::result_large_err)]
+fn http_get_plain(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse, RegistryError> {
+    let (_connect_addr, host_header, req_path) = parse_http_host_and_path(url)?;
+    let mut req = format!(
+        "GET {req_path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nUser-Agent: rush-pkg/0.2\r\n"
+    );
+    if let Some(etag) = if_none_match.and_then(sanitize_etag) {
+        req.push_str(&format!("If-None-Match: {etag}\r\n"));
+    }
+    req.push_str("\r\n");
+    send_http_plain_request(url, req.as_bytes(), 15)
+}
+
+#[allow(clippy::result_large_err)]
+fn http_post_bytes(
+    url: &str,
+    body: &[u8],
+    extra_headers: &[(&str, String)],
+    auth_token: Option<&str>,
+) -> Result<HttpResponse, RegistryError> {
+    if url.starts_with("http://") {
+        http_post_plain(url, body, extra_headers, auth_token)
+    } else if url.starts_with("https://") {
+        http_post_curl(url, body, extra_headers, auth_token)
+    } else {
+        Err(RegistryError::InvalidUrl(format!(
+            "unsupported URL scheme '{url}'"
+        )))
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn prepare_auth_token(
+    url: &str,
+    auth_token: Option<&str>,
+) -> Result<Option<String>, RegistryError> {
+    match auth_token {
+        None => Ok(None),
+        Some(raw) => match sanitize_header_value(raw, MAX_AUTH_TOKEN_BYTES) {
+            Some(tok) => Ok(Some(tok)),
+            None => Err(RegistryError::Unauthorized {
+                url: url.to_string(),
+                status: 401,
+                message: "invalid or oversized registry auth token".to_string(),
+            }),
+        },
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn http_post_plain(
+    url: &str,
+    body: &[u8],
+    extra_headers: &[(&str, String)],
+    auth_token: Option<&str>,
+) -> Result<HttpResponse, RegistryError> {
+    let (_connect_addr, host_header, req_path) = parse_http_host_and_path(url)?;
+    let token = prepare_auth_token(url, auth_token)?;
+    let mut head = format!(
+        "POST {req_path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nUser-Agent: rush-pkg/0.2\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(tok) = token {
+        head.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+    }
+    for (k, v) in extra_headers {
+        if let Some(clean_v) = sanitize_header_value(v, MAX_AUTH_TOKEN_BYTES) {
+            head.push_str(&format!("{k}: {clean_v}\r\n"));
+        }
+    }
+    head.push_str("\r\n");
+
+    let mut req = Vec::with_capacity(head.len() + body.len());
+    req.extend_from_slice(head.as_bytes());
+    req.extend_from_slice(body);
+    send_http_plain_request(url, &req, 30)
+}
+
+#[allow(clippy::result_large_err)]
+fn http_post_curl(
+    url: &str,
+    body: &[u8],
+    extra_headers: &[(&str, String)],
+    auth_token: Option<&str>,
+) -> Result<HttpResponse, RegistryError> {
+    use std::process::Stdio;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static UPLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
+    struct TempFileGuard(PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    validate_http_url(url)?;
+    let token = prepare_auth_token(url, auth_token)?;
+
+    let seq = UPLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path =
+        std::env::temp_dir().join(format!("rush_pkg_upload_{}_{seq}.rpkg", std::process::id()));
+    let _guard = TempFileGuard(tmp_path.clone());
+    fs::write(&tmp_path, body).map_err(|e| RegistryError::io(&tmp_path, &e))?;
+
+    let mut cfg = String::from("header = \"Content-Type: application/octet-stream\"\n");
+    if let Some(tok) = token {
+        let escaped = tok.replace('\\', "\\\\").replace('"', "\\\"");
+        cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
+    }
+    for (k, v) in extra_headers {
+        if let Some(clean_v) = sanitize_header_value(v, MAX_AUTH_TOKEN_BYTES) {
+            let escaped = clean_v.replace('\\', "\\\\").replace('"', "\\\"");
+            cfg.push_str(&format!("header = \"{k}: {escaped}\"\n"));
+        }
+    }
+
+    let mut child = Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "60",
+            "-i",
+            "-X",
+            "POST",
+            "--config",
+            "-",
+            "--data-binary",
+        ])
+        .arg(format!("@{}", tmp_path.display()))
+        .args(["--", url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: format!("failed to invoke curl: {e}"),
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(cfg.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| RegistryError::Http {
+        url: url.to_string(),
+        status: None,
+        message: format!("curl upload wait failed: {e}"),
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: if stderr.is_empty() {
+                format!("curl exited with status {}", out.status)
+            } else {
+                stderr
+            },
+        });
+    }
+    parse_http_response(&out.stdout, url)
 }
 
 #[allow(clippy::result_large_err)]
@@ -1113,7 +1604,7 @@ fn http_get_curl(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse,
     validate_http_url(url)?;
     let mut cmd = Command::new("curl");
     cmd.args(["-sS", "--max-time", "30", "-i"]);
-    if let Some(etag) = if_none_match {
+    if let Some(etag) = if_none_match.and_then(sanitize_etag) {
         cmd.args(["-H", &format!("If-None-Match: {etag}")]);
     }
     cmd.args(["--", url]);
@@ -1189,17 +1680,38 @@ fn parse_http_response(raw: &[u8], url: &str) -> Result<HttpResponse, RegistryEr
 
         let mut etag = None;
         let mut is_chunked = false;
+        let mut content_length: Option<usize> = None;
         for line in lines {
             let trimmed = line.trim_end_matches('\r');
             if let Some((name, val)) = trimmed.split_once(':') {
                 let lower = name.trim().to_ascii_lowercase();
                 let val_trimmed = val.trim();
-                if lower == "etag" && !val_trimmed.is_empty() {
-                    etag = Some(val_trimmed.to_string());
+                if lower == "etag" {
+                    etag = sanitize_etag(val_trimmed);
                 } else if lower == "transfer-encoding"
                     && val_trimmed.to_ascii_lowercase().contains("chunked")
                 {
                     is_chunked = true;
+                } else if lower == "content-length" && !val_trimmed.is_empty() {
+                    let parsed = val_trimmed
+                        .parse::<usize>()
+                        .map_err(|_| RegistryError::Http {
+                            url: url.to_string(),
+                            status: Some(status),
+                            message: format!("invalid Content-Length header '{val_trimmed}'"),
+                        })?;
+                    if let Some(prev) = content_length
+                        && prev != parsed
+                    {
+                        return Err(RegistryError::Http {
+                            url: url.to_string(),
+                            status: Some(status),
+                            message: format!(
+                                "conflicting Content-Length headers ({prev} vs {parsed})"
+                            ),
+                        });
+                    }
+                    content_length = Some(parsed);
                 }
             }
         }
@@ -1207,6 +1719,22 @@ fn parse_http_response(raw: &[u8], url: &str) -> Result<HttpResponse, RegistryEr
         let raw_body = &raw[body_start..];
         let body = if is_chunked && status != 304 {
             decode_chunked_body(raw_body, url)?
+        } else if status != 304 && status != 204 {
+            if let Some(expected_len) = content_length {
+                if raw_body.len() < expected_len {
+                    return Err(RegistryError::Http {
+                        url: url.to_string(),
+                        status: Some(status),
+                        message: format!(
+                            "truncated HTTP body: expected {expected_len} bytes, got {}",
+                            raw_body.len()
+                        ),
+                    });
+                }
+                raw_body[..expected_len].to_vec()
+            } else {
+                raw_body.to_vec()
+            }
         } else {
             raw_body.to_vec()
         };
@@ -1463,6 +1991,47 @@ fn encode_advisory_record(version: &Version, adv: &Advisory) -> String {
     push_json_str(&mut out, &adv.summary);
     out.push('}');
     out
+}
+
+/// Encodes a [`PublishReport`] as canonical single-line JSON for HTTP publish responses.
+pub fn encode_publish_report_json(rep: &PublishReport) -> String {
+    let mut out = String::from("{\"package\":");
+    push_json_str(&mut out, &rep.package.to_string());
+    out.push_str(",\"version\":");
+    push_json_str(&mut out, &rep.version.to_string());
+    out.push_str(",\"content_hash\":");
+    push_json_str(&mut out, &rep.content_hash.to_string());
+    out.push_str(",\"api_hash\":");
+    push_json_str(&mut out, &rep.api_hash.to_string());
+    out.push_str(&format!(",\"log_seq\":{},\"entry_hash\":", rep.log_seq));
+    push_json_str(&mut out, &rep.entry_hash.to_string());
+    out.push('}');
+    out
+}
+
+/// Decodes a [`PublishReport`] returned by `POST /api/v1/publish`.
+#[allow(clippy::result_large_err)]
+pub fn decode_publish_report_json(raw: &str) -> Result<PublishReport, RegistryError> {
+    let obj = parse_json_object(raw.trim())
+        .map_err(|e| RegistryError::Parse(format!("publish response JSON: {e}")))?;
+    Ok(PublishReport {
+        package: json_req_str(&obj, "package")?
+            .parse()
+            .map_err(|e| RegistryError::Parse(format!("invalid package: {e}")))?,
+        version: json_req_str(&obj, "version")?
+            .parse()
+            .map_err(|e| RegistryError::Parse(format!("invalid version: {e}")))?,
+        content_hash: json_req_str(&obj, "content_hash")?
+            .parse()
+            .map_err(|e| RegistryError::Parse(format!("invalid content_hash: {e}")))?,
+        api_hash: json_req_str(&obj, "api_hash")?
+            .parse()
+            .map_err(|e| RegistryError::Parse(format!("invalid api_hash: {e}")))?,
+        log_seq: json_req_u64(&obj, "log_seq")?,
+        entry_hash: json_req_str(&obj, "entry_hash")?
+            .parse()
+            .map_err(|e| RegistryError::Parse(format!("invalid entry_hash: {e}")))?,
+    })
 }
 
 fn encode_tlog_entry(e: &TransparencyLogEntry) -> String {
@@ -2323,5 +2892,301 @@ mod tests {
                 .load_package_files(&corp_auth, &"9.9.9".parse().unwrap())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn http_registry_caches_session_hashes_and_reports_last_error() {
+        use std::sync::atomic::Ordering;
+
+        let tmp = TempDir::new("http_session_cache");
+        let reg_dir = tmp.0.join("reg");
+        let reg = SparseRegistry::new(reg_dir.clone());
+        let pkg_dir = tmp.0.join("pkg");
+        fs::create_dir_all(pkg_dir.join("src")).unwrap();
+        fs::write(
+            pkg_dir.join("rush.pkg"),
+            "[package]\nname = \"@std/math\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("src/lib.r"),
+            "export fn pi() -> int { return 3i }\n",
+        )
+        .unwrap();
+        reg.publish_dir(&pkg_dir, None, 1_000).unwrap();
+
+        let srv = LoopbackSparseServer::start(reg_dir, false);
+        let client = HttpSparseRegistry::new(&srv.url, tmp.0.join("cache")).unwrap();
+        let pkg: PackageId = "@std/math".parse().unwrap();
+        let ver: Version = "1.0.0".parse().unwrap();
+
+        let entries = client.versions(&pkg);
+        assert_eq!(entries.len(), 1);
+        assert!(client.take_last_error().is_none());
+
+        let files = client.load_package_files(&pkg, &ver).unwrap();
+        assert!(files.contains_key("src/lib.r"));
+        // Exactly 2 HTTP 200 hits (1 index + 1 blob) and 0 304 hits: no redundant index fetch.
+        assert_eq!(srv.hits_200.load(Ordering::SeqCst), 2);
+        assert_eq!(srv.hits_304.load(Ordering::SeqCst), 0);
+
+        // Second call hits both session hash cache and on-disk blob cache -> 0 new HTTP requests.
+        assert!(client.load_package_files(&pkg, &ver).is_some());
+        assert_eq!(srv.hits_200.load(Ordering::SeqCst), 2);
+
+        // Unreachable port records structured error via take_last_error and clears it on read.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let bad_client =
+            HttpSparseRegistry::new(format!("http://127.0.0.1:{closed_port}"), tmp.0.join("bad"))
+                .unwrap();
+        assert!(bad_client.versions(&pkg).is_empty());
+        assert!(matches!(
+            bad_client.take_last_error(),
+            Some(RegistryError::Http { .. })
+        ));
+        assert!(bad_client.take_last_error().is_none());
+    }
+
+    #[test]
+    fn http_etag_sanitization_and_content_length_truncation_guard() {
+        assert_eq!(sanitize_etag("  \"abc\" "), Some("\"abc\"".to_string()));
+        assert_eq!(sanitize_etag("bad\r\nX-Inject: 1"), None);
+        assert_eq!(sanitize_etag("bad\0etag"), None);
+        let oversized = "a".repeat(MAX_ETAG_BYTES + 1);
+        assert_eq!(sanitize_etag(&oversized), None);
+
+        let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello";
+        let err = parse_http_response(truncated, "http://127.0.0.1/test").unwrap_err();
+        assert!(matches!(
+            err,
+            RegistryError::Http {
+                status: Some(200),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn http_publish_auth_semver_and_tlog_roundtrip() {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let tmp = TempDir::new("http_publish_roundtrip");
+        let reg_dir = tmp.0.join("srv_reg");
+        let reg = SparseRegistry::new(reg_dir);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let reg_srv = reg.clone();
+
+        let handle = std::thread::spawn(move || {
+            for stream_res in listener.incoming() {
+                if stop_bg.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = stream_res else {
+                    break;
+                };
+                if stop_bg.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut content_len = None;
+                let mut hdr_end = None;
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if hdr_end.is_none()
+                        && let Some((pos, sep)) = find_header_end(&raw)
+                    {
+                        let hdr_s = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr_s.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse::<usize>().ok();
+                            }
+                        }
+                        hdr_end = Some(pos + sep);
+                    }
+                    if let Some(body_start) = hdr_end {
+                        let expected = content_len.unwrap_or(0);
+                        if raw.len() >= body_start + expected {
+                            break;
+                        }
+                    }
+                }
+                let Some(body_start) = hdr_end else {
+                    continue;
+                };
+                let hdr_s = String::from_utf8_lossy(&raw[..body_start]);
+                let mut lines = hdr_s.lines();
+                let req_line = lines.next().unwrap_or("");
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("/");
+                let mut auth_hdr = None;
+                let mut version_hdr = None;
+                let mut content_hash_hdr = None;
+                let mut published_at = 1_000u64;
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("authorization") {
+                            auth_hdr = Some(v.trim().to_string());
+                        } else if k.trim().eq_ignore_ascii_case("x-rush-version") {
+                            version_hdr = v.trim().parse::<Version>().ok();
+                        } else if k.trim().eq_ignore_ascii_case("x-rush-content-hash") {
+                            content_hash_hdr = v.trim().parse::<ContentHash>().ok();
+                        } else if k.trim().eq_ignore_ascii_case("x-rush-published-at") {
+                            published_at = v.trim().parse::<u64>().unwrap_or(1_000);
+                        }
+                    }
+                }
+
+                if method == "POST" && path == "/api/v1/publish" {
+                    if auth_hdr.as_deref() != Some("Bearer secret-token") {
+                        let body = b"invalid bearer token";
+                        let hdr = format!(
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        continue;
+                    }
+                    let expected_end = body_start + content_len.unwrap_or(0);
+                    let payload = &raw[body_start..expected_end];
+                    match reg_srv.accept_rpkg_publish(
+                        payload,
+                        content_hash_hdr.as_ref(),
+                        version_hdr,
+                        published_at,
+                    ) {
+                        Ok(rep) => {
+                            let json = encode_publish_report_json(&rep);
+                            let hdr = format!(
+                                "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                json.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            let _ = stream.write_all(json.as_bytes());
+                        }
+                        Err(RegistryError::AlreadyPublished { .. }) => {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let hdr = format!(
+                                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                msg.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            let _ = stream.write_all(msg.as_bytes());
+                        }
+                    }
+                } else {
+                    let rel = path.trim_start_matches('/');
+                    let file_path = reg_srv.root().join(rel);
+                    if !file_path.is_file() {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        continue;
+                    }
+                    let body = fs::read(&file_path).unwrap_or_default();
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+
+        let pkg_dir = tmp.0.join("pkg");
+        fs::create_dir_all(pkg_dir.join("src")).unwrap();
+        fs::write(
+            pkg_dir.join("rush.pkg"),
+            "[package]\nname = \"@corp/net\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("src/lib.r"),
+            "export fn port() -> int { return 80i }\n",
+        )
+        .unwrap();
+
+        let client = HttpSparseRegistry::new(&base_url, tmp.0.join("cache")).unwrap();
+        // Wrong token -> Unauthorized.
+        assert!(matches!(
+            client
+                .publish_dir(&pkg_dir, None, 2_000, Some("wrong-token"))
+                .unwrap_err(),
+            RegistryError::Unauthorized { status: 401, .. }
+        ));
+
+        // Valid token -> 201 Created + server tlog updated.
+        let rep = client
+            .publish_dir(&pkg_dir, None, 2_000, Some("secret-token"))
+            .unwrap();
+        assert_eq!(rep.package, "@corp/net".parse().unwrap());
+        assert_eq!(rep.version, "1.0.0".parse().unwrap());
+
+        // Duplicate version -> AlreadyPublished.
+        assert!(matches!(
+            client
+                .publish_dir(&pkg_dir, None, 2_001, Some("secret-token"))
+                .unwrap_err(),
+            RegistryError::AlreadyPublished { .. }
+        ));
+
+        // SemVer bump with new public fn but only Patch bump -> blocked client-side before upload!
+        fs::write(
+            pkg_dir.join("src/lib.r"),
+            "export fn port() -> int { return 80i }\nexport fn host() -> int { return 1i }\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            client
+                .publish_dir(
+                    &pkg_dir,
+                    Some("1.0.1".parse().unwrap()),
+                    2_002,
+                    Some("secret-token")
+                )
+                .unwrap_err(),
+            RegistryError::SemverViolation(_)
+        ));
+
+        // Minor bump 1.1.0 succeeds, and full Transparency Log verifies over HTTP!
+        let rep2 = client
+            .publish_dir(
+                &pkg_dir,
+                Some("1.1.0".parse().unwrap()),
+                2_003,
+                Some("secret-token"),
+            )
+            .unwrap();
+        assert_eq!(rep2.version, "1.1.0".parse().unwrap());
+        let tlog = client.verify_transparency_log().unwrap();
+        assert_eq!(tlog.entries_verified, 2);
+        assert_eq!(tlog.blobs_verified, 2);
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(addr);
+        let _ = handle.join();
     }
 }

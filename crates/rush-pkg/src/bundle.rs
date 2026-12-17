@@ -1,6 +1,6 @@
 //! Sealed, content-verified `ModuleBundle` builder for Rush hosts and editors.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::core::{ApiEpoch, Capability, CapabilitySet, PackageId, Version};
@@ -560,6 +560,164 @@ impl ModuleBundle {
             .filter_map(|(cap, item)| allowed.contains(cap).then_some(item))
             .collect()
     }
+
+    /// Computes the union of granted host capabilities across all sealed packages in this bundle.
+    pub fn required_host_capabilities(&self) -> CapabilitySet {
+        let mut all = CapabilitySet::new();
+        for pkg in self.packages.values() {
+            for cap in pkg.capabilities.iter() {
+                all.insert(cap.clone());
+            }
+        }
+        all
+    }
+
+    /// Returns `true` when any package in this sealed bundle has at least one granted capability,
+    /// indicating the Rush compiler/runtime should be invoked with `--io`.
+    pub fn requires_host_io(&self) -> bool {
+        !self.required_host_capabilities().is_empty()
+    }
+
+    /// Emits a single topologically-ordered Rush translation unit ready for `rush --check`,
+    /// `rush --emit-asm`, or `rush <program.r>`, hoisting deduplicated stdlib `use` lines and
+    /// stripping internal `mod`/`pub mod`/`export mod`/inter-package `use` directives.
+    #[allow(clippy::result_large_err)]
+    pub fn emit_rush_program(&self) -> Result<String, BundleError> {
+        let mut visited = BTreeSet::new();
+        let mut visiting = BTreeSet::new();
+        let mut ordered = Vec::new();
+        self.visit_module_postorder(&self.root_entry, &mut visited, &mut visiting, &mut ordered)?;
+
+        let mut std_uses = BTreeSet::new();
+        let mut bodies = Vec::with_capacity(ordered.len());
+
+        for key in ordered {
+            let Some(m) = self.modules.get(&key) else {
+                continue;
+            };
+            let mut mod_out = String::new();
+            mod_out.push_str(&format!("// --- module: {key} ---\n"));
+            for line in m.source.lines() {
+                if let Some(rewritten) = rewrite_module_source_line(line, &m.imports, &mut std_uses)
+                {
+                    mod_out.push_str(&rewritten);
+                    mod_out.push('\n');
+                }
+            }
+            bodies.push(mod_out);
+        }
+
+        let mut program = String::new();
+        for std_line in std_uses {
+            program.push_str(&std_line);
+            program.push('\n');
+        }
+        if !program.is_empty() {
+            program.push('\n');
+        }
+        for (idx, body) in bodies.iter().enumerate() {
+            if idx > 0 {
+                program.push('\n');
+            }
+            program.push_str(body);
+        }
+        Ok(program)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn visit_module_postorder(
+        &self,
+        key: &ModuleKey,
+        visited: &mut BTreeSet<ModuleKey>,
+        visiting: &mut BTreeSet<ModuleKey>,
+        ordered: &mut Vec<ModuleKey>,
+    ) -> Result<(), BundleError> {
+        if visited.contains(key) {
+            return Ok(());
+        }
+        if !visiting.insert(key.clone()) {
+            return Ok(());
+        }
+        if let Some(m) = self.modules.get(key) {
+            for target in m.imports.values() {
+                self.visit_module_postorder(target, visited, visiting, ordered)?;
+            }
+        }
+        visiting.remove(key);
+        visited.insert(key.clone());
+        ordered.push(key.clone());
+        Ok(())
+    }
+}
+
+fn is_rush_std_module(name: &str) -> bool {
+    matches!(
+        name,
+        "math" | "gfx2d" | "gfx3d" | "llm" | "airbug" | "linq" | "collections" | "json" | "result"
+    )
+}
+
+fn rewrite_module_source_line(
+    line: &str,
+    imports: &BTreeMap<String, ModuleKey>,
+    std_uses: &mut BTreeSet<String>,
+) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with("//") {
+        return Some(line.to_string());
+    }
+
+    // Hoist built-in Rush stdlib `use <mod>` / `testable use <mod>` and strip bundled `use` directives.
+    if let Some(rest) = trimmed.strip_prefix("testable ")
+        && let Some(target) = rest.trim_start().strip_prefix("use ")
+    {
+        let mod_name = target
+            .split(|c: char| c.is_whitespace() || c == ';')
+            .next()
+            .unwrap_or("");
+        if is_rush_std_module(mod_name) {
+            std_uses.insert(format!("testable use {mod_name}"));
+            return None;
+        }
+    }
+    if let Some(after_use) = trimmed.strip_prefix("use ") {
+        let target = after_use
+            .split(|c: char| c.is_whitespace() || c == ';')
+            .next()
+            .unwrap_or("");
+        if is_rush_std_module(target) {
+            std_uses.insert(format!("use {target}"));
+            return None;
+        }
+        let base_alias = target.split('.').next().unwrap_or(target);
+        if imports.contains_key(target) || imports.contains_key(base_alias) {
+            return None;
+        }
+    }
+
+    // Strip submodule declarations (`mod foo`, `pub mod foo`, `export mod foo`).
+    if trimmed.starts_with("mod ")
+        || trimmed.starts_with("pub mod ")
+        || trimmed.starts_with("export mod ")
+    {
+        return None;
+    }
+
+    // Rewrite `export fn/async/struct/enum/const/let` -> `pub ...` or strip standalone `export foo, bar`.
+    if let Some(after_export) = trimmed.strip_prefix("export ") {
+        let kw = after_export.split_whitespace().next().unwrap_or("");
+        if matches!(
+            kw,
+            "fn" | "async" | "struct" | "enum" | "const" | "let" | "param"
+        ) {
+            let leading_ws_len = line.len() - line.trim_start().len();
+            let prefix = &line[..leading_ws_len];
+            return Some(format!("{prefix}pub {after_export}"));
+        }
+        return None;
+    }
+
+    Some(line.to_string())
 }
 
 #[allow(clippy::result_large_err)]
@@ -896,5 +1054,97 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn emits_combined_rush_program_with_submodules_and_capability_gate() {
+        let lc_id: PackageId = "@std/lifecycle".parse().unwrap();
+        let app_id: PackageId = "@app/demo".parse().unwrap();
+        let e1 = ApiEpoch::Major(1);
+        let v1 = Version::new(1, 0, 0);
+
+        let lc_files = BTreeMap::from([
+            (
+                "src/lib.r".to_string(),
+                b"use math\npub mod extra\nexport fn base() -> int { return extra_val() }\n"
+                    .to_vec(),
+            ),
+            (
+                "src/extra.r".to_string(),
+                b"export fn extra_val() -> int { return 42 }\n".to_vec(),
+            ),
+        ]);
+        let app_files = BTreeMap::from([(
+            "src/main.r".to_string(),
+            b"use math\nuse lc\nfn main() -> int { return base() }\nmain()\n".to_vec(),
+        )]);
+
+        let mut sources = InMemorySourceProvider::new();
+        sources.insert(lc_id.clone(), v1.clone(), lc_files.clone());
+
+        let mut caps = CapabilitySet::new();
+        caps.insert("host:io".parse().unwrap());
+
+        let graph = ResolvedGraph {
+            root_id: app_id.clone(),
+            root_epoch: ApiEpoch::Zero(1),
+            packages: BTreeMap::from([
+                (
+                    (lc_id.clone(), e1),
+                    ResolvedPackage {
+                        id: lc_id.clone(),
+                        version: v1.clone(),
+                        epoch: e1,
+                        source: "sparse+mem".to_string(),
+                        content_hash: hash_source_tree(&lc_files),
+                        api_hash: hash_bytes("api", b"lc"),
+                        state_epoch: 1,
+                        transactional: true,
+                        singleton: false,
+                        entry: "src/lib.r".to_string(),
+                        capabilities: caps,
+                        direct_deps: BTreeMap::new(),
+                    },
+                ),
+                (
+                    (app_id.clone(), ApiEpoch::Zero(1)),
+                    ResolvedPackage {
+                        id: app_id,
+                        version: Version::new(0, 1, 0),
+                        epoch: ApiEpoch::Zero(1),
+                        source: "workspace".to_string(),
+                        content_hash: hash_source_tree(&app_files),
+                        api_hash: hash_bytes("api", b"app"),
+                        state_epoch: 1,
+                        transactional: true,
+                        singleton: false,
+                        entry: "src/main.r".to_string(),
+                        capabilities: CapabilitySet::new(),
+                        direct_deps: BTreeMap::from([("lc".to_string(), (lc_id, e1, false))]),
+                    },
+                ),
+            ]),
+            paths: BTreeMap::new(),
+            capability_audit: Vec::new(),
+        };
+
+        let bundle = ModuleBundle::build(&graph, &app_files, &sources).unwrap();
+        assert!(bundle.requires_host_io());
+        let emitted = bundle.emit_rush_program().unwrap();
+        let math_idx = emitted.find("use math\n").expect("hoisted std use math");
+        let extra_idx = emitted
+            .find("// --- module: @std/lifecycle@1:src/extra.r ---")
+            .unwrap();
+        let lib_idx = emitted
+            .find("// --- module: @std/lifecycle@1:src/lib.r ---")
+            .unwrap();
+        let main_idx = emitted
+            .find("// --- module: @app/demo@0.1:src/main.r ---")
+            .unwrap();
+        assert!(math_idx < extra_idx && extra_idx < lib_idx && lib_idx < main_idx);
+        assert!(emitted.contains("pub fn extra_val() -> int"));
+        assert!(emitted.contains("pub fn base() -> int"));
+        assert!(!emitted.contains("pub mod extra"));
+        assert!(!emitted.contains("use lc"));
     }
 }

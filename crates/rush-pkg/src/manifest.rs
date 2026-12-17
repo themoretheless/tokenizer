@@ -235,15 +235,47 @@ pub struct PackageManifest {
 impl PackageManifest {
     /// Parses a `rush.pkg` manifest from TOML subset text.
     pub fn parse(src: &str) -> Result<Self, ParseError> {
+        Self::parse_with_mode(src, false)
+    }
+
+    /// Parses a legacy `Rush.toml` manifest (unscoped names, `kind = "lib"|"bin"`, `rush = "..."`)
+    /// into a unified [`PackageManifest`].
+    pub fn parse_rush_toml(src: &str) -> Result<Self, ParseError> {
+        Self::parse_with_mode(src, true)
+    }
+
+    /// Parses a manifest file, dispatching `Rush.toml` to [`Self::parse_rush_toml`] and
+    /// `rush.pkg` (or any other file) to [`Self::parse`].
+    pub fn parse_manifest_file(file_name: &str, src: &str) -> Result<Self, ParseError> {
+        let base = std::path::Path::new(file_name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(file_name);
+        if base == "Rush.toml" {
+            Self::parse_rush_toml(src)
+        } else {
+            Self::parse(src)
+        }
+    }
+
+    fn parse_with_mode(src: &str, legacy_rush_toml: bool) -> Result<Self, ParseError> {
         let doc = parse_toml(src)?;
         let pkg_table = doc
             .tables
             .get("package")
             .ok_or_else(|| ParseError::new(1, "missing [package] section"))?;
 
-        let name: PackageId = require_str(pkg_table, "name")?
-            .parse()
-            .map_err(|e| ParseError::new(1, format!("invalid package.name: {e}")))?;
+        let raw_name = require_str(pkg_table, "name")?;
+        let name: PackageId = if let Ok(id) = raw_name.parse() {
+            id
+        } else if legacy_rush_toml {
+            normalize_legacy_package_id(raw_name, 1)?
+        } else {
+            return Err(raw_name
+                .parse::<PackageId>()
+                .map_err(|e| ParseError::new(1, format!("invalid package.name: {e}")))
+                .unwrap_err());
+        };
         let (version, version_explicit) = match pkg_table.get("version") {
             Some(v) => {
                 let s = v
@@ -268,6 +300,21 @@ impl PackageManifest {
                         ParseError::new(v.line, format!("invalid package.lang: {e}"))
                     })?)
                 }
+                None if legacy_rush_toml => match pkg_table.get("rush") {
+                    Some(v) => {
+                        let s = v.as_str().ok_or_else(|| {
+                            ParseError::new(v.line, "package.rush must be a version string")
+                        })?;
+                        let cleaned = s
+                            .trim()
+                            .trim_start_matches(['^', '~', '>', '<', '='])
+                            .trim();
+                        Some(cleaned.parse::<Version>().map_err(|e| {
+                            ParseError::new(v.line, format!("invalid package.rush: {e}"))
+                        })?)
+                    }
+                    None => None,
+                },
                 None => None,
             };
 
@@ -288,12 +335,30 @@ impl PackageManifest {
             None => None,
         };
 
+        let default_entry = if legacy_rush_toml {
+            match pkg_table.get("kind") {
+                Some(v) => match v.as_str() {
+                    Some("bin") => "src/main.r".to_string(),
+                    Some("lib") => "src/lib.r".to_string(),
+                    _ => {
+                        return Err(ParseError::new(
+                            v.line,
+                            "package.kind must be \"lib\" or \"bin\"",
+                        ));
+                    }
+                },
+                None => "src/lib.r".to_string(),
+            }
+        } else {
+            "src/lib.r".to_string()
+        };
+
         let entry = match pkg_table.get("entry") {
             Some(v) => v
                 .as_str()
                 .ok_or_else(|| ParseError::new(v.line, "entry must be a string"))?
                 .to_string(),
-            None => "src/lib.r".to_string(),
+            None => default_entry,
         };
 
         let singleton = match pkg_table.get("singleton") {
@@ -343,9 +408,15 @@ impl PackageManifest {
             }
         }
 
-        let public_dependencies = parse_dep_section(doc.tables.get("public_dependencies"), true)?;
-        let dependencies = parse_dep_section(doc.tables.get("dependencies"), false)?;
-        let dev_dependencies = parse_dep_section(doc.tables.get("dev_dependencies"), false)?;
+        let public_dependencies = parse_dep_section(
+            doc.tables.get("public_dependencies"),
+            true,
+            legacy_rush_toml,
+        )?;
+        let dependencies =
+            parse_dep_section(doc.tables.get("dependencies"), false, legacy_rush_toml)?;
+        let dev_dependencies =
+            parse_dep_section(doc.tables.get("dev_dependencies"), false, legacy_rush_toml)?;
 
         let mut workspace_members = Vec::new();
         let mut has_root_only_sections = false;
@@ -604,9 +675,21 @@ pub fn parse_workspace_members(src: &str) -> Result<Vec<String>, ParseError> {
     members.as_str_array()
 }
 
+fn normalize_legacy_package_id(raw: &str, line: usize) -> Result<PackageId, ParseError> {
+    if let Ok(id) = raw.parse() {
+        return Ok(id);
+    }
+    let normalized = raw.trim().to_ascii_lowercase().replace('_', "-");
+    let candidate = format!("@local/{normalized}");
+    candidate
+        .parse()
+        .map_err(|e| ParseError::new(line, format!("invalid Rush.toml package name '{raw}': {e}")))
+}
+
 fn parse_dep_section(
     table: Option<&BTreeMap<String, TomlValue>>,
     is_public: bool,
+    legacy_rush_toml: bool,
 ) -> Result<Vec<DependencySpec>, ParseError> {
     let Some(table) = table else {
         return Ok(Vec::new());
@@ -615,9 +698,22 @@ fn parse_dep_section(
     for (key, val) in table {
         match &val.kind {
             TomlKind::Str(ver_str) => {
-                let package: PackageId = key.parse().map_err(|e| {
-                    ParseError::new(val.line, format!("invalid dependency package '{key}': {e}"))
-                })?;
+                let (package, alias) = if let Ok(pkg) = key.parse::<PackageId>() {
+                    let alias = pkg.default_alias();
+                    (pkg, alias)
+                } else if legacy_rush_toml {
+                    (normalize_legacy_package_id(key, val.line)?, key.clone())
+                } else {
+                    return Err(key
+                        .parse::<PackageId>()
+                        .map_err(|e| {
+                            ParseError::new(
+                                val.line,
+                                format!("invalid dependency package '{key}': {e}"),
+                            )
+                        })
+                        .unwrap_err());
+                };
                 let req: VersionReq = ver_str.parse().map_err(|e| {
                     ParseError::new(
                         val.line,
@@ -625,7 +721,7 @@ fn parse_dep_section(
                     )
                 })?;
                 deps.push(DependencySpec {
-                    alias: package.default_alias(),
+                    alias,
                     package,
                     req,
                     is_public,
@@ -645,6 +741,8 @@ fn parse_dep_section(
                 } else if let Ok(pkg) = key.parse::<PackageId>() {
                     let alias = pkg.default_alias();
                     (pkg, alias)
+                } else if legacy_rush_toml {
+                    (normalize_legacy_package_id(key, val.line)?, key.clone())
                 } else {
                     return Err(ParseError::new(
                         val.line,
@@ -1604,5 +1702,46 @@ name = "@app/demo"
 "@Bad_Scope" = "https://example.com"
 "#;
         assert!(PackageManifest::parse(bad_scope).is_err());
+    }
+
+    #[test]
+    fn parses_rush_toml_lib_and_bin_with_path_deps() {
+        let lib_src = r#"
+[package]
+name = "lifecycle"
+version = "0.2.0"
+rush = "^0.1.0"
+kind = "lib"
+"#;
+        let lib_m = PackageManifest::parse_manifest_file("Rush.toml", lib_src).unwrap();
+        assert_eq!(lib_m.name, "@local/lifecycle".parse().unwrap());
+        assert_eq!(lib_m.version, Version::new(0, 2, 0));
+        assert_eq!(lib_m.lang_req, Some(Version::new(0, 1, 0)));
+        assert_eq!(lib_m.entry, "src/lib.r");
+
+        let bin_src = r#"
+[package]
+name = "serde_codegen_cli"
+version = "0.2.0"
+rush = "^0.1.0"
+kind = "bin"
+
+[dependencies]
+serde_codegen = { path = ".." }
+"#;
+        let bin_m = PackageManifest::parse_rush_toml(bin_src).unwrap();
+        assert_eq!(bin_m.name, "@local/serde-codegen-cli".parse().unwrap());
+        assert_eq!(bin_m.entry, "src/main.r");
+        assert_eq!(bin_m.dependencies.len(), 1);
+        assert_eq!(bin_m.dependencies[0].alias, "serde_codegen");
+        assert_eq!(
+            bin_m.dependencies[0].package,
+            "@local/serde-codegen".parse().unwrap()
+        );
+        assert_eq!(bin_m.dependencies[0].path.as_deref(), Some(".."));
+        assert!(bin_m.validate(true).is_ok());
+
+        // Strict `rush.pkg` still rejects unscoped identifiers.
+        assert!(PackageManifest::parse(lib_src).is_err());
     }
 }

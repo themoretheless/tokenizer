@@ -1262,6 +1262,10 @@ struct CliLoopbackRegistry {
 
 impl CliLoopbackRegistry {
     fn start(root: PathBuf) -> Self {
+        Self::start_with_publish(root, None)
+    }
+
+    fn start_with_publish(root: PathBuf, required_token: Option<String>) -> Self {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::Arc;
@@ -1276,6 +1280,7 @@ impl CliLoopbackRegistry {
         let stop_bg = Arc::clone(&stop);
         let h200_bg = Arc::clone(&hits_200);
         let h304_bg = Arc::clone(&hits_304);
+        let reg_srv = rush_pkg::SparseRegistry::new(root.clone());
 
         let handle = std::thread::spawn(move || {
             for stream_res in listener.incoming() {
@@ -1288,24 +1293,112 @@ impl CliLoopbackRegistry {
                 if stop_bg.load(Ordering::SeqCst) {
                     break;
                 }
+                let mut raw = Vec::new();
                 let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let mut lines = req.lines();
-                let path = lines
-                    .next()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("/");
-                let mut if_none_match = None;
-                for line in lines {
-                    if let Some((k, v)) = line.split_once(':')
-                        && k.trim().eq_ignore_ascii_case("if-none-match")
+                let mut hdr_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if hdr_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
                     {
-                        if_none_match = Some(v.trim().to_string());
+                        let hdr_s = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr_s.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse::<usize>().unwrap_or(0);
+                            }
+                        }
+                        hdr_end = Some(pos + 4);
+                    }
+                    if let Some(body_start) = hdr_end
+                        && raw.len() >= body_start + content_len
+                    {
+                        break;
                     }
                 }
+                let Some(body_start) = hdr_end else {
+                    continue;
+                };
+                let hdr_s = String::from_utf8_lossy(&raw[..body_start]);
+                let mut lines = hdr_s.lines();
+                let req_line = lines.next().unwrap_or("");
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("/");
+                let mut if_none_match = None;
+                let mut auth_hdr = None;
+                let mut version_hdr = None;
+                let mut content_hash_hdr = None;
+                let mut published_at = 1_000u64;
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("if-none-match") {
+                            if_none_match = Some(v.trim().to_string());
+                        } else if k.trim().eq_ignore_ascii_case("authorization") {
+                            auth_hdr = Some(v.trim().to_string());
+                        } else if k.trim().eq_ignore_ascii_case("x-rush-version") {
+                            version_hdr = v.trim().parse::<rush_pkg::Version>().ok();
+                        } else if k.trim().eq_ignore_ascii_case("x-rush-content-hash") {
+                            content_hash_hdr = v.trim().parse::<rush_pkg::ContentHash>().ok();
+                        } else if k.trim().eq_ignore_ascii_case("x-rush-published-at") {
+                            published_at = v.trim().parse::<u64>().unwrap_or(1_000);
+                        }
+                    }
+                }
+
+                if method == "POST" && path == "/api/v1/publish" {
+                    if let Some(expected_tok) = required_token.as_deref()
+                        && auth_hdr.as_deref() != Some(format!("Bearer {expected_tok}").as_str())
+                    {
+                        let body = b"invalid bearer token";
+                        let hdr = format!(
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        continue;
+                    }
+                    let payload = &raw[body_start..body_start + content_len];
+                    match reg_srv.accept_rpkg_publish(
+                        payload,
+                        content_hash_hdr.as_ref(),
+                        version_hdr,
+                        published_at,
+                    ) {
+                        Ok(rep) => {
+                            let json = rush_pkg::encode_publish_report_json(&rep);
+                            let hdr = format!(
+                                "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                json.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            let _ = stream.write_all(json.as_bytes());
+                        }
+                        Err(rush_pkg::RegistryError::AlreadyPublished { .. }) => {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let hdr = format!(
+                                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                msg.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            let _ = stream.write_all(msg.as_bytes());
+                        }
+                    }
+                    continue;
+                }
+
                 let rel = path.trim_start_matches('/');
                 let safe = !rel.is_empty()
                     && !rel.contains("..")
@@ -1632,6 +1725,29 @@ fn cli_http_sparse_registry_etag_and_scoped_routing_no_fallback() {
     fs::write(app_dir.join("src/main.r"), "fn main() {}\n").unwrap();
 
     let app_s = app_dir.to_string_lossy().to_string();
+    // 2a. Online `why` and `caps` BEFORE `sync` (no rush.lock yet) must route via `[registries]`.
+    let why_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "why",
+        "@corp/utils",
+    ]);
+    assert!(why_out.contains("@corp/utils@1.0.0"));
+    let caps_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "caps",
+    ]);
+    assert!(caps_out.contains("100% pure"));
+
     let sync_out = assert_cli_ok(&[
         "--manifest-dir",
         &app_s,
@@ -1691,4 +1807,239 @@ fn cli_http_sparse_registry_etag_and_scoped_routing_no_fallback() {
         "sync",
     ]);
     assert!(!confused.status.success());
+}
+
+#[test]
+fn cli_http_publish_with_bearer_token_and_consumer_sync() {
+    let tmp = TempDir::new("cli-http-publish");
+    let reg_dir = tmp.path().join("reg");
+    let cache_dir = tmp.path().join("cache");
+    let lib_dir = tmp.path().join("corp_net");
+    let app_dir = tmp.path().join("app");
+
+    let srv = CliLoopbackRegistry::start_with_publish(reg_dir, Some("pub-secret".to_string()));
+    fs::create_dir_all(lib_dir.join("src")).unwrap();
+    fs::write(
+        lib_dir.join("rush.pkg"),
+        "[package]\nname = \"@corp/net\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/lib.r"),
+        "export fn port() -> int { return 8080 }\n",
+    )
+    .unwrap();
+
+    let lib_s = lib_dir.to_string_lossy().to_string();
+    let cache_s = cache_dir.to_string_lossy().to_string();
+
+    // Missing/wrong token fails.
+    let denied = Command::new(bin())
+        .args([
+            "--manifest-dir",
+            &lib_s,
+            "--cache-dir",
+            &cache_s,
+            "--now",
+            "1000",
+            "publish",
+            "--registry",
+            &srv.url,
+            "--token",
+            "wrong",
+        ])
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("401"));
+
+    // Valid token via RUSH_REGISTRY_TOKEN succeeds.
+    let ok = Command::new(bin())
+        .env("RUSH_REGISTRY_TOKEN", "pub-secret")
+        .args([
+            "--manifest-dir",
+            &lib_s,
+            "--cache-dir",
+            &cache_s,
+            "--now",
+            "1000",
+            "publish",
+            "--registry",
+            &srv.url,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "http publish failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("published @corp/net@1.0.0"));
+
+    // Transparency log verifies cleanly over HTTP.
+    let ver = assert_cli_ok(&[
+        "--cache-dir",
+        &cache_s,
+        "registry",
+        "verify",
+        "--registry",
+        &srv.url,
+    ]);
+    assert!(ver.contains("transparency log OK: entries_verified=1, blobs_verified=1"));
+
+    // Consumer sync + bundle pulls @corp/net@1.0.0 over HTTP.
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("rush.pkg"),
+        format!(
+            "[package]\nname = \"@app/web\"\nversion = \"0.1.0\"\nentry = \"src/main.r\"\n\n[dependencies]\n\"@corp/net\" = \"1.0.0\"\n\n[registries]\ndefault = \"{}\"\n",
+            srv.url
+        ),
+    )
+    .unwrap();
+    fs::write(app_dir.join("src/main.r"), "use net\nfn main() {}\n").unwrap();
+
+    let app_s = app_dir.to_string_lossy().to_string();
+    let sync_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "sync",
+    ]);
+    assert!(sync_out.contains("synced 1 package(s)"));
+}
+
+#[test]
+fn cli_rush_compiler_check_build_run_and_rush_toml_compat() {
+    let Ok(rush_bin) = rush_pkg::discover_rush_compiler(None) else {
+        // Native Rush compiler binary not installed in this environment.
+        return;
+    };
+    let rush_bin_s = rush_bin.to_string_lossy().to_string();
+
+    let tmp = TempDir::new("cli-compiler");
+    let cache_s = tmp.path().join("cache").to_string_lossy().to_string();
+
+    // Part A: multi-file rush.pkg library (`pub mod extra`) + app (`check`, `build --emit-asm`, `run`).
+    let calc_dir = tmp.path().join("calc");
+    fs::create_dir_all(calc_dir.join("src")).unwrap();
+    fs::write(
+        calc_dir.join("rush.pkg"),
+        "[package]\nname = \"@std/calc\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        calc_dir.join("src/lib.r"),
+        "pub mod extra\nexport fn compute(x: int) -> int { return helper() + x }\n",
+    )
+    .unwrap();
+    fs::write(
+        calc_dir.join("src/extra.r"),
+        "export fn helper() -> int { return 40 }\n",
+    )
+    .unwrap();
+
+    let app_dir = tmp.path().join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("rush.pkg"),
+        "[package]\nname = \"@app/demo\"\nversion = \"0.1.0\"\nentry = \"src/main.r\"\n\n[dependencies]\n\"@std/calc\" = \"1.0.0\"\n\n[overrides]\n\"@std/calc\" = \"../calc\"\n",
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.r"),
+        "use calc\nfn main() -> int { return compute(2) }\nmain()\n",
+    )
+    .unwrap();
+
+    let app_s = app_dir.to_string_lossy().to_string();
+    let chk_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "check",
+        "--rush-bin",
+        &rush_bin_s,
+    ]);
+    assert!(chk_out.contains("checked 3 module(s)"));
+
+    let asm_path = tmp.path().join("out.s");
+    let asm_s = asm_path.to_string_lossy().to_string();
+    let bld_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "build",
+        "--rush-bin",
+        &rush_bin_s,
+        "--emit-asm",
+        "-o",
+        &asm_s,
+    ]);
+    assert!(bld_out.contains("built 3 module(s)"));
+    let asm_contents = fs::read_to_string(&asm_path).unwrap();
+    assert!(!asm_contents.trim().is_empty());
+
+    let run_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "run",
+        "--rush-bin",
+        &rush_bin_s,
+    ]);
+    assert_eq!(run_out.trim(), "42");
+
+    // Part B: unified Rush.toml compatibility with local `{ path = "..." }`.
+    let legacy_lib = tmp.path().join("legacy_lib");
+    fs::create_dir_all(legacy_lib.join("src")).unwrap();
+    fs::write(
+        legacy_lib.join("Rush.toml"),
+        "[package]\nname = \"legacy_lib\"\nversion = \"0.1.0\"\nrush = \"^0.1.0\"\nkind = \"lib\"\n",
+    )
+    .unwrap();
+    fs::write(
+        legacy_lib.join("src/lib.r"),
+        "pub fn legacy_double(x: int) -> int { return x * 2 }\n",
+    )
+    .unwrap();
+
+    let legacy_app = tmp.path().join("legacy_app");
+    fs::create_dir_all(legacy_app.join("src")).unwrap();
+    fs::write(
+        legacy_app.join("Rush.toml"),
+        "[package]\nname = \"legacy_app\"\nversion = \"0.1.0\"\nrush = \"^0.1.0\"\nkind = \"bin\"\n\n[dependencies]\nlegacy_lib = { path = \"../legacy_lib\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        legacy_app.join("src/main.r"),
+        "use legacy_lib\nfn main() -> int { return legacy_double(21) }\nmain()\n",
+    )
+    .unwrap();
+
+    let legacy_s = legacy_app.to_string_lossy().to_string();
+    let legacy_run = assert_cli_ok(&[
+        "--manifest-dir",
+        &legacy_s,
+        "--cache-dir",
+        &cache_s,
+        "--now",
+        "500000",
+        "run",
+        "--rush-bin",
+        &rush_bin_s,
+    ]);
+    assert_eq!(legacy_run.trim(), "42");
 }

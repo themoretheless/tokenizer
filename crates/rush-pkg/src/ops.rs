@@ -76,6 +76,11 @@ pub enum OpsError {
     },
     /// Invalid CLI or API argument.
     InvalidArgument(String),
+    /// Native Rush compiler/runtime returned a non-zero exit code.
+    CompilerFailed {
+        /// Combined compiler stderr/stdout diagnostic output.
+        message: String,
+    },
 }
 
 impl OpsError {
@@ -122,6 +127,7 @@ impl fmt::Display for OpsError {
                 "offline cache miss for {package}@{version} ({hash}): run `rush-pkg sync` online or pass `--vendor-dir`"
             ),
             Self::InvalidArgument(msg) => write!(f, "invalid argument: {msg}"),
+            Self::CompilerFailed { message } => write!(f, "{message}"),
         }
     }
 }
@@ -209,9 +215,17 @@ impl ProjectPaths {
         }
     }
 
-    /// Path to `rush.pkg`.
+    /// Path to `rush.pkg` (or legacy `Rush.toml` if `rush.pkg` is absent).
     pub fn manifest_path(&self) -> PathBuf {
-        self.project_dir.join("rush.pkg")
+        let pkg = self.project_dir.join("rush.pkg");
+        if pkg.is_file() {
+            return pkg;
+        }
+        let toml = self.project_dir.join("Rush.toml");
+        if toml.is_file() {
+            return toml;
+        }
+        pkg
     }
 
     /// Path to `rush.lock`.
@@ -460,12 +474,56 @@ pub fn init_project(dir: &Path, name: &PackageId) -> Result<PathBuf, OpsError> {
     Ok(manifest_path)
 }
 
-/// Inserts a dependency into `rush.pkg` and validates the updated manifest.
+/// Loads and parses either `rush.pkg` or `Rush.toml` from `dir`.
+#[allow(clippy::result_large_err)]
+pub fn load_manifest_from_dir(dir: &Path) -> Result<(PathBuf, PackageManifest), OpsError> {
+    let pkg_path = dir.join("rush.pkg");
+    let toml_path = dir.join("Rush.toml");
+    let path = if pkg_path.is_file() {
+        pkg_path
+    } else if toml_path.is_file() {
+        toml_path
+    } else {
+        pkg_path
+    };
+    let src = fs::read_to_string(&path).map_err(|e| OpsError::io(&path, &e))?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("rush.pkg");
+    let manifest = PackageManifest::parse_manifest_file(file_name, &src)?;
+    Ok((path, manifest))
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_manifest_from_tree(
+    files: &BTreeMap<String, Vec<u8>>,
+    origin: &str,
+) -> Result<PackageManifest, OpsError> {
+    let (file_name, bytes) = if let Some(b) = files.get("rush.pkg") {
+        ("rush.pkg", b)
+    } else if let Some(b) = files.get("Rush.toml") {
+        ("Rush.toml", b)
+    } else {
+        return Err(OpsError::InvalidArgument(format!(
+            "{origin} is missing rush.pkg or Rush.toml"
+        )));
+    };
+    let src = std::str::from_utf8(bytes).map_err(|_| {
+        OpsError::InvalidArgument(format!("{file_name} at '{origin}' is not UTF-8"))
+    })?;
+    Ok(PackageManifest::parse_manifest_file(file_name, src)?)
+}
+
+/// Inserts a dependency into `rush.pkg` (or `Rush.toml`) and validates the updated manifest.
 #[allow(clippy::result_large_err)]
 pub fn add_dependency(dir: &Path, spec: &AddDepSpec) -> Result<PackageManifest, OpsError> {
-    let manifest_path = dir.join("rush.pkg");
+    let (manifest_path, _) = load_manifest_from_dir(dir)?;
     let raw = fs::read_to_string(&manifest_path).map_err(|e| OpsError::io(&manifest_path, &e))?;
-    let _ = PackageManifest::parse(&raw)?;
+    let file_name = manifest_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("rush.pkg");
 
     let section = if spec.is_public {
         "[public_dependencies]"
@@ -501,7 +559,7 @@ pub fn add_dependency(dir: &Path, spec: &AddDepSpec) -> Result<PackageManifest, 
     let entry_line = format!("{key} = {{ {} }}", fields.join(", "));
 
     let updated = insert_toml_section_line(&raw, section, &entry_line);
-    let parsed = PackageManifest::parse(&updated)?;
+    let parsed = PackageManifest::parse_manifest_file(file_name, &updated)?;
     parsed.validate(true)?;
 
     fs::write(&manifest_path, updated).map_err(|e| OpsError::io(&manifest_path, &e))?;
@@ -615,9 +673,16 @@ impl LocalAndCasIndex {
         if let Some(err) = self.last_error.lock().expect("mutex").take() {
             return Some(err);
         }
-        self.git_index
+        if let Some(err) = self
+            .git_index
             .as_ref()
             .and_then(GitPackageIndex::take_last_error)
+        {
+            return Some(OpsError::from(err));
+        }
+        self.registry_router
+            .as_ref()
+            .and_then(ScopedRegistryRouter::take_last_error)
             .map(OpsError::from)
     }
 
@@ -626,36 +691,24 @@ impl LocalAndCasIndex {
     }
 
     #[allow(clippy::result_large_err)]
-    fn load_override(
+    fn load_local_path_package(
         &self,
         dep: &DependencySpec,
-        override_path: &str,
+        rel_or_abs_path: &str,
+        origin_prefix: &str,
     ) -> Result<IndexEntry, OpsError> {
-        let p = Path::new(override_path);
+        let p = Path::new(rel_or_abs_path);
         let dir = if p.is_absolute() {
             p.to_path_buf()
         } else {
             self.project_dir.join(p)
         };
         let files = read_dir_tree(&dir)?;
-        let manifest_bytes = files.get("rush.pkg").ok_or_else(|| {
-            OpsError::InvalidArgument(format!(
-                "override for {} at '{}' is missing rush.pkg",
-                dep.package,
-                dir.display()
-            ))
-        })?;
-        let manifest_str = std::str::from_utf8(manifest_bytes).map_err(|_| {
-            OpsError::InvalidArgument(format!(
-                "override rush.pkg at '{}' is not UTF-8",
-                dir.display()
-            ))
-        })?;
-        let manifest = PackageManifest::parse(manifest_str)?;
+        let manifest = parse_manifest_from_tree(&files, &dir.display().to_string())?;
         manifest.validate_for_git_repo()?;
         if manifest.name != dep.package {
             return Err(OpsError::InvalidArgument(format!(
-                "override at '{}' declares package {}, expected {}",
+                "{origin_prefix} at '{}' declares package {}, expected {}",
                 dir.display(),
                 manifest.name,
                 dep.package
@@ -684,7 +737,7 @@ impl LocalAndCasIndex {
         Ok(IndexEntry {
             package: manifest.name,
             version,
-            source: format!("override+{override_path}"),
+            source: format!("{origin_prefix}+{rel_or_abs_path}"),
             content_hash,
             api_hash,
             state_epoch: manifest.state_epoch,
@@ -726,10 +779,8 @@ impl LocalAndCasIndex {
                 Err(other) => return Err(OpsError::Store(other)),
             };
 
-            let entry_rel = files
-                .get("rush.pkg")
-                .and_then(|b| std::str::from_utf8(b).ok())
-                .and_then(|s| PackageManifest::parse(s).ok())
+            let entry_rel = parse_manifest_from_tree(&files, &pkg.id.to_string())
+                .ok()
                 .map(|m| m.entry)
                 .unwrap_or_else(|| "src/lib.r".to_string());
 
@@ -827,7 +878,7 @@ impl PackageIndex for LocalAndCasIndex {
 
     fn versions_for_dep(&self, dep: &DependencySpec) -> Vec<IndexEntry> {
         if let Some(ov_path) = self.overrides.get(&dep.package) {
-            return match self.load_override(dep, ov_path) {
+            return match self.load_local_path_package(dep, ov_path, "override") {
                 Ok(entry) => vec![entry],
                 Err(err) => {
                     self.record_error(err);
@@ -839,6 +890,16 @@ impl PackageIndex for LocalAndCasIndex {
         if self.offline {
             return match self.load_from_lock(dep) {
                 Ok(list) => list,
+                Err(err) => {
+                    self.record_error(err);
+                    Vec::new()
+                }
+            };
+        }
+
+        if let Some(rel_path) = &dep.path {
+            return match self.load_local_path_package(dep, rel_path, "path") {
+                Ok(entry) => vec![entry],
                 Err(err) => {
                     self.record_error(err);
                     Vec::new()
@@ -971,12 +1032,31 @@ fn resolve_for_sync_or_bundle(
     }
 }
 
+/// Resolves the project dependency graph for inspection (`why`, `caps`) using
+/// the same lockfile, override, Git, and `[registries]` routing rules as `sync`.
+#[allow(clippy::result_large_err)]
+pub fn resolve_project_graph(
+    paths: &ProjectPaths,
+    current_lang: &Version,
+    now_secs: u64,
+    offline: bool,
+) -> Result<ResolvedGraph, OpsError> {
+    let (_, root) = load_manifest_from_dir(&paths.project_dir)?;
+    root.validate(true)?;
+
+    let existing_lock = load_optional_lockfile(&paths.lockfile_path())?;
+    let mut resolve_opts = ResolveOptions::from_root(&root, now_secs, current_lang.clone());
+    resolve_opts.mode = ResolveMode::Minimal;
+
+    let (graph, _index) =
+        resolve_for_sync_or_bundle(paths, &root, &resolve_opts, offline, existing_lock.as_ref())?;
+    Ok(graph)
+}
+
 /// Synchronizes the project graph, CAS store, `rush.lock`, and `ModuleBundle`.
 #[allow(clippy::result_large_err)]
 pub fn sync_project(paths: &ProjectPaths, opts: &SyncOptions) -> Result<SyncReport, OpsError> {
-    let root_src = fs::read_to_string(paths.manifest_path())
-        .map_err(|e| OpsError::io(paths.manifest_path(), &e))?;
-    let root = PackageManifest::parse(&root_src)?;
+    let (_, root) = load_manifest_from_dir(&paths.project_dir)?;
     root.validate(true)?;
 
     let existing_lock = load_optional_lockfile(&paths.lockfile_path())?;
@@ -1036,9 +1116,7 @@ pub fn update_project(
     paths: &ProjectPaths,
     opts: &UpdateOptions,
 ) -> Result<UpdateReport, OpsError> {
-    let root_src = fs::read_to_string(paths.manifest_path())
-        .map_err(|e| OpsError::io(paths.manifest_path(), &e))?;
-    let root = PackageManifest::parse(&root_src)?;
+    let (_, root) = load_manifest_from_dir(&paths.project_dir)?;
     root.validate(true)?;
 
     let prev_lock = load_optional_lockfile(&paths.lockfile_path())?;
@@ -1126,16 +1204,10 @@ fn verify_epoch_channel_updates(
                 git_store.read_tree_files(&mirror, &old_git.commit, old_git.subdir.as_deref())?
             }
         };
-        let old_manifest_str = old_files
-            .get("rush.pkg")
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .ok_or_else(|| {
-                OpsError::InvalidArgument(format!(
-                    "missing or invalid rush.pkg in locked {}@{}",
-                    old_pkg.id, old_pkg.version
-                ))
-            })?;
-        let old_manifest = PackageManifest::parse(old_manifest_str)?;
+        let old_manifest = parse_manifest_from_tree(
+            &old_files,
+            &format!("locked {}@{}", old_pkg.id, old_pkg.version),
+        )?;
         let old_api = extract_api_snapshot(&old_manifest, old_pkg.version.api_epoch(), &old_files);
 
         let new_files = index
@@ -1146,16 +1218,10 @@ fn verify_epoch_channel_updates(
                     new_pkg.id, new_pkg.version
                 ))
             })?;
-        let new_manifest_str = new_files
-            .get("rush.pkg")
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .ok_or_else(|| {
-                OpsError::InvalidArgument(format!(
-                    "missing or invalid rush.pkg in updated {}@{}",
-                    new_pkg.id, new_pkg.version
-                ))
-            })?;
-        let new_manifest = PackageManifest::parse(new_manifest_str)?;
+        let new_manifest = parse_manifest_from_tree(
+            &new_files,
+            &format!("updated {}@{}", new_pkg.id, new_pkg.version),
+        )?;
         let new_api = extract_api_snapshot(&new_manifest, new_pkg.version.api_epoch(), &new_files);
 
         verify_channel_update(ch, &old_git.commit, &new_git.commit, &old_api, &new_api)?;
@@ -1293,22 +1359,10 @@ fn compute_semver_report(
     old_version_override: Option<Version>,
     new_version_override: Option<Version>,
 ) -> Result<SemverCheckReport, OpsError> {
-    let old_manifest_str = old_files
-        .get("rush.pkg")
-        .and_then(|b| std::str::from_utf8(b).ok())
-        .ok_or_else(|| {
-            OpsError::InvalidArgument("baseline package is missing a valid UTF-8 rush.pkg".into())
-        })?;
-    let old_manifest = PackageManifest::parse(old_manifest_str)?;
+    let old_manifest = parse_manifest_from_tree(old_files, "baseline package")?;
     old_manifest.validate_for_git_repo()?;
 
-    let new_manifest_str = new_files
-        .get("rush.pkg")
-        .and_then(|b| std::str::from_utf8(b).ok())
-        .ok_or_else(|| {
-            OpsError::InvalidArgument("candidate package is missing a valid UTF-8 rush.pkg".into())
-        })?;
-    let new_manifest = PackageManifest::parse(new_manifest_str)?;
+    let new_manifest = parse_manifest_from_tree(new_files, "candidate package")?;
     new_manifest.validate_for_git_repo()?;
 
     let old_version = old_version_override.or_else(|| {
@@ -1447,9 +1501,7 @@ pub fn build_plan_project(
     current_lang: Version,
     cfg: &BuildKeyConfig,
 ) -> Result<BuildPlan, OpsError> {
-    let root_src = fs::read_to_string(paths.manifest_path())
-        .map_err(|e| OpsError::io(paths.manifest_path(), &e))?;
-    let root = PackageManifest::parse(&root_src)?;
+    let (_, root) = load_manifest_from_dir(&paths.project_dir)?;
     root.validate(true)?;
 
     let existing_lock = load_optional_lockfile(&paths.lockfile_path())?;
@@ -1480,7 +1532,7 @@ pub fn plan_or_apply_release(
     let targets: Vec<(Option<String>, PathBuf)> = if let Some(sub) = subdir {
         vec![(Some(sub.to_string()), repo_dir.join(sub))]
     } else {
-        let root_manifest_path = repo_dir.join("rush.pkg");
+        let (root_manifest_path, _) = load_manifest_from_dir(repo_dir)?;
         let root_src = fs::read_to_string(&root_manifest_path)
             .map_err(|e| OpsError::io(&root_manifest_path, &e))?;
         let members = parse_workspace_members(&root_src)?;
@@ -1500,16 +1552,8 @@ pub fn plan_or_apply_release(
     let mut entries = Vec::with_capacity(targets.len());
     for (maybe_sub, pkg_dir) in targets {
         let new_files = read_dir_tree(&pkg_dir)?;
-        let new_manifest_str = new_files
-            .get("rush.pkg")
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .ok_or_else(|| {
-                OpsError::InvalidArgument(format!(
-                    "package at '{}' is missing a valid UTF-8 rush.pkg",
-                    pkg_dir.display()
-                ))
-            })?;
-        let new_manifest = PackageManifest::parse(new_manifest_str)?;
+        let new_manifest =
+            parse_manifest_from_tree(&new_files, &format!("package at '{}'", pkg_dir.display()))?;
         new_manifest.validate_for_git_repo()?;
 
         let priv_deps = private_dep_set(&new_manifest);
@@ -1518,7 +1562,7 @@ pub fn plan_or_apply_release(
         let mut prev_match = None;
         for (tag_ver, tag_name, tag_oid) in tags.into_iter().rev() {
             if let Ok(old_files) = store.read_tree_files(&git_dir, &tag_oid, maybe_sub.as_deref())
-                && old_files.contains_key("rush.pkg")
+                && (old_files.contains_key("rush.pkg") || old_files.contains_key("Rush.toml"))
             {
                 prev_match = Some((tag_ver, tag_name, old_files));
                 break;
@@ -1542,15 +1586,7 @@ pub fn plan_or_apply_release(
                 continue;
             }
 
-            let old_manifest_str = old_files
-                .get("rush.pkg")
-                .and_then(|b| std::str::from_utf8(b).ok())
-                .ok_or_else(|| {
-                    OpsError::InvalidArgument(format!(
-                        "tag '{old_tag}' contains invalid UTF-8 rush.pkg"
-                    ))
-                })?;
-            let old_manifest = PackageManifest::parse(old_manifest_str)?;
+            let old_manifest = parse_manifest_from_tree(&old_files, &format!("tag '{old_tag}'"))?;
             let old_api = extract_api_snapshot(&old_manifest, old_ver.api_epoch(), &old_files);
             let tentative_next_epoch = suggest_next_version(&old_ver, BumpKind::Patch).api_epoch();
             let new_api = extract_api_snapshot(&new_manifest, tentative_next_epoch, &new_files);
@@ -1656,10 +1692,9 @@ pub fn plan_or_apply_release(
 pub fn list_workspace_packages(
     workspace_root: &Path,
 ) -> Result<Vec<WorkspaceMemberInfo>, OpsError> {
-    let root_manifest_path = workspace_root.join("rush.pkg");
+    let (root_manifest_path, _) = load_manifest_from_dir(workspace_root)?;
     let root_src = fs::read_to_string(&root_manifest_path)
         .map_err(|e| OpsError::io(&root_manifest_path, &e))?;
-    let _ = PackageManifest::parse(&root_src)?;
     let member_patterns = parse_workspace_members(&root_src)?;
     if member_patterns.is_empty() {
         return Ok(Vec::new());
@@ -1672,9 +1707,7 @@ pub fn list_workspace_packages(
     let mut parsed_members: Vec<(String, PackageManifest)> = Vec::new();
     let mut member_ids: BTreeSet<PackageId> = BTreeSet::new();
     for subdir in discovered_dirs {
-        let mpath = workspace_root.join(&subdir).join("rush.pkg");
-        let src = fs::read_to_string(&mpath).map_err(|e| OpsError::io(&mpath, &e))?;
-        let manifest = PackageManifest::parse(&src)?;
+        let (_, manifest) = load_manifest_from_dir(&workspace_root.join(&subdir))?;
         member_ids.insert(manifest.name.clone());
         parsed_members.push((subdir, manifest));
     }
@@ -1770,7 +1803,10 @@ fn collect_workspace_member_dirs(
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if matches!(name.as_str(), ".git" | "target" | "vendor" | ".DS_Store") {
+        if matches!(
+            name.as_str(),
+            ".git" | ".rush" | "target" | "vendor" | ".DS_Store"
+        ) {
             continue;
         }
         let Ok(ftype) = entry.file_type() else {
@@ -1779,7 +1815,8 @@ fn collect_workspace_member_dirs(
         if ftype.is_symlink() {
             continue;
         }
-        if ftype.is_file() && name == "rush.pkg" && !rel_prefix.is_empty() {
+        if ftype.is_file() && (name == "rush.pkg" || name == "Rush.toml") && !rel_prefix.is_empty()
+        {
             has_manifest = true;
         } else if ftype.is_dir() {
             let child_rel = if rel_prefix.is_empty() {
@@ -1811,16 +1848,10 @@ pub fn check_workspace(workspace_root: &Path) -> Result<WorkspaceCheckReport, Op
     for m in &members {
         let member_dir = workspace_root.join(&m.subdir);
         let files = read_dir_tree(&member_dir)?;
-        let manifest_str = files
-            .get("rush.pkg")
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .ok_or_else(|| {
-                OpsError::InvalidArgument(format!(
-                    "workspace member {} at '{}' missing valid rush.pkg",
-                    m.package, m.subdir
-                ))
-            })?;
-        let manifest = PackageManifest::parse(manifest_str)?;
+        let manifest = parse_manifest_from_tree(
+            &files,
+            &format!("workspace member {} at '{}'", m.package, m.subdir),
+        )?;
         manifest.validate_for_git_repo()?;
         let api = extract_api_snapshot(&manifest, manifest.version.api_epoch(), &files);
         let priv_deps = private_dep_set(&manifest);
@@ -1877,9 +1908,7 @@ pub fn bundle_project(
     now_secs: u64,
     current_lang: Version,
 ) -> Result<ModuleBundle, OpsError> {
-    let root_src = fs::read_to_string(paths.manifest_path())
-        .map_err(|e| OpsError::io(paths.manifest_path(), &e))?;
-    let root = PackageManifest::parse(&root_src)?;
+    let (_, root) = load_manifest_from_dir(&paths.project_dir)?;
     root.validate(true)?;
 
     let existing_lock = load_optional_lockfile(&paths.lockfile_path())?;
@@ -2013,7 +2042,272 @@ fn compute_update_diff(
                 removed.push((pkg.id.clone(), pkg.version.clone()));
             }
         }
+        removed.sort();
     }
 
     (changes, removed)
+}
+
+/// Options controlling native Rush compiler integration (`check`, `build`, `run`).
+#[derive(Clone, Debug)]
+pub struct CompilerOptions {
+    /// Resolve strictly from `rush.lock` and CAS without network/git access.
+    pub offline: bool,
+    /// Current UNIX timestamp for registry/cooldown evaluation.
+    pub now_secs: u64,
+    /// Active Rush compiler language version.
+    pub current_lang: Version,
+    /// Optional explicit path to the native `rush` / `rush-asm` binary.
+    pub rush_bin: Option<PathBuf>,
+    /// When `true` in `build_project`, invoke `rush --emit-asm` to produce assembly output.
+    pub emit_asm: bool,
+    /// Optional output path for emitted program (`.r`) or assembly (`.s`).
+    pub out_path: Option<PathBuf>,
+    /// Extra arguments forwarded after `--` in `run_project`.
+    pub extra_args: Vec<String>,
+}
+
+/// Result returned by [`check_project`] or [`build_project`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompileReport {
+    /// Compiler binary path used for compilation.
+    pub compiler: PathBuf,
+    /// Path to the sealed combined Rush program file (`.r`).
+    pub program_path: PathBuf,
+    /// Optional output artifact path (assembly `.s` or program `.r`).
+    pub output_path: Option<PathBuf>,
+    /// Whether `--io` was enabled based on bundle capability grants.
+    pub io_enabled: bool,
+    /// Number of modules sealed in the [`ModuleBundle`].
+    pub modules_count: usize,
+    /// Compiler stdout (empty unless `--emit-asm` succeeded without file redirect).
+    pub stdout: String,
+}
+
+/// Result returned by [`run_project`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunReport {
+    /// Compiler/runtime binary path used to execute the program.
+    pub compiler: PathBuf,
+    /// Path to the sealed combined Rush program file (`.r`).
+    pub program_path: PathBuf,
+    /// Whether `--io` was enabled based on bundle capability grants.
+    pub io_enabled: bool,
+    /// Child process exit status code.
+    pub exit_code: i32,
+    /// Captured stdout from the Rush program.
+    pub stdout: String,
+    /// Captured stderr from the Rush program.
+    pub stderr: String,
+}
+
+/// Discovers the native Rush compiler (`rush` / `rush-asm`) from explicit path,
+/// `$RUSH_BIN`, sibling workspace `../rush/build/`, or `$PATH`.
+#[allow(clippy::result_large_err)]
+pub fn discover_rush_compiler(explicit: Option<&Path>) -> Result<PathBuf, OpsError> {
+    if let Some(p) = explicit {
+        if p.is_file() {
+            return Ok(p.to_path_buf());
+        }
+        return Err(OpsError::InvalidArgument(format!(
+            "rush compiler not found at '{}'",
+            p.display()
+        )));
+    }
+    if let Some(env_bin) = std::env::var_os("RUSH_BIN").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(env_bin);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Some(ws_parent) = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+    {
+        for name in ["rush", "rush-asm"] {
+            let candidate = ws_parent.join("rush").join("build").join(name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    let fallback = Path::new("/Users/themoretheless/Documents/Sources/rush/build/rush");
+    if fallback.is_file() {
+        return Ok(fallback.to_path_buf());
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["rush-asm", "rush"] {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+    Err(OpsError::InvalidArgument(
+        "could not locate native Rush compiler (pass `--rush-bin <path>` or set `$RUSH_BIN`)"
+            .to_string(),
+    ))
+}
+
+#[allow(clippy::result_large_err)]
+fn emit_sealed_program(
+    paths: &ProjectPaths,
+    opts: &CompilerOptions,
+) -> Result<(PathBuf, ModuleBundle, bool), OpsError> {
+    let bundle = bundle_project(
+        paths,
+        opts.offline,
+        opts.now_secs,
+        opts.current_lang.clone(),
+    )?;
+    let io_enabled = bundle.requires_host_io();
+    let program_src = bundle.emit_rush_program()?;
+    let program_path = if let Some(out) = &opts.out_path
+        && !opts.emit_asm
+    {
+        out.clone()
+    } else {
+        paths
+            .project_dir
+            .join(".rush")
+            .join("build")
+            .join("program.r")
+    };
+    if let Some(parent) = program_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| OpsError::io(parent, &e))?;
+    }
+    fs::write(&program_path, program_src).map_err(|e| OpsError::io(&program_path, &e))?;
+    Ok((program_path, bundle, io_enabled))
+}
+
+/// Seals the project into a [`ModuleBundle`], emits a topologically-ordered Rush program,
+/// and validates it using the native compiler (`rush [--io] --check`).
+#[allow(clippy::result_large_err)]
+pub fn check_project(
+    paths: &ProjectPaths,
+    opts: &CompilerOptions,
+) -> Result<CompileReport, OpsError> {
+    let compiler = discover_rush_compiler(opts.rush_bin.as_deref())?;
+    let (program_path, bundle, io_enabled) = emit_sealed_program(paths, opts)?;
+    let mut cmd = Command::new(&compiler);
+    if io_enabled {
+        cmd.arg("--io");
+    }
+    cmd.arg("--check").arg(&program_path);
+    let out = cmd.output().map_err(|e| OpsError::Io {
+        path: compiler.clone(),
+        message: format!("failed to run rush compiler: {e}"),
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(OpsError::CompilerFailed {
+            message: if detail.is_empty() {
+                format!("rush --check exited with {}", out.status)
+            } else {
+                detail
+            },
+        });
+    }
+    Ok(CompileReport {
+        compiler,
+        program_path,
+        output_path: None,
+        io_enabled,
+        modules_count: bundle.modules.len(),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+    })
+}
+
+/// Seals and builds the project into a verified Rush program (`.r`) or ARM64 assembly (`.s` with `emit_asm = true`).
+#[allow(clippy::result_large_err)]
+pub fn build_project(
+    paths: &ProjectPaths,
+    opts: &CompilerOptions,
+) -> Result<CompileReport, OpsError> {
+    let compiler = discover_rush_compiler(opts.rush_bin.as_deref())?;
+    let (program_path, bundle, io_enabled) = emit_sealed_program(paths, opts)?;
+    let mut cmd = Command::new(&compiler);
+    if io_enabled {
+        cmd.arg("--io");
+    }
+    cmd.arg(if opts.emit_asm {
+        "--emit-asm"
+    } else {
+        "--check"
+    })
+    .arg(&program_path);
+    let out = cmd.output().map_err(|e| OpsError::Io {
+        path: compiler.clone(),
+        message: format!("failed to run rush compiler: {e}"),
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(OpsError::CompilerFailed {
+            message: if detail.is_empty() {
+                format!("rush build exited with {}", out.status)
+            } else {
+                detail
+            },
+        });
+    }
+    let output_path = if opts.emit_asm {
+        let asm_path = opts.out_path.clone().unwrap_or_else(|| {
+            paths
+                .project_dir
+                .join(".rush")
+                .join("build")
+                .join("program.s")
+        });
+        if let Some(parent) = asm_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| OpsError::io(parent, &e))?;
+        }
+        fs::write(&asm_path, &out.stdout).map_err(|e| OpsError::io(&asm_path, &e))?;
+        Some(asm_path)
+    } else {
+        Some(program_path.clone())
+    };
+    Ok(CompileReport {
+        compiler,
+        program_path,
+        output_path,
+        io_enabled,
+        modules_count: bundle.modules.len(),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+    })
+}
+
+/// Seals, compiles, and executes the project with the native Rush JIT runtime.
+#[allow(clippy::result_large_err)]
+pub fn run_project(paths: &ProjectPaths, opts: &CompilerOptions) -> Result<RunReport, OpsError> {
+    let compiler = discover_rush_compiler(opts.rush_bin.as_deref())?;
+    let (program_path, _bundle, io_enabled) = emit_sealed_program(paths, opts)?;
+    let mut cmd = Command::new(&compiler);
+    if io_enabled {
+        cmd.arg("--io");
+    }
+    cmd.arg(&program_path);
+    if !opts.extra_args.is_empty() {
+        cmd.arg("--");
+        cmd.args(&opts.extra_args);
+    }
+    let out = cmd.output().map_err(|e| OpsError::Io {
+        path: compiler.clone(),
+        message: format!("failed to execute rush runtime: {e}"),
+    })?;
+    Ok(RunReport {
+        compiler,
+        program_path,
+        io_enabled,
+        exit_code: out.status.code().unwrap_or(1),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+    })
 }

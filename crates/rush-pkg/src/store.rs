@@ -124,7 +124,10 @@ fn collect_dir(
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if matches!(name.as_str(), ".git" | "target" | "vendor" | ".DS_Store") {
+        if matches!(
+            name.as_str(),
+            ".git" | ".rush" | "target" | "vendor" | ".DS_Store"
+        ) {
             continue;
         }
         let ftype = entry

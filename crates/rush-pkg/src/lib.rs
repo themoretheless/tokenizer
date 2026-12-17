@@ -48,17 +48,20 @@ pub use manifest::{
     PolicyConfig, RegistryConfig, parse_duration_secs, parse_workspace_members,
 };
 pub use ops::{
-    AddDepSpec, LocalAndCasIndex, OpsError, ProjectPaths, ReleasePlanEntry, ReleasePlanReport,
-    SemverCheckReport, SyncOptions, SyncReport, UpdateChange, UpdateOptions, UpdateReport,
-    VerifyOptions, VerifyReport, WorkspaceCheckReport, WorkspaceMemberInfo, add_dependency,
-    build_plan_project, bundle_project, check_semver_against_git_tag, check_semver_dirs,
-    check_workspace, format_bundle_manifest, gc_project, init_project, list_workspace_packages,
-    plan_or_apply_release, sync_project, update_project, vendor_project, verify_project,
+    AddDepSpec, CompileReport, CompilerOptions, LocalAndCasIndex, OpsError, ProjectPaths,
+    ReleasePlanEntry, ReleasePlanReport, RunReport, SemverCheckReport, SyncOptions, SyncReport,
+    UpdateChange, UpdateOptions, UpdateReport, VerifyOptions, VerifyReport, WorkspaceCheckReport,
+    WorkspaceMemberInfo, add_dependency, build_plan_project, build_project, bundle_project,
+    check_project, check_semver_against_git_tag, check_semver_dirs, check_workspace,
+    discover_rush_compiler, format_bundle_manifest, gc_project, init_project,
+    list_workspace_packages, load_manifest_from_dir, plan_or_apply_release, resolve_project_graph,
+    run_project, sync_project, update_project, vendor_project, verify_project,
     verify_project_with_options,
 };
 pub use registry::{
     HttpCacheStatus, HttpSparseRegistry, PublishReport, RegistryEndpoint, RegistryError,
     ScopedRegistryRouter, SparseRegistry, TransparencyLogEntry, TransparencyLogReport,
+    decode_publish_report_json, encode_publish_report_json,
 };
 pub use resolver::{
     Advisory, CapabilityAuditEntry, DependencyPath, InMemoryIndex, IndexEntry, PackageIndex,

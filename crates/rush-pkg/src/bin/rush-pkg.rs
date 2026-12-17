@@ -9,13 +9,14 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rush_pkg::{
-    AddDepSpec, BuildKeyConfig, BumpKind, GitOid, GitRef, GitUrl, LocalAndCasIndex, Lockfile,
-    OpsError, PackageBuildAction, PackageId, PackageManifest, ProjectPaths, RegistryEndpoint,
-    ResolveMode, ResolveOptions, SemverCheckReport, SparseRegistry, SyncOptions, UpdateOptions,
-    VerifyOptions, Version, VersionReq, add_dependency, build_plan_project, bundle_project,
+    AddDepSpec, BuildKeyConfig, BumpKind, CompilerOptions, GitOid, GitRef, GitUrl,
+    PackageBuildAction, PackageId, ProjectPaths, RegistryEndpoint, ScopedRegistryRouter,
+    SemverCheckReport, SyncOptions, UpdateOptions, VerifyOptions, Version, VersionReq,
+    add_dependency, build_plan_project, build_project, bundle_project, check_project,
     check_semver_against_git_tag, check_semver_dirs, check_workspace, format_bundle_manifest,
-    gc_project, init_project, list_workspace_packages, plan_or_apply_release, resolve,
-    sync_project, update_project, vendor_project, verify_project_with_options,
+    gc_project, init_project, list_workspace_packages, load_manifest_from_dir,
+    plan_or_apply_release, resolve_project_graph, run_project, sync_project, update_project,
+    vendor_project, verify_project_with_options,
 };
 
 fn main() -> ExitCode {
@@ -62,6 +63,10 @@ fn run() -> Result<(), String> {
     let mut i = 0;
     while i < raw_args.len() {
         match raw_args[i].as_str() {
+            "--" => {
+                rest.extend(raw_args[i..].iter().cloned());
+                break;
+            }
             "--manifest-dir" => {
                 i += 1;
                 let val = raw_args
@@ -142,6 +147,9 @@ fn run() -> Result<(), String> {
         "vendor" => cmd_vendor(&paths, args),
         "gc" => cmd_gc(&paths, args),
         "bundle" => cmd_bundle(&paths, &globals.lang, globals.now_secs, args),
+        "check" => cmd_check(&paths, &globals.lang, globals.now_secs, args),
+        "build" => cmd_build(&paths, &globals.lang, globals.now_secs, args),
+        "run" => cmd_run(&paths, &globals.lang, globals.now_secs, args),
         other => Err(format!(
             "unknown subcommand '{other}' (run `rush-pkg help`)"
         )),
@@ -157,7 +165,7 @@ USAGE:
   rush-pkg [GLOBAL OPTIONS] <COMMAND> [ARGS]
 
 GLOBAL OPTIONS:
-  --manifest-dir <dir>   Project directory containing rush.pkg (default: cwd)
+  --manifest-dir <dir>   Project directory containing rush.pkg or Rush.toml (default: cwd)
   --rush-home <dir>      Global Rush home (default: $RUSH_HOME or ~/.rush; packages in <home>/packages)
   --cache-dir <dir>      Alias for --rush-home
   --vendor-dir <dir>     Read-only vendored CAS directory
@@ -177,11 +185,14 @@ COMMANDS:
   workspace [list | check]
   release [--subdir <path>] [--apply] [--sign]
   build-plan [--offline]
-  publish --registry <dir> [--version <ver>]
+  publish [--registry <dir|url>] [--version <ver>] [--token <tok> | --token-env <VAR>]
   registry verify --registry <dir|url>
   vendor [--out <dir>]   Default output: <manifest-dir>/vendor
   gc
-  bundle [--offline] [-o <path>]"
+  bundle [--offline] [-o <path>] [--emit-program <path>]
+  check [--offline] [--rush-bin <path>]
+  build [--offline] [--rush-bin <path>] [--emit-asm] [-o <path>]
+  run [--offline] [--rush-bin <path>] [-- ARGS...]"
     );
 }
 
@@ -392,73 +403,6 @@ fn cmd_update(
     Ok(())
 }
 
-fn resolve_graph_for_inspection(
-    paths: &ProjectPaths,
-    lang: &Version,
-    now_secs: u64,
-    offline: bool,
-) -> Result<rush_pkg::ResolvedGraph, String> {
-    let root_src = fs::read_to_string(paths.manifest_path()).map_err(|e| e.to_string())?;
-    let root = PackageManifest::parse(&root_src).map_err(|e| e.to_string())?;
-    root.validate(true).map_err(|errs| {
-        errs.into_iter()
-            .map(|e| e.to_string())
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
-
-    let mut resolve_opts = ResolveOptions::from_root(&root, now_secs, lang.clone());
-    resolve_opts.mode = ResolveMode::Minimal;
-
-    if offline {
-        let lock_src = fs::read_to_string(paths.lockfile_path()).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                OpsError::MissingLockfile(paths.lockfile_path()).to_string()
-            } else {
-                e.to_string()
-            }
-        })?;
-        let lock = Lockfile::parse(&lock_src).map_err(|e| e.to_string())?;
-        let index = LocalAndCasIndex::offline(
-            paths.project_dir.clone(),
-            root.overrides.clone(),
-            paths.active_cas(),
-            lock,
-        );
-        return resolve(&root, &index, &resolve_opts).map_err(|err| {
-            index
-                .take_last_error()
-                .map_or_else(|| err.to_string(), |e| e.to_string())
-        });
-    }
-
-    if let Ok(lock_src) = fs::read_to_string(paths.lockfile_path())
-        && let Ok(lock) = Lockfile::parse(&lock_src)
-    {
-        let lock_index = LocalAndCasIndex::offline(
-            paths.project_dir.clone(),
-            root.overrides.clone(),
-            paths.active_cas(),
-            lock,
-        );
-        if let Ok(g) = resolve(&root, &lock_index, &resolve_opts) {
-            return Ok(g);
-        }
-    }
-
-    let index = LocalAndCasIndex::online(
-        paths.project_dir.clone(),
-        root.overrides.clone(),
-        paths.git_cache_dir(),
-        paths.cas_store(),
-    );
-    resolve(&root, &index, &resolve_opts).map_err(|err| {
-        index
-            .take_last_error()
-            .map_or_else(|| err.to_string(), |e| e.to_string())
-    })
-}
-
 fn cmd_why(
     paths: &ProjectPaths,
     lang: &Version,
@@ -476,7 +420,7 @@ fn cmd_why(
             other => return Err(format!("unknown option '{other}' for `why`")),
         }
     }
-    let graph = resolve_graph_for_inspection(paths, lang, now_secs, offline)?;
+    let graph = resolve_project_graph(paths, lang, now_secs, offline).map_err(|e| e.to_string())?;
     let chains = graph.why(&target);
     if chains.is_empty() {
         return Err(format!("package {target} is not in the dependency graph"));
@@ -500,7 +444,7 @@ fn cmd_caps(
             other => return Err(format!("unknown option '{other}' for `caps`")),
         }
     }
-    let graph = resolve_graph_for_inspection(paths, lang, now_secs, offline)?;
+    let graph = resolve_project_graph(paths, lang, now_secs, offline).map_err(|e| e.to_string())?;
     if graph.capability_audit.is_empty() {
         println!("all dependencies are 100% pure (no host capabilities requested)");
         return Ok(());
@@ -741,6 +685,7 @@ fn cmd_bundle(
 ) -> Result<(), String> {
     let mut offline = false;
     let mut out_path: Option<PathBuf> = None;
+    let mut emit_program: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -750,6 +695,13 @@ fn cmd_bundle(
                 let v = args.get(i).ok_or("-o requires an output file path")?;
                 out_path = Some(PathBuf::from(v));
             }
+            "--emit-program" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("--emit-program requires an output file path")?;
+                emit_program = Some(PathBuf::from(v));
+            }
             other => return Err(format!("unknown option '{other}' for `bundle`")),
         }
         i += 1;
@@ -757,6 +709,13 @@ fn cmd_bundle(
 
     let bundle =
         bundle_project(paths, offline, now_secs, lang.clone()).map_err(|e| e.to_string())?;
+    if let Some(prog_path) = emit_program {
+        let program_src = bundle.emit_rush_program().map_err(|e| e.to_string())?;
+        if let Some(parent) = prog_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(&prog_path, program_src).map_err(|e| e.to_string())?;
+    }
     let summary = format_bundle_manifest(&bundle);
     if let Some(path) = out_path {
         fs::write(&path, &summary).map_err(|e| e.to_string())?;
@@ -768,6 +727,110 @@ fn cmd_bundle(
         );
     } else {
         print!("{summary}");
+    }
+    Ok(())
+}
+
+fn parse_compiler_opts(
+    lang: &Version,
+    now_secs: u64,
+    args: &[String],
+    allow_emit_asm: bool,
+    allow_trailing: bool,
+    cmd_name: &str,
+) -> Result<CompilerOptions, String> {
+    let mut offline = false;
+    let mut rush_bin: Option<PathBuf> = None;
+    let mut emit_asm = false;
+    let mut out_path: Option<PathBuf> = None;
+    let mut extra_args = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--" if allow_trailing => {
+                extra_args.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            "--offline" => offline = true,
+            "--rush-bin" => {
+                i += 1;
+                let v = args.get(i).ok_or("--rush-bin requires a compiler path")?;
+                rush_bin = Some(PathBuf::from(v));
+            }
+            "--emit-asm" if allow_emit_asm => emit_asm = true,
+            "-o" | "--out" if allow_emit_asm => {
+                i += 1;
+                let v = args.get(i).ok_or("-o requires an output path")?;
+                out_path = Some(PathBuf::from(v));
+            }
+            other => return Err(format!("unknown option '{other}' for `{cmd_name}`")),
+        }
+        i += 1;
+    }
+    Ok(CompilerOptions {
+        offline,
+        now_secs,
+        current_lang: lang.clone(),
+        rush_bin,
+        emit_asm,
+        out_path,
+        extra_args,
+    })
+}
+
+fn cmd_check(
+    paths: &ProjectPaths,
+    lang: &Version,
+    now_secs: u64,
+    args: &[String],
+) -> Result<(), String> {
+    let opts = parse_compiler_opts(lang, now_secs, args, false, false, "check")?;
+    let rep = check_project(paths, &opts).map_err(|e| e.to_string())?;
+    println!(
+        "checked {} module(s) with {} (io={}, program={})",
+        rep.modules_count,
+        rep.compiler.display(),
+        rep.io_enabled,
+        rep.program_path.display()
+    );
+    Ok(())
+}
+
+fn cmd_build(
+    paths: &ProjectPaths,
+    lang: &Version,
+    now_secs: u64,
+    args: &[String],
+) -> Result<(), String> {
+    let opts = parse_compiler_opts(lang, now_secs, args, true, false, "build")?;
+    let rep = build_project(paths, &opts).map_err(|e| e.to_string())?;
+    let out = rep.output_path.as_ref().map_or_else(
+        || rep.program_path.display().to_string(),
+        |p| p.display().to_string(),
+    );
+    println!(
+        "built {} module(s) -> {} (io={})",
+        rep.modules_count, out, rep.io_enabled
+    );
+    Ok(())
+}
+
+fn cmd_run(
+    paths: &ProjectPaths,
+    lang: &Version,
+    now_secs: u64,
+    args: &[String],
+) -> Result<(), String> {
+    let opts = parse_compiler_opts(lang, now_secs, args, false, true, "run")?;
+    let rep = run_project(paths, &opts).map_err(|e| e.to_string())?;
+    if !rep.stdout.is_empty() {
+        print!("{}", rep.stdout);
+    }
+    if !rep.stderr.is_empty() {
+        eprint!("{}", rep.stderr);
+    }
+    if rep.exit_code != 0 {
+        return Err(format!("program exited with status {}", rep.exit_code));
     }
     Ok(())
 }
@@ -868,15 +931,19 @@ fn cmd_build_plan(
 }
 
 fn cmd_publish(paths: &ProjectPaths, now_secs: u64, args: &[String]) -> Result<(), String> {
-    let mut reg_dir: Option<PathBuf> = None;
+    let mut reg_spec: Option<String> = None;
     let mut version_override: Option<Version> = None;
+    let mut explicit_token: Option<String> = None;
+    let mut token_env = "RUSH_REGISTRY_TOKEN".to_string();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--registry" => {
                 i += 1;
-                let v = args.get(i).ok_or("--registry requires a directory path")?;
-                reg_dir = Some(PathBuf::from(v));
+                let v = args
+                    .get(i)
+                    .ok_or("--registry requires a directory path or URL")?;
+                reg_spec = Some(v.clone());
             }
             "--version" => {
                 i += 1;
@@ -886,15 +953,55 @@ fn cmd_publish(paths: &ProjectPaths, now_secs: u64, args: &[String]) -> Result<(
                         .map_err(|e| format!("invalid --version '{v}': {e}"))?,
                 );
             }
+            "--token" => {
+                i += 1;
+                let v = args.get(i).ok_or("--token requires a bearer token")?;
+                explicit_token = Some(v.clone());
+            }
+            "--token-env" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("--token-env requires an environment variable name")?;
+                token_env = v.clone();
+            }
             other => return Err(format!("unknown option '{other}' for `publish`")),
         }
         i += 1;
     }
-    let reg_dir = reg_dir
-        .ok_or_else(|| "usage: rush-pkg publish --registry <dir> [--version <ver>]".to_string())?;
-    let reg = SparseRegistry::new(reg_dir);
-    let rep = reg
-        .publish_dir(&paths.project_dir, version_override, now_secs)
+
+    let reg_cache = paths.cache_dir.join("registry-cache");
+    let endpoint = match reg_spec {
+        Some(spec) => RegistryEndpoint::parse(&spec, reg_cache).map_err(|e| e.to_string())?,
+        None => {
+            let (_, manifest) =
+                load_manifest_from_dir(&paths.project_dir).map_err(|e| e.to_string())?;
+            let router = ScopedRegistryRouter::from_config(&manifest.registries, &reg_cache)
+                .map_err(|e| e.to_string())?;
+            router
+                .route_for(&manifest.name)
+                .cloned()
+                .ok_or_else(|| {
+                    "usage: rush-pkg publish --registry <dir|url> [--version <ver>] [--token <tok> | --token-env <VAR>]"
+                        .to_string()
+                })?
+        }
+    };
+
+    let env_token = if explicit_token.is_none() {
+        env::var(&token_env).ok().filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let auth_token = explicit_token.or(env_token);
+
+    let rep = endpoint
+        .publish_dir(
+            &paths.project_dir,
+            version_override,
+            now_secs,
+            auth_token.as_deref(),
+        )
         .map_err(|e| e.to_string())?;
     println!(
         "published {}@{} (content_hash={}, api_hash={}, log_seq={}, entry_hash={})",

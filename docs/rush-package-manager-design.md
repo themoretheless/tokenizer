@@ -365,10 +365,11 @@ live_ui = { package = "@studio/ui", git = "https://github.com/studio/ui.git", ch
 - `rush-pkg workspace [list | check]` — топологический обход участников `[workspace] members` и пакетная проверка манифестов и утечек приватных типов.
 - `rush-pkg release [--subdir <path>] [--apply] [--sign]` — автоматическое планирование и тегирование релизов по Machine-Checked SemVer в одиночных репо и монорепозиториях (`<subdir>/vX.Y.Z` только для изменившихся пакетов).
 - `rush-pkg build-plan [--offline]` — топологический план инкрементальной L2/L3-сборки (`HIT`/`REBUILD`) с early cutoff по `api_hash`.
-- `rush-pkg publish --registry <dir> [--version <ver>]` — публикация в `SparseRegistry` (архив `RPKG1`, проверка утечек и Machine-Checked SemVer, запись в `index/v1` и `log/transparency.ndjson`).
+- `rush-pkg publish [--registry <dir|url>] [--version <ver>] [--token <tok> | --token-env <VAR>]` — публикация в локальный `SparseRegistry` или по HTTP(S) `POST /api/v1/publish` с Bearer-авторизацией, проверкой утечек, клиентским/серверным Machine-Checked SemVer и записью в `index/v1` + `log/transparency.ndjson` (без `--registry` выбирается эндпоинт из `[registries]`).
 - `rush-pkg registry verify --registry <dir|url>` — сквозная проверка цепочки Transparency Log и Merkle-хэшей всех `.rpkg`-архивов (локально и по HTTP/HTTPS).
 - `rush-pkg vendor [--out <dir>]` / `rush-pkg gc` — оффлайн-экспорт замкнутого подмножества CAS и сборка мусора неиспользуемых записей.
-- `rush-pkg bundle [--offline] [-o app.rbundle]` — сборка запечатанного `ModuleBundle` (включая `public_submodules` и изолированные `import.<alias>.<submod>`).
+- `rush-pkg bundle [--offline] [-o app.rbundle] [--emit-program <path>]` — сборка запечатанного `ModuleBundle` (включая `public_submodules` и изолированные `import.<alias>.<submod>`).
+- `rush-pkg check` / `build [--emit-asm]` / `run [-- ARGS...]` — сборка запечатанного `ModuleBundle` в топологически упорядоченную единицу компиляции (поддерживает и `rush.pkg`, и `Rush.toml`) и запуск нативного компилятора `rush` (с автоматической выдачей `--io` только при наличии выданных `capabilities`).
 
 ---
 
@@ -381,15 +382,16 @@ crates/rush-pkg/src/
   ├── hash.rs          # FIPS 180-4 SHA-256, ContentHash, канонический Merkle-хеш дерева
   ├── core.rs          # PackageId (@scope/name), Version, ApiEpoch, VersionReq, CapabilitySet
   ├── api.rs           # ApiSnapshot, api_hash, leaked-private-dependency, Machine-Checked SemVer
-  ├── surface.rs       # Экстрактор публичного API из .r-исходников (fn, struct, enum, const, export)
+  ├── surface.rs       # Экстрактор публичного API из .r-исходников (fn, struct, enum, const, export, mod/pub mod)
   ├── git/             # Децентрализованные Git-источники (types, store RGM2/RWS1/--filter=blob:none, index)
-  ├── manifest.rs      # Парсер/валидатор rush.pkg (включая git-зависимости и [overrides]) и rush.lock
+  ├── manifest.rs      # Парсер/валидатор rush.pkg (включая git-зависимости, [registries] и [overrides]) и rush.lock
   ├── resolver.rs      # MVS + Latest, cooldown/yank/advisory фильтры, SourceOriginConflict, PubGrub-отчёты
-  ├── bundle.rs        # Параллельная верификация и сборка ModuleBundle, ImportMap, filter_host_capabilities, hot-reload
+  ├── bundle.rs        # Параллельная верификация и сборка ModuleBundle, public_submodules, ImportMap, filter_host_capabilities
   ├── store.rs         # Файловый read-only CAS (~/.rush/packages), vendor, gc, read_dir_tree
   ├── cache.rs         # L2/L3 BuildCache (~/.rush/cache) с топологическими слоями и early cutoff по api_hash
-  ├── registry.rs      # SparseRegistry (NDJSON index/v1, архивы RPKG1, hash-chained Transparency Log)
-  ├── ops.rs           # Операции проекта (init, add, sync, update, verify, check-semver, workspace, release, build-plan, vendor, gc, bundle)
+  ├── registry.rs      # SparseRegistry + HttpSparseRegistry (ETag/304), ScopedRegistryRouter, архивы RPKG1, Transparency Log
+  ├── ops.rs           # Операции проекта (init, add, sync, update, why/caps, verify, check-semver, workspace, release, build-plan, vendor, gc, bundle)
+  ├── lib.rs           # Публичный API крейта и реэкспорты
   └── bin/rush-pkg.rs  # Рабочий CLI-бинарник
 ```
 
@@ -398,5 +400,7 @@ crates/rush-pkg/src/
 2. **Этап 2 (реализован)**: глобальная директория `~/.rush/packages`, файловый read-only `CasStore`, `git cat-file --batch`, ленивая загрузка деревьев, параллельная верификация `ModuleBundle`, `BuildCache` (L2/L3 + early cutoff), `ops`-слой с `[overrides]`, `--frozen`/`--offline`, `vendor`, `gc` и CLI `rush-pkg`.
 3. **Этап 3 (реализован)**: парсер публичного API `surface.rs` по исходникам `.r`, реальный `api_hash` в `RGM2` и оверрайдах, автоматический `verify_channel_update` в `update`, команды `check-semver`, `workspace list/check`, `release`, `build-plan` и `ModuleBundle::filter_host_capabilities`.
 4. **Этап 4 (реализован)**: проверка подписей Git-тегов (`verify --verify-signatures`), Sparse Index + архивы `RPKG1` + `publish` + hash-chained Transparency Log (`registry verify`).
+5. **Этап 5 (реализован)**: HTTP/HTTPS-клиент `HttpSparseRegistry` (`ETag`/`If-None-Match`/`304`, защита заголовков и `Content-Length`, сессионный кэш хэшей, телеметрия `take_last_error`), строгий `ScopedRegistryRouter` без fallback для `[registries]`, сквозная маршрутизация `why`/`caps` (`resolve_project_graph`), а также многофайловые подмодули `mod`/`pub mod`/`export mod` с отображением `public_submodules` в `rush-pkg bundle`.
+6. **Этап 6 (реализован)**: удалённый HTTP(S) `rush-pkg publish` (`POST /api/v1/publish` с Bearer-авторизацией через `--token`/`--token-env`/`RUSH_REGISTRY_TOKEN` и роутингом `[registries]`), приёмщик `SparseRegistry::accept_rpkg_publish`, единая поддержка `Rush.toml` + локальных `{ path = "..." }` зависимостей, генерация единой программы `ModuleBundle::emit_rush_program`, команды `check` / `build` / `run` с capability-gate (`--io`) и мост `rush pkg` в `rush/tools/pkg/main.r`.
 
-Для прямой интеграции в хост-движок Rush достаточно передавать собранный `ModuleBundle` и `BuildPlan` в компилятор/рантайм: фильтрация `HostRegistration` по `bundle.filter_host_capabilities(...)` уже готова к подключению.
+Интеграция с нативным компилятором `rush` и единой совместимостью `Rush.toml` ↔ `rush.pkg` полностью подключена: команды `rush pkg ...` и проектная работа с `rush.pkg` напрямую делегируются из `tools/pkg/main.r` в `rush-pkg`, а `ModuleBundle::emit_rush_program` компилируется и исполняется нативным `rush`.

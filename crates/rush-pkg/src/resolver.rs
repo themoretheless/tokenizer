@@ -501,10 +501,10 @@ pub fn resolve(
     direct_dep_map.insert(root_key.clone(), BTreeMap::new());
 
     while let Some((parent_key, dep_spec, parent_path)) = queue.pop() {
-        let fetched_git: Vec<IndexEntry>;
-        let candidates: &[IndexEntry] = if dep_spec.git.is_some() {
-            fetched_git = index.versions_for_dep(&dep_spec);
-            &fetched_git
+        let fetched_dep: Vec<IndexEntry>;
+        let candidates: &[IndexEntry] = if dep_spec.git.is_some() || dep_spec.path.is_some() {
+            fetched_dep = index.versions_for_dep(&dep_spec);
+            &fetched_dep
         } else {
             let cache_key = (dep_spec.package.clone(), EdgeReqOrd(dep_spec.req.clone()));
             candidate_cache
@@ -512,12 +512,14 @@ pub fn resolve(
                 .or_insert_with(|| index.versions_for_dep(&dep_spec))
                 .as_slice()
         };
-        let is_exact_git_ref = dep_spec
+        let is_exact_ref = dep_spec
             .git
             .as_ref()
-            .is_some_and(|g| !matches!(g.reference, GitRef::Version(_)));
+            .is_some_and(|g| !matches!(g.reference, GitRef::Version(_)))
+            || (dep_spec.path.is_some()
+                && dep_spec.req == VersionReq::Compatible(Version::new(0, 0, 0)));
 
-        let (target_epoch, combined_min, chosen) = if is_exact_git_ref {
+        let (target_epoch, combined_min, chosen) = if is_exact_ref {
             let entry = pick_exact_git_candidate(&dep_spec, &parent_path, candidates, options)?;
             let ep = entry.version.api_epoch();
             let min_v = entry.version.clone();
@@ -605,7 +607,7 @@ pub fn resolve(
         let needs_update = match selected.get(&target_key) {
             None => true,
             Some(cur) => {
-                (!is_exact_git_ref && !dep_spec.req.matches(&cur.entry.version))
+                (!is_exact_ref && !dep_spec.req.matches(&cur.entry.version))
                     || combined_min > cur.min_bound
                     || chosen.version != cur.entry.version
                     || !visited_edges.contains(&edge_sig)
@@ -881,6 +883,7 @@ fn pick_exact_git_candidate<'a>(
         .git
         .as_ref()
         .map(|g| format!("{} ({})", g.url, g.reference))
+        .or_else(|| dep.path.as_ref().map(|p| format!("path {p}")))
         .unwrap_or_else(|| dep.req.to_string());
     Err(ResolveError::NoMatchingVersion {
         package: dep.package.clone(),
