@@ -7,7 +7,7 @@
 Исходная сводка (по состоянию ветки `main` на коммите `ff40ec8`, PR `#65` «Budgets, depth ceilings and engine parity across the workspace»: оператор `??`, field punning, пределы вложенности во всех парсерах и передача host-бюджета `InputLimits::max_depth` в HTML/XML/YAML с клампом к потолку движка, lossless-покрытие дыр JSONL под бюджетом, каталог чистых функций и `#[sealed]` в Forma, playground-фикстуры, facade-исполнение `max_tokens`/`max_diagnostics` с lossless-покрывающим `error`-токеном, документ-бюджеты JSONL и декодирование JSON5, зарядка `json_parse`/`json_stringify`/`collect` в Rush против лимитов коллекций и строк). Связанные документы:
 
 - Контракт плагинов и движков: [`docs/plugin-api-design.md`](docs/plugin-api-design.md)
-- Спецификация языка Rush: [`docs/rush-language-spec.md`](docs/rush-language-spec.md)
+- Спецификация языка Rush: перенесена в репозиторий `rush` (`docs/rush-language-spec.md`)
 - Спецификация языка Forma: [`packages/forma/LANGUAGE.md`](packages/forma/LANGUAGE.md)
 - Каталог языковых движков и уровней поддержки: [`docs/languages.md`](docs/languages.md)
 - История изменений: [`CHANGELOG.md`](CHANGELOG.md)

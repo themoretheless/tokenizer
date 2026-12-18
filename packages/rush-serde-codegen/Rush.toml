@@ -1,5 +1,0 @@
-[package]
-name = "rush_serde_codegen"
-version = "0.2.0"
-rush = "^0.1.0"
-kind = "lib"

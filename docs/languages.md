@@ -35,7 +35,7 @@ Rush uses a dedicated grammar and borrowing AST, with `//`, `return`, and `.r`.
 function signatures, block boundaries, loop headers, match arms and pipelines.
 It advertises `LEX|PARSE|SEMANTIC|VALIDATE`; validation covers the documented
 syntax and control-flow placement, not type checking or execution.
-See [the historical Rush specification](rush-language-spec.md).
+The historical Rush specification was moved to the `rush` repository (`docs/rush-language-spec.md`).
 
 ## Feature groups
 

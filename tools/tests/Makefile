@@ -31,7 +31,7 @@ test: all
 	python3 -B tests/test_engines.py
 
 install-std: all
-	ln -sf $(CURDIR)/lib/airbug.r $(RUSH_DIR)/std/airbug.r
+	cp $(CURDIR)/lib/airbug.r $(RUSH_DIR)/std/airbug.r
 	rm -f $(RUSH_DIR)/build/airbug-rush
 	cp $(BUILD)/tests $(RUSH_DIR)/build/tests
 
