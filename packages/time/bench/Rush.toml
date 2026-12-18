@@ -1,8 +1,0 @@
-[package]
-name = "time_bench"
-version = "0.1.0"
-rush = "^0.1.0"
-kind = "bin"
-
-[dependencies]
-time = { path = ".." }
