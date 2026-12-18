@@ -7,6 +7,7 @@
 use std::{error::Error, fmt};
 
 use crate::Span;
+use themoretheless_tokenizer_core::scan;
 
 /// Exact lexical categories emitted by the TOML lexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -215,11 +216,9 @@ impl LexDiagnosticKind {
             Self::TooManyDiagnostics => "too-many-lex-diagnostics",
         }
     }
-}
-
-impl fmt::Display for LexDiagnosticKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let message = match self {
+    #[must_use]
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
             Self::UnexpectedCharacter => "unexpected character in TOML",
             Self::InvalidEscape => "invalid TOML string escape",
             Self::InvalidUnicodeEscape => {
@@ -257,8 +256,13 @@ impl fmt::Display for LexDiagnosticKind {
             Self::InputLimitExceeded => "the configured TOML input byte limit was exceeded",
             Self::TokenLimitExceeded => "the configured TOML token limit was exceeded",
             Self::TooManyDiagnostics => "additional lexical diagnostics were omitted",
-        };
-        formatter.write_str(message)
+        }
+    }
+}
+
+impl fmt::Display for LexDiagnosticKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message())
     }
 }
 
@@ -418,7 +422,11 @@ pub fn lex_with(source: &str, options: LexerOptions) -> Lexed<'_> {
         source,
         options,
         cursor: 0,
-        tokens: Vec::new(),
+        tokens: if source.is_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity((source.len() / 4 + 1).min(options.max_tokens))
+        },
         diagnostics: Vec::new(),
         diagnostics_truncated: false,
         truncated: false,
@@ -439,11 +447,20 @@ struct Lexer<'source> {
 }
 
 impl<'source> Lexer<'source> {
-    fn run(mut self) -> Lexed<'source> {
-        while self.cursor < self.source.len() {
-            if self.tokens.len() >= self.options.max_tokens {
+    fn run(self) -> Lexed<'source> {
+        if self.source.len() > self.options.max_tokens {
+            self.run_mode::<true>()
+        } else {
+            self.run_mode::<false>()
+        }
+    }
+
+    fn run_mode<const CHECK_LIMIT: bool>(mut self) -> Lexed<'source> {
+        let bytes = self.source.as_bytes();
+        while self.cursor < bytes.len() {
+            if CHECK_LIMIT && self.tokens.len() >= self.options.max_tokens {
                 let start = self.cursor;
-                self.cursor = self.source.len();
+                self.cursor = bytes.len();
                 self.push(SyntaxKind::Error, start, self.cursor);
                 // The cover must read as an error so hosts (and the facade's
                 // idempotency check) can tell a truncated stream from a real
@@ -454,7 +471,7 @@ impl<'source> Lexer<'source> {
                 break;
             }
             let start = self.cursor;
-            match self.bytes()[start] {
+            match bytes[start] {
                 b' ' | b'\t' => self.scan_whitespace(start),
                 b'\n' => self.scan_newline(start),
                 b'\r' => self.scan_carriage_return(start),
@@ -467,17 +484,14 @@ impl<'source> Lexer<'source> {
                 b',' => self.single(SyntaxKind::Comma),
                 b'.' => self.single(SyntaxKind::Dot),
                 b'"' => {
-                    if self.bytes().get(start + 1) == Some(&b'"')
-                        && self.bytes().get(start + 2) == Some(&b'"')
-                    {
+                    if bytes.get(start + 1) == Some(&b'"') && bytes.get(start + 2) == Some(&b'"') {
                         self.scan_multi_line_basic_string(start);
                     } else {
                         self.scan_basic_string(start);
                     }
                 }
                 b'\'' => {
-                    if self.bytes().get(start + 1) == Some(&b'\'')
-                        && self.bytes().get(start + 2) == Some(&b'\'')
+                    if bytes.get(start + 1) == Some(&b'\'') && bytes.get(start + 2) == Some(&b'\'')
                     {
                         self.scan_multi_line_literal_string(start);
                     } else {
@@ -496,8 +510,10 @@ impl<'source> Lexer<'source> {
             debug_assert!(self.cursor > start, "the lexer must always make progress");
         }
 
-        self.diagnostics
-            .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        if self.diagnostics.len() > 1 {
+            self.diagnostics
+                .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        }
         Lexed {
             source: self.source,
             tokens: self.tokens,
@@ -506,10 +522,12 @@ impl<'source> Lexer<'source> {
         }
     }
 
+    #[inline(always)]
     fn bytes(&self) -> &[u8] {
         self.source.as_bytes()
     }
 
+    #[inline(always)]
     fn single(&mut self, kind: SyntaxKind) {
         let start = self.cursor;
         self.cursor += 1;
@@ -517,15 +535,13 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_whitespace(&mut self, start: usize) {
-        self.cursor += 1;
-        while self
-            .bytes()
-            .get(self.cursor)
-            .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-        {
-            self.cursor += 1;
+        let bytes = self.source.as_bytes();
+        let mut cursor = start + 1;
+        while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t') {
+            cursor += 1;
         }
-        self.push(SyntaxKind::Whitespace, start, self.cursor);
+        self.cursor = cursor;
+        self.push(SyntaxKind::Whitespace, start, cursor);
     }
 
     fn scan_newline(&mut self, start: usize) {
@@ -545,10 +561,16 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_comment(&mut self, start: usize) {
+        let bytes = self.source.as_bytes();
         self.cursor += 1;
         let mut valid = true;
-        while self.cursor < self.source.len() {
-            match self.bytes()[self.cursor] {
+        while self.cursor < bytes.len() {
+            self.cursor += scan::plain_printable_prefix(&bytes[self.cursor..]);
+            if self.cursor >= bytes.len() {
+                break;
+            }
+            let byte = bytes[self.cursor];
+            match byte {
                 b'\r' | b'\n' => break,
                 byte if is_forbidden_control(byte) => {
                     let error_start = self.cursor;
@@ -560,6 +582,7 @@ impl<'source> Lexer<'source> {
                         self.cursor,
                     );
                 }
+                b if b < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
@@ -570,10 +593,16 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_basic_string(&mut self, start: usize) {
+        let bytes = self.source.as_bytes();
         let mut valid = true;
         self.cursor += 1;
-        while self.cursor < self.source.len() {
-            match self.bytes()[self.cursor] {
+        while self.cursor < bytes.len() {
+            self.cursor += scan::plain_double_quoted_prefix(&bytes[self.cursor..]);
+            if self.cursor >= bytes.len() {
+                break;
+            }
+            let byte = bytes[self.cursor];
+            match byte {
                 b'"' => {
                     self.cursor += 1;
                     self.push(SyntaxKind::BasicString, start, self.cursor);
@@ -584,7 +613,7 @@ impl<'source> Lexer<'source> {
                 }
                 b'\\' => valid &= self.scan_escape(),
                 b'\r' | b'\n' => {
-                    let control_end = line_break_end(self.bytes(), self.cursor);
+                    let control_end = line_break_end(bytes, self.cursor);
                     self.problem(
                         LexDiagnosticKind::UnterminatedString,
                         start,
@@ -605,6 +634,7 @@ impl<'source> Lexer<'source> {
                         self.cursor,
                     );
                 }
+                b if b < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
@@ -672,17 +702,21 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_multi_line_basic_string(&mut self, start: usize) {
+        let bytes = self.source.as_bytes();
         let mut valid = true;
         self.cursor = start + 3;
-        if self.bytes().get(self.cursor) == Some(&b'\r')
-            && self.bytes().get(self.cursor + 1) == Some(&b'\n')
-        {
+        if bytes.get(self.cursor) == Some(&b'\r') && bytes.get(self.cursor + 1) == Some(&b'\n') {
             self.cursor += 2;
-        } else if self.bytes().get(self.cursor) == Some(&b'\n') {
+        } else if bytes.get(self.cursor) == Some(&b'\n') {
             self.cursor += 1;
         }
-        while self.cursor < self.source.len() {
-            match self.bytes()[self.cursor] {
+        while self.cursor < bytes.len() {
+            self.cursor += scan::plain_double_quoted_prefix(&bytes[self.cursor..]);
+            if self.cursor >= bytes.len() {
+                break;
+            }
+            let byte = bytes[self.cursor];
+            match byte {
                 b'"' => {
                     let run = self.quote_run(b'"');
                     if run >= 3 {
@@ -698,7 +732,7 @@ impl<'source> Lexer<'source> {
                     self.cursor += run;
                 }
                 b'\\' => valid &= self.scan_multi_line_escape(),
-                b'\r' if self.bytes().get(self.cursor + 1) != Some(&b'\n') => {
+                b'\r' if bytes.get(self.cursor + 1) != Some(&b'\n') => {
                     let error_start = self.cursor;
                     self.cursor += 1;
                     valid = false;
@@ -718,6 +752,7 @@ impl<'source> Lexer<'source> {
                         self.cursor,
                     );
                 }
+                b if b < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
@@ -760,10 +795,16 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_literal_string(&mut self, start: usize) {
+        let bytes = self.source.as_bytes();
         let mut valid = true;
         self.cursor += 1;
-        while self.cursor < self.source.len() {
-            match self.bytes()[self.cursor] {
+        while self.cursor < bytes.len() {
+            self.cursor += scan::plain_single_quoted_prefix(&bytes[self.cursor..]);
+            if self.cursor >= bytes.len() {
+                break;
+            }
+            let byte = bytes[self.cursor];
+            match byte {
                 b'\'' => {
                     self.cursor += 1;
                     self.push(SyntaxKind::LiteralString, start, self.cursor);
@@ -773,7 +814,7 @@ impl<'source> Lexer<'source> {
                     return;
                 }
                 b'\r' | b'\n' => {
-                    let control_end = line_break_end(self.bytes(), self.cursor);
+                    let control_end = line_break_end(bytes, self.cursor);
                     self.problem(
                         LexDiagnosticKind::UnterminatedString,
                         start,
@@ -794,6 +835,7 @@ impl<'source> Lexer<'source> {
                         self.cursor,
                     );
                 }
+                b if b < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
@@ -807,17 +849,21 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_multi_line_literal_string(&mut self, start: usize) {
+        let bytes = self.source.as_bytes();
         let mut valid = true;
         self.cursor = start + 3;
-        if self.bytes().get(self.cursor) == Some(&b'\r')
-            && self.bytes().get(self.cursor + 1) == Some(&b'\n')
-        {
+        if bytes.get(self.cursor) == Some(&b'\r') && bytes.get(self.cursor + 1) == Some(&b'\n') {
             self.cursor += 2;
-        } else if self.bytes().get(self.cursor) == Some(&b'\n') {
+        } else if bytes.get(self.cursor) == Some(&b'\n') {
             self.cursor += 1;
         }
-        while self.cursor < self.source.len() {
-            match self.bytes()[self.cursor] {
+        while self.cursor < bytes.len() {
+            self.cursor += scan::plain_single_quoted_prefix(&bytes[self.cursor..]);
+            if self.cursor >= bytes.len() {
+                break;
+            }
+            let byte = bytes[self.cursor];
+            match byte {
                 b'\'' => {
                     let run = self.quote_run(b'\'');
                     if run >= 3 {
@@ -830,7 +876,7 @@ impl<'source> Lexer<'source> {
                     }
                     self.cursor += run;
                 }
-                b'\r' if self.bytes().get(self.cursor + 1) != Some(&b'\n') => {
+                b'\r' if bytes.get(self.cursor + 1) != Some(&b'\n') => {
                     let error_start = self.cursor;
                     self.cursor += 1;
                     valid = false;
@@ -850,6 +896,7 @@ impl<'source> Lexer<'source> {
                         self.cursor,
                     );
                 }
+                b if b < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
@@ -871,20 +918,20 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_bare_atom(&mut self, start: usize) {
-        self.cursor += 1;
-        while self.bytes().get(self.cursor).is_some_and(
-            |byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-'),
-        ) {
-            self.cursor += 1;
+        let bytes = self.source.as_bytes();
+        let mut cursor = start + 1;
+        while cursor < bytes.len() && BARE_KEY_BYTE[bytes[cursor] as usize] {
+            cursor += 1;
         }
-        let kind = match &self.source[start..self.cursor] {
-            "true" => SyntaxKind::True,
-            "false" => SyntaxKind::False,
-            "inf" => SyntaxKind::Inf,
-            "nan" => SyntaxKind::Nan,
+        self.cursor = cursor;
+        let kind = match cursor - start {
+            3 if bytes[start..cursor] == *b"inf" => SyntaxKind::Inf,
+            3 if bytes[start..cursor] == *b"nan" => SyntaxKind::Nan,
+            4 if bytes[start..cursor] == *b"true" => SyntaxKind::True,
+            5 if bytes[start..cursor] == *b"false" => SyntaxKind::False,
             _ => SyntaxKind::BareKey,
         };
-        self.push(kind, start, self.cursor);
+        self.push(kind, start, cursor);
     }
 
     fn scan_digit_atom(&mut self, start: usize) {
@@ -1383,6 +1430,17 @@ impl<'source> Lexer<'source> {
     }
 }
 
+static BARE_KEY_BYTE: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut b = 0;
+    while b < 256 {
+        let c = b as u8;
+        table[b] = matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-');
+        b += 1;
+    }
+    table
+};
+
 fn is_forbidden_control(byte: u8) -> bool {
     matches!(byte, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F | 0x7F)
 }
@@ -1413,7 +1471,12 @@ fn is_token_start(source: &str, cursor: usize) -> bool {
 }
 
 fn next_boundary(source: &str, start: usize) -> usize {
-    start + source[start..].chars().next().map_or(1, char::len_utf8)
+    let bytes = source.as_bytes();
+    let mut cursor = start + 1;
+    while cursor < bytes.len() && (bytes[cursor] & 0xC0) == 0x80 {
+        cursor += 1;
+    }
+    cursor
 }
 
 fn line_break_end(bytes: &[u8], cursor: usize) -> usize {
@@ -2040,6 +2103,51 @@ mod tests {
                     .line_column(diagnostic.span.end, crate::ColumnEncoding::Utf8Bytes)
                     .is_ok()
             );
+        }
+    }
+
+    #[test]
+    fn swar_scanners_handle_utf8_controls_and_escapes_across_boundaries() {
+        for len in 0..=32 {
+            let pad = "a".repeat(len);
+            for ch in ["é", "€", "😀"] {
+                let source = format!(
+                    "k_{len} = \"{pad}{ch}\\\"{pad}\\q\x07\" # {pad}{ch}\x7f\nl_{len} = '{pad}{ch}{pad}\x08'\nml_{len} = \"\"\"{pad}{ch}\"\"\"\nmls_{len} = '''{pad}{ch}'''\nu_{len} = \"{pad}{ch}"
+                );
+                let lexed = lex(&source);
+                assert_lossless(&source, &lexed);
+                assert!(
+                    lexed
+                        .tokens()
+                        .iter()
+                        .any(|t| t.kind == SyntaxKind::BasicString)
+                );
+                assert!(
+                    lexed
+                        .tokens()
+                        .iter()
+                        .any(|t| t.kind == SyntaxKind::LiteralString)
+                );
+                assert!(
+                    lexed
+                        .tokens()
+                        .iter()
+                        .any(|t| t.kind == SyntaxKind::MultiLineBasicString)
+                );
+                assert!(
+                    lexed
+                        .tokens()
+                        .iter()
+                        .any(|t| t.kind == SyntaxKind::MultiLineLiteralString)
+                );
+                assert!(
+                    lexed
+                        .tokens()
+                        .iter()
+                        .any(|t| t.kind == SyntaxKind::LineComment)
+                );
+                assert!(!lexed.diagnostics().is_empty());
+            }
         }
     }
 }

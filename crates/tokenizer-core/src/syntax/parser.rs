@@ -33,18 +33,18 @@ const BUILTIN_DECL_KWS: &[&str] = &[
 /// reported as a `depth-limit` diagnostic and parsed on a best-effort basis.
 const MAX_PARSE_DEPTH: usize = 128;
 
-struct Parser<'s, 't> {
+struct Parser<'s, 't, 'p> {
     source: &'s str,
     tokens: &'t [LexToken],
     pos: usize,
-    profile: FullProfile,
+    profile: &'p FullProfile,
     max_depth: usize,
     depth: usize,
     depth_span: Option<Span>,
 }
 
-impl<'s, 't> Parser<'s, 't> {
-    fn new(source: &'s str, lexed: &'t Lexed, profile: FullProfile, max_depth: usize) -> Self {
+impl<'s, 't, 'p> Parser<'s, 't, 'p> {
+    fn new(source: &'s str, lexed: &'t Lexed, profile: &'p FullProfile, max_depth: usize) -> Self {
         let mut parser = Self {
             source,
             tokens: &lexed.tokens,
@@ -89,8 +89,17 @@ impl<'s, 't> Parser<'s, 't> {
 
     #[inline]
     fn at_kw(&self, kw: &str) -> bool {
-        self.peek()
-            .and_then(|t| t.span.slice(self.source))
+        let Some(t) = self.peek() else {
+            return false;
+        };
+        if !matches!(
+            t.kind,
+            SyntaxKind::Keyword | SyntaxKind::Identifier | SyntaxKind::TypeIdent
+        ) {
+            return false;
+        }
+        t.span
+            .slice(self.source)
             .is_some_and(|s| s.eq_ignore_ascii_case(kw))
     }
 
@@ -99,6 +108,12 @@ impl<'s, 't> Parser<'s, 't> {
         let Some(t) = self.peek() else {
             return false;
         };
+        if !matches!(
+            t.kind,
+            SyntaxKind::Keyword | SyntaxKind::Identifier | SyntaxKind::TypeIdent
+        ) {
+            return false;
+        }
         let Some(s) = t.span.slice(self.source) else {
             return false;
         };
@@ -787,7 +802,7 @@ pub fn parse_full_with_lookup_depth<'s>(
 ) -> Parse<'s> {
     let lexed = lex_full_with_lookup(source, profile, lookup);
     let (module, depth_span) = {
-        let mut parser = Parser::new(source, &lexed, *profile, max_depth);
+        let mut parser = Parser::new(source, &lexed, profile, max_depth);
         let module = parser.parse_module();
         (module, parser.depth_span)
     };

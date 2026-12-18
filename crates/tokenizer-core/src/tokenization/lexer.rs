@@ -4,7 +4,11 @@ use std::borrow::Cow;
 
 use crate::{
     Diagnostic, HostDiagnostic, HostSpan, HostToken, HostTokenization, Span,
-    scan::match_common_operator, verify_lossless_spans,
+    scan::{
+        find_byte, match_common_operator, scan_plain_string, skip_ascii_ident_continue,
+        skip_ascii_whitespace,
+    },
+    verify_lossless_spans,
 };
 
 use crate::{
@@ -96,16 +100,15 @@ pub fn lex_full_with_lookup(
         tokens: Vec::with_capacity(bytes.len() / 4),
         diagnostics: Vec::new(),
     };
+    let mut delim_stack: Vec<(u8, Span)> = Vec::new();
+    let mut delim_diags: Vec<Diagnostic> = Vec::new();
     let mut i = 0usize;
 
     while i < bytes.len() {
         let b = bytes[i];
         if b.is_ascii_whitespace() {
             let start = i;
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
+            i = skip_ascii_whitespace(bytes, i + 1);
             push_lex(&mut out, SyntaxKind::Whitespace, start, i);
             continue;
         }
@@ -113,20 +116,14 @@ pub fn lex_full_with_lookup(
             let mb = m.as_bytes();
             if bytes[i..].starts_with(mb) {
                 let start = i;
-                i += mb.len();
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
+                i = find_byte(bytes, i + mb.len(), b'\n');
                 push_lex(&mut out, SyntaxKind::LineComment, start, i);
                 continue;
             }
         }
         if profile.hash_line_comment && b == b'#' {
             let start = i;
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
+            i = find_byte(bytes, i + 1, b'\n');
             push_lex(&mut out, SyntaxKind::LineComment, start, i);
             continue;
         }
@@ -202,16 +199,21 @@ pub fn lex_full_with_lookup(
             i += 1;
             let mut closed = false;
             while i < bytes.len() {
-                if bytes[i] == q {
+                i = scan_plain_string(bytes, i, q);
+                if i >= bytes.len() {
+                    break;
+                }
+                let byte = bytes[i];
+                if byte == q {
                     i += 1;
                     closed = true;
                     break;
                 }
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                if byte == b'\\' && i + 1 < bytes.len() {
                     i += 2;
                     continue;
                 }
-                if bytes[i] == b'\n' {
+                if byte == b'\n' {
                     break;
                 }
                 i += 1;
@@ -244,10 +246,15 @@ pub fn lex_full_with_lookup(
         }
         if is_ident_start(b, profile.dollar_ident) {
             let start = i;
-            i += 1;
-            while i < bytes.len() && is_ident_continue(bytes[i], profile.dollar_ident) {
-                i += 1;
-            }
+            i = if profile.dollar_ident {
+                let mut j = i + 1;
+                while j < bytes.len() && is_ident_continue(bytes[j], true) {
+                    j += 1;
+                }
+                j
+            } else {
+                skip_ascii_ident_continue(bytes, i + 1)
+            };
             let text = &source[start..i];
             let kind = match lookup {
                 Some(table) => table.classify(profile, text),
@@ -262,7 +269,34 @@ pub fn lex_full_with_lookup(
             continue;
         }
         if b.is_ascii_punctuation() {
-            push_lex(&mut out, SyntaxKind::Punctuation, i, i + 1);
+            let span = Span::new(i, i + 1);
+            out.tokens.push(LexToken {
+                kind: SyntaxKind::Punctuation,
+                span,
+            });
+            match b {
+                b'{' => delim_stack.push((0, span)),
+                b'(' => delim_stack.push((1, span)),
+                b'[' => delim_stack.push((2, span)),
+                b'}' | b')' | b']' => {
+                    let group = match b {
+                        b'}' => 0u8,
+                        b')' => 1,
+                        _ => 2,
+                    };
+                    if delim_stack.last().is_some_and(|(open, _)| *open == group) {
+                        delim_stack.pop();
+                    } else {
+                        delim_diags.push(Diagnostic::new(
+                            span,
+                            "stray-delimiter",
+                            "Closing delimiter with no matching opener",
+                        ));
+                        delim_stack.pop();
+                    }
+                }
+                _ => {}
+            }
             i += 1;
             continue;
         }
@@ -274,69 +308,20 @@ pub fn lex_full_with_lookup(
             .unwrap_or(1);
         push_lex(&mut out, SyntaxKind::Identifier, start, i);
     }
-    check_delimiters(source, &mut out);
-    out
-}
-
-/// Bracket balance over the token stream.
-///
-/// The one structural claim the shared pipeline can make for every profiled
-/// language without modeling its grammar: a `{`, `(` or `[` that is never
-/// closed, or a closer with no opener, is broken in all of them. Strings and
-/// comments are single tokens by the time this runs, so a bracket character
-/// inside one cannot reach here.
-fn check_delimiters(source: &str, out: &mut Lexed) {
-    // `(group, opener span)`; a mismatched closer drops its opener so one
-    // mistake does not cascade into a diagnostic per remaining token.
-    let mut stack: Vec<(usize, Span)> = Vec::new();
-    let mut found: Vec<Diagnostic> = Vec::new();
-    for token in &out.tokens {
-        if token.kind != SyntaxKind::Punctuation {
-            continue;
-        }
-        let Some(text) = token.span.slice(source) else {
-            continue;
-        };
-        let Some((group, is_open)) = delimiter_role(text) else {
-            continue;
-        };
-        if is_open {
-            stack.push((group, token.span));
-            continue;
-        }
-        if stack.last().is_some_and(|(open, _)| *open == group) {
-            stack.pop();
-        } else {
-            found.push(Diagnostic::new(
-                token.span,
-                "stray-delimiter",
-                "Closing delimiter with no matching opener",
-            ));
-            stack.pop();
-        }
-    }
-    for (_, span) in stack {
-        found.push(Diagnostic::new(
+    for (_, span) in delim_stack {
+        delim_diags.push(Diagnostic::new(
             span,
             "unclosed-delimiter",
             "Delimiter opened here is never closed",
         ));
     }
-    found.sort_by_key(|diagnostic| diagnostic.span.start);
-    out.diagnostics.extend(found);
-}
-
-#[inline]
-fn delimiter_role(text: &str) -> Option<(usize, bool)> {
-    match text.as_bytes() {
-        b"{" => Some((0, true)),
-        b"(" => Some((1, true)),
-        b"[" => Some((2, true)),
-        b"}" => Some((0, false)),
-        b")" => Some((1, false)),
-        b"]" => Some((2, false)),
-        _ => None,
+    if !delim_diags.is_empty() {
+        if delim_diags.len() > 1 {
+            delim_diags.sort_by_key(|diagnostic| diagnostic.span.start);
+        }
+        out.diagnostics.extend(delim_diags);
     }
+    out
 }
 
 fn find_backtick_end(bytes: &[u8], mut i: usize) -> Option<usize> {

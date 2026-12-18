@@ -2,8 +2,8 @@
 
 use themoretheless_tokenizer_core::Span;
 
-use super::{Lexed, Parse, ParseDiagnostic, ParseOptions, SyntaxKind};
-use crate::parser::parse_spans_with;
+use super::{LexDiagnostic, LexToken, Lexed, Parse, ParseDiagnostic, ParseOptions, SyntaxKind};
+use crate::parser::{SemanticParseSink, parse_semantic_tokens_with};
 
 /// A high-level highlighting category derived from syntax and parser context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,18 +72,116 @@ pub fn tokenize(source: &str) -> SemanticTokenization {
 
 /// Tokenizes JSON/JSONC using structural parser context and explicit limits.
 ///
-/// Highlighting needs the parser's property and invalid-value spans and its
-/// diagnostics, not the AST, so the span-only parse mode skips value
-/// construction without changing the recovery path.
+/// Highlighting updates semantic token kinds directly during parsing without
+/// building an AST or intermediate span tables.
 #[must_use]
 pub fn tokenize_with(source: &str, options: ParseOptions) -> SemanticTokenization {
-    let parsed = parse_spans_with(source, options);
-    build_semantic_tokens(
-        &parsed.lexed,
-        &parsed.property_spans,
-        &parsed.invalid_value_spans,
-        parsed.diagnostics,
-    )
+    let (sink, diagnostics) = parse_semantic_tokens_with(source, options, SemanticSink::new);
+    SemanticTokenization {
+        tokens: sink.tokens,
+        diagnostics,
+    }
+}
+
+struct SemanticSink {
+    tokens: Vec<SemanticToken>,
+    invalid_identifiers: Vec<usize>,
+}
+
+impl SemanticSink {
+    fn new(lexed: &Lexed<'_>) -> Self {
+        let lex_tokens = lexed.tokens();
+        let lex_diagnostics = lexed.diagnostics();
+        let mut tokens = Vec::with_capacity(lex_tokens.len());
+        let mut invalid_identifiers = Vec::new();
+        if lex_diagnostics.is_empty() {
+            for token in lex_tokens {
+                let kind = if token.has_error() {
+                    SemanticKind::Invalid
+                } else {
+                    classify_base_kind(token.kind)
+                };
+                tokens.push(SemanticToken {
+                    kind,
+                    span: token.span,
+                });
+            }
+        } else {
+            let mut diagnostic_cursor = 0;
+            for (token_index, token) in lex_tokens.iter().enumerate() {
+                while lex_diagnostics
+                    .get(diagnostic_cursor)
+                    .is_some_and(|diagnostic| diagnostic.span.end <= token.span.start)
+                {
+                    diagnostic_cursor += 1;
+                }
+                let invalid = is_lexically_invalid(*token, &lex_diagnostics[diagnostic_cursor..]);
+                if invalid && token.kind == SyntaxKind::Identifier {
+                    invalid_identifiers.push(token_index);
+                }
+                let kind = if invalid {
+                    SemanticKind::Invalid
+                } else {
+                    classify_base_kind(token.kind)
+                };
+                tokens.push(SemanticToken {
+                    kind,
+                    span: token.span,
+                });
+            }
+        }
+        Self {
+            tokens,
+            invalid_identifiers,
+        }
+    }
+}
+
+impl SemanticParseSink for SemanticSink {
+    #[inline]
+    fn record_property(&mut self, token_index: usize, lex_token: LexToken) {
+        let semantic_token = &mut self.tokens[token_index];
+        match lex_token.kind {
+            SyntaxKind::String if semantic_token.kind == SemanticKind::String => {
+                semantic_token.kind = SemanticKind::Property;
+            }
+            SyntaxKind::Identifier
+                if !lex_token.has_error()
+                    && (self.invalid_identifiers.is_empty()
+                        || self
+                            .invalid_identifiers
+                            .binary_search(&token_index)
+                            .is_err()) =>
+            {
+                semantic_token.kind = SemanticKind::Property;
+            }
+            _ => {}
+        }
+    }
+
+    #[inline]
+    fn record_invalid_value(&mut self, token_index: usize, _span: Span) {
+        self.tokens[token_index].kind = SemanticKind::Invalid;
+    }
+
+    #[inline]
+    fn record_trailing_comma(&mut self, _span: Span) {}
+}
+
+#[inline]
+fn is_lexically_invalid(token: LexToken, remaining_diagnostics: &[LexDiagnostic]) -> bool {
+    token.has_error()
+        || remaining_diagnostics
+            .iter()
+            .take_while(|diagnostic| diagnostic.span.start < token.span.end)
+            .any(|diagnostic| {
+                diagnostic.span.start < token.span.end
+                    && token.span.start < diagnostic.span.end
+                    && !matches!(
+                        token.kind,
+                        SyntaxKind::LineComment | SyntaxKind::BlockComment | SyntaxKind::Bom
+                    )
+            })
 }
 
 /// Builds semantic tokens from an existing parse without reparsing.
@@ -157,18 +255,8 @@ fn build_semantic_tokens(
         {
             diagnostic_cursor += 1;
         }
-        let lexically_invalid = token.has_error()
-            || lexical_diagnostics[diagnostic_cursor..]
-                .iter()
-                .take_while(|diagnostic| diagnostic.span.start < token.span.end)
-                .any(|diagnostic| {
-                    diagnostic.span.start < token.span.end
-                        && token.span.start < diagnostic.span.end
-                        && !matches!(
-                            token.kind,
-                            SyntaxKind::LineComment | SyntaxKind::BlockComment | SyntaxKind::Bom
-                        )
-                });
+        let lexically_invalid =
+            is_lexically_invalid(*token, &lexical_diagnostics[diagnostic_cursor..]);
         let decoded_string_invalid =
             invalid_value_spans.get(invalid_value_cursor).copied() == Some(token.span);
         let kind = if lexically_invalid || decoded_string_invalid {
@@ -193,22 +281,25 @@ fn build_semantic_tokens(
 }
 
 #[inline(always)]
-fn classify_token(kind: SyntaxKind, next_property: Option<Span>, span: Span) -> SemanticKind {
+const fn classify_base_kind(kind: SyntaxKind) -> SemanticKind {
     match kind {
         SyntaxKind::Whitespace | SyntaxKind::Bom => SemanticKind::Whitespace,
         SyntaxKind::LineComment | SyntaxKind::BlockComment => SemanticKind::Comment,
         kind if kind.is_punctuation() => SemanticKind::Punctuation,
-        kind if next_property == Some(span)
-            && matches!(kind, SyntaxKind::String | SyntaxKind::Identifier) =>
-        {
-            SemanticKind::Property
-        }
         SyntaxKind::String => SemanticKind::String,
         SyntaxKind::Number => SemanticKind::Number,
         SyntaxKind::True | SyntaxKind::False => SemanticKind::Boolean,
         SyntaxKind::Null => SemanticKind::Null,
         SyntaxKind::Identifier | SyntaxKind::Error | _ => SemanticKind::Invalid,
     }
+}
+
+#[inline(always)]
+fn classify_token(kind: SyntaxKind, next_property: Option<Span>, span: Span) -> SemanticKind {
+    if next_property == Some(span) && matches!(kind, SyntaxKind::String | SyntaxKind::Identifier) {
+        return SemanticKind::Property;
+    }
+    classify_base_kind(kind)
 }
 
 #[cfg(test)]
@@ -384,5 +475,31 @@ mod tests {
         assert_eq!(significant(source), vec![(SemanticKind::Invalid, source)]);
         let truncated = tokenize_with(source, ParseOptions::strict().max_diagnostics(0));
         assert_eq!(truncated.tokens()[0].kind, SemanticKind::Invalid);
+    }
+
+    #[test]
+    fn span_only_tokenize_matches_ast_on_non_monotonic_lex_diagnostic_ends() {
+        use crate::parse_with;
+
+        let cases = [
+            "\"bad\\q\n{ foo: 1, bar: 'ok' }",
+            "\"\\x\" /* c */ { a: \"\\uD800\", \"\\uDFFF\": 2 }",
+            "\"unterminated\u{0001}escape\\q\n{ k1: [1,], k2: null }",
+        ];
+        let option_sets = [
+            ParseOptions::strict(),
+            ParseOptions::jsonc(),
+            ParseOptions::json5(),
+            ParseOptions::json5().max_diagnostics(2),
+        ];
+        for options in option_sets {
+            for source in cases {
+                assert_eq!(
+                    tokenize_with(source, options),
+                    semantic_tokens(&parse_with(source, options)),
+                    "{source:?} with {options:?}"
+                );
+            }
+        }
     }
 }

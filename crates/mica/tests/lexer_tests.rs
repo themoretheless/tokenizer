@@ -97,3 +97,47 @@ fn does_not_confuse_unit_suffix_with_identifier() {
         .collect();
     assert_eq!(durs, vec!["10ms"]);
 }
+
+#[test]
+fn swar_strings_preserve_multibyte_utf8_across_boundaries() {
+    for len in 0..=24 {
+        let pad = "a".repeat(len);
+        for ch in ["é", "€", "😀"] {
+            let plain = format!("\"{pad}{ch}\"");
+            let escaped = format!("\"\\n{pad}{ch}\"");
+            let interp_after = format!("\"${{x}}{pad}{ch}\"");
+            let interp_before = format!("\"{pad}{ch}${{x}}\"");
+            let raw_single = format!("r\"{pad}{ch}\"");
+            let raw_multi = format!("r\"\"\"{pad}{ch}\"\"\"");
+            let multi = format!("\"\"\"{pad}{ch}\"\"\"");
+            let unterminated_plain = format!("\"{pad}{ch}");
+            let unterminated_raw = format!("r\"{pad}{ch}");
+
+            for (src, expected_kind) in [
+                (&plain, TokenKind::String),
+                (&escaped, TokenKind::String),
+                (&raw_single, TokenKind::RawString),
+                (&raw_multi, TokenKind::RawMultilineString),
+                (&multi, TokenKind::MultilineString),
+                (&unterminated_plain, TokenKind::String),
+                (&unterminated_raw, TokenKind::RawString),
+            ] {
+                assert_lossless(src);
+                let res = lex(src);
+                assert_eq!(
+                    res.tokens.iter().map(|t| t.kind).collect::<Vec<_>>(),
+                    vec![expected_kind],
+                    "unexpected kinds for {src:?}"
+                );
+            }
+
+            for src in [&interp_after, &interp_before] {
+                assert_lossless(src);
+                let res = lex(src);
+                assert!(res.tokens.iter().any(|t| t.kind == TokenKind::StringStart));
+                assert!(res.tokens.iter().any(|t| t.kind == TokenKind::InterpStart));
+                assert!(res.tokens.iter().any(|t| t.kind == TokenKind::StringEnd));
+            }
+        }
+    }
+}

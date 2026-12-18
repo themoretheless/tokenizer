@@ -79,24 +79,20 @@ impl<'source> LineIndex<'source> {
         let mut cursor = 0;
 
         while cursor < bytes.len() {
-            match bytes[cursor] {
-                b'\r' => {
-                    line_ends.push(cursor);
-                    cursor += 1;
-                    if bytes.get(cursor) == Some(&b'\n') {
-                        cursor += 1;
-                    }
-                    line_starts.push(cursor);
-                }
-                b'\n' => {
-                    line_ends.push(cursor);
-                    cursor += 1;
-                    line_starts.push(cursor);
-                }
-                _ => {
-                    cursor += 1;
-                }
+            cursor = crate::scan::find_line_break(bytes, cursor);
+            if cursor >= bytes.len() {
+                break;
             }
+            line_ends.push(cursor);
+            if bytes[cursor] == b'\r' {
+                cursor += 1;
+                if bytes.get(cursor) == Some(&b'\n') {
+                    cursor += 1;
+                }
+            } else {
+                cursor += 1;
+            }
+            line_starts.push(cursor);
         }
         line_ends.push(source.len());
 
@@ -176,6 +172,16 @@ impl<'source> LineIndex<'source> {
                 }
             }
             ColumnEncoding::UnicodeScalars | ColumnEncoding::Utf16CodeUnits => {
+                if text.is_ascii() {
+                    let offset = start
+                        .checked_add(wanted)
+                        .ok_or(PositionError::ColumnOutOfBounds)?;
+                    return if offset <= end {
+                        Ok(offset)
+                    } else {
+                        Err(PositionError::ColumnOutOfBounds)
+                    };
+                }
                 let mut measured = 0;
                 for (relative, character) in text.char_indices() {
                     if measured == wanted {

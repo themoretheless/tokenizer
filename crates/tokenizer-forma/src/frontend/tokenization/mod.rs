@@ -1,5 +1,9 @@
 //! Forma lexical scanner with UTF-16 offset tracking and comment preservation.
 
+use themoretheless_tokenizer_core::scan::{
+    find_byte, skip_ascii_ident_continue, skip_ascii_whitespace,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub offset: usize,
@@ -22,42 +26,59 @@ pub(super) fn ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 pub(super) fn string_end(s: &str, start: usize, depth: usize) -> R<usize> {
+    string_end_with_ascii(s, start, depth).map(|(end, _)| end)
+}
+
+fn string_end_with_ascii(s: &str, start: usize, depth: usize) -> R<(usize, bool)> {
     if depth > 32 {
         return Err(Error {
             offset: start,
             message: "Превышен предел глубины разметки".into(),
         });
     }
-    let quote = s.as_bytes()[start];
+    let bytes = s.as_bytes();
+    let quote = bytes[start];
     let mut i = start + 1;
-    while i < s.len() {
-        let b = s.as_bytes()[i];
+    let mut is_ascii = true;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == quote {
+            return Ok((i + 1, is_ascii));
+        }
         if b == b'\\' {
             i += 1;
-            if i < s.len() {
-                i += s[i..].chars().next().unwrap().len_utf8()
+            if i < bytes.len() {
+                if bytes[i] < 0x80 {
+                    i += 1;
+                } else {
+                    is_ascii = false;
+                    i += s[i..].chars().next().unwrap().len_utf8();
+                }
             }
             continue;
         }
-        if b == quote {
-            return Ok(i + 1);
-        }
-        if s[i..].starts_with("${") {
+        if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
             i += 2;
             let mut nesting = 1;
-            while i < s.len() && nesting > 0 {
-                let c = s.as_bytes()[i];
+            while i < bytes.len() && nesting > 0 {
+                let c = bytes[i];
                 if c == b'\'' || c == b'"' {
-                    i = string_end(s, i, depth + 1)?;
+                    let (next, nested_ascii) = string_end_with_ascii(s, i, depth + 1)?;
+                    is_ascii &= nested_ascii;
+                    i = next;
                     continue;
                 }
                 if c == b'{' {
-                    nesting += 1
+                    nesting += 1;
+                } else if c == b'}' {
+                    nesting -= 1;
                 }
-                if c == b'}' {
-                    nesting -= 1
+                if c < 0x80 {
+                    i += 1;
+                } else {
+                    is_ascii = false;
+                    i += s[i..].chars().next().unwrap().len_utf8();
                 }
-                i += s[i..].chars().next().unwrap().len_utf8();
             }
             if nesting != 0 {
                 return Err(Error {
@@ -67,7 +88,12 @@ pub(super) fn string_end(s: &str, start: usize, depth: usize) -> R<usize> {
             }
             continue;
         }
-        i += s[i..].chars().next().unwrap().len_utf8();
+        if b < 0x80 {
+            i += 1;
+        } else {
+            is_ascii = false;
+            i += s[i..].chars().next().unwrap().len_utf8();
+        }
     }
     Err(Error {
         offset: start,
@@ -109,8 +135,14 @@ pub(crate) fn tokenize_borrowed(
     let mut utf16 = 0;
     while i < bytes.len() {
         let ws_start = i;
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'\x0b') {
-            i += 1;
+        while i < bytes.len() {
+            let next = skip_ascii_whitespace(bytes, i);
+            if next < bytes.len() && bytes[next] == b'\x0b' {
+                i = next + 1;
+                continue;
+            }
+            i = next;
+            break;
         }
         if i > ws_start {
             utf16 += i - ws_start;
@@ -122,12 +154,11 @@ pub(crate) fn tokenize_borrowed(
         let b0 = bytes[i];
         let mut skip = false;
         let mut comment = false;
+        let mut known_ascii = true;
         if b0.is_ascii_alphabetic() || b0 == b'_' {
             i += 1;
             loop {
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
+                i = skip_ascii_ident_continue(bytes, i);
                 if i + 1 < bytes.len()
                     && bytes[i] == b'.'
                     && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
@@ -164,10 +195,22 @@ pub(crate) fn tokenize_borrowed(
                     }
                 }
             }
-            for unit in [
-                "vmin", "vmax", "turn", "rem", "deg", "rad", "ms", "px", "em", "vw", "vh", "ch",
-                "fr", "s", "%", "*",
-            ] {
+            let units: &[&str] = match bytes.get(i) {
+                Some(b'v') => &["vmin", "vmax", "vw", "vh"],
+                Some(b't') => &["turn"],
+                Some(b'r') => &["rem", "rad"],
+                Some(b'd') => &["deg"],
+                Some(b'm') => &["ms"],
+                Some(b'p') => &["px"],
+                Some(b'e') => &["em"],
+                Some(b'c') => &["ch"],
+                Some(b'f') => &["fr"],
+                Some(b's') => &["s"],
+                Some(b'%') => &["%"],
+                Some(b'*') => &["*"],
+                _ => &[],
+            };
+            for unit in units {
                 if source[i..].starts_with(unit) {
                     let next = source[i + unit.len()..].chars().next();
                     if !next.is_some_and(|c| ident(c) || c == '.' || c == '(') {
@@ -177,26 +220,31 @@ pub(crate) fn tokenize_borrowed(
                 }
             }
         } else if b0 == b'\'' || b0 == b'"' {
-            i = string_end(source, i, 0)?;
+            let (next, ascii) = string_end_with_ascii(source, i, 0)?;
+            i = next;
+            known_ascii = ascii;
         } else if b0 == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            i = source[i..].find('\n').map_or(source.len(), |n| i + n);
+            i = find_byte(bytes, i + 2, b'\n');
             skip = true;
             comment = true;
+            known_ascii = false;
         } else if b0 == b'/' && bytes.get(i + 1) == Some(&b'*') {
             if let Some(end_offset) = source[i + 2..].find("*/") {
                 i += end_offset + 4;
                 skip = true;
                 comment = true;
+                known_ascii = false;
             } else {
                 i += 1;
             }
         } else if b0 == b'#' {
-            let end = source[i + 1..]
-                .bytes()
-                .take_while(|b| b.is_ascii_hexdigit())
-                .count();
-            if (3..=8).contains(&end) && !source[i + 1 + end..].chars().next().is_some_and(ident) {
-                i += 1 + end;
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
+                end += 1;
+            }
+            let hex_len = end - (i + 1);
+            if (3..=8).contains(&hex_len) && !source[end..].chars().next().is_some_and(ident) {
+                i = end;
             } else {
                 i += 1;
             }
@@ -246,6 +294,7 @@ pub(crate) fn tokenize_borrowed(
             ) {
                 i += 1;
             } else {
+                known_ascii = false;
                 let c = source[i..].chars().next().unwrap();
                 if c.is_whitespace() {
                     i += c.len_utf8();
@@ -262,7 +311,7 @@ pub(crate) fn tokenize_borrowed(
             }
         }
         let slice = &source[from..i];
-        let utf16_len = if slice.is_ascii() {
+        let utf16_len = if known_ascii || slice.is_ascii() {
             slice.len()
         } else {
             slice.encode_utf16().count()

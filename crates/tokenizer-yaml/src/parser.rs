@@ -203,29 +203,29 @@ impl ParseDiagnosticKind {
             ParseDiagnosticKind::TooManyDiagnostics => "too-many-parse-diagnostics",
         }
     }
+    #[must_use]
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            ParseDiagnosticKind::Lexical(kind) => kind.message(),
+            ParseDiagnosticKind::ExpectedValue => "expected a YAML value",
+            ParseDiagnosticKind::ExpectedMappingEnd => "expected end of mapping",
+            ParseDiagnosticKind::ExpectedSequenceEnd => "expected end of sequence",
+            ParseDiagnosticKind::ExpectedKey => "expected a YAML key",
+            ParseDiagnosticKind::InvalidKey => "invalid YAML key",
+            ParseDiagnosticKind::DuplicateKey => "duplicate YAML key",
+            ParseDiagnosticKind::NestingLimitExceeded => "YAML nesting depth limit exceeded",
+            ParseDiagnosticKind::InvalidAnchor => "invalid YAML anchor",
+            ParseDiagnosticKind::InvalidAlias => "invalid YAML alias",
+            ParseDiagnosticKind::InvalidTag => "invalid YAML tag",
+            ParseDiagnosticKind::InvalidDirective => "invalid YAML directive",
+            ParseDiagnosticKind::TooManyDiagnostics => "additional parse diagnostics were omitted",
+        }
+    }
 }
 
 impl fmt::Display for ParseDiagnosticKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ParseDiagnosticKind::Lexical(kind) => write!(f, "{kind}"),
-            ParseDiagnosticKind::ExpectedValue => write!(f, "expected a YAML value"),
-            ParseDiagnosticKind::ExpectedMappingEnd => write!(f, "expected end of mapping"),
-            ParseDiagnosticKind::ExpectedSequenceEnd => write!(f, "expected end of sequence"),
-            ParseDiagnosticKind::ExpectedKey => write!(f, "expected a YAML key"),
-            ParseDiagnosticKind::InvalidKey => write!(f, "invalid YAML key"),
-            ParseDiagnosticKind::DuplicateKey => write!(f, "duplicate YAML key"),
-            ParseDiagnosticKind::NestingLimitExceeded => {
-                write!(f, "YAML nesting depth limit exceeded")
-            }
-            ParseDiagnosticKind::InvalidAnchor => write!(f, "invalid YAML anchor"),
-            ParseDiagnosticKind::InvalidAlias => write!(f, "invalid YAML alias"),
-            ParseDiagnosticKind::InvalidTag => write!(f, "invalid YAML tag"),
-            ParseDiagnosticKind::InvalidDirective => write!(f, "invalid YAML directive"),
-            ParseDiagnosticKind::TooManyDiagnostics => {
-                write!(f, "additional parse diagnostics were omitted")
-            }
-        }
+        f.write_str(self.message())
     }
 }
 

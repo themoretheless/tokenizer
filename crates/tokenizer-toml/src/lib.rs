@@ -126,7 +126,7 @@ fn host_tokenization(parsed: &Parse<'_>) -> HostTokenization {
     for diagnostic in parsed_diags {
         diagnostics.push(HostDiagnostic {
             code: Cow::Borrowed(diagnostic.kind.code()),
-            message: Cow::Owned(diagnostic.kind.to_string()),
+            message: Cow::Borrowed(diagnostic.kind.message()),
             span: HostSpan::from(diagnostic.span),
             severity: Severity::Error,
         });

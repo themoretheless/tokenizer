@@ -139,13 +139,13 @@
 ### 4.3. Ускорение `tokenizer-json` и `tokenizer-core/src/scan.rs` без внешних зависимостей
 **Затрагиваемые модули:** `crates/tokenizer-json/src/`, `crates/tokenizer-core/src/scan.rs`.
 
-Частично выполнено (`1bbdc1e`). В [общих сканерах](crates/tokenizer-core/src/scan.rs) и [лексере JSON](crates/tokenizer-json/src/lexer.rs) есть SWAR. Тест `simd_scanners_match_scalar_reference` сравнивает общие сканеры со скалярной реализацией. NEON/AVX2 и проверка эквивалентности полных потоков токенов и диагностик остаются открытыми.
+Частично выполнено (`1bbdc1e` и текущие правки). В [общих сканерах](crates/tokenizer-core/src/scan.rs) реализованы безопасные 8-байтовые SWAR-примитивы (`skip_ascii_whitespace`, `skip_byte`, `find_byte`, `find_line_break`, `scan_plain_string`, `skip_ascii_ident_continue`, `plain_*_prefix`), проверенные тестом `simd_scanners_match_scalar_reference`. В [лексере JSON](crates/tokenizer-json/src/lexer.rs) добавлены гардированные `aarch64` NEON, runtime-диспетчеризуемые `x86_64` AVX2 (`is_x86_feature_detected!("avx2")`) и `x86_64` SSE2 + SWAR-сканеры (`plain_string_prefix`, `find_backslash`, `scan_whitespace`, а также SWAR-сканирование `scan_line_comment` / `scan_block_comment`) с тестами побайтовой эквивалентности токенов и диагностик (`simd_plain_string_prefix_and_backslash_match_scalar`, `swar_whitespace_matches_scalar_across_bytes_and_alignments`, `simd_and_swar_lex_matches_scalar_reference_tokens_and_diagnostics`, `swar_comment_scanning_handles_utf8_boundaries_stars_and_unterminated`). SIMD в `tokenizer-core` и плоское индексное AST в `tokenizer-json` (`Parsed`) остаются открытыми.
 
 Уточнение по NEON/AVX2: ядро объявляет `#![forbid(unsafe_code)]`
 ([lib.rs](crates/tokenizer-core/src/lib.rs)), а интринсики `core::arch` без `unsafe`-блока
-не вызываются (`std::simd` на beta недоступен). Пункт выполним только после явного решения
+не вызываются (`std::simd` на beta недоступен). Пункт для ядра выполним только после явного решения
 о сужении `forbid` для модуля сканеров; `tokenizer-json` такого запрета не имеет, поэтому
-SIMD в его лексере от этого решения не зависит. Плоское индексное AST в `tokenizer-json` не начато.
+SIMD в его лексере от этого решения не зависит. Плоское индексное AST в `tokenizer-json` (`Parsed`) не начато.
 
 - Применить SWAR (`u64`) и платформенные SIMD-интринсики (`aarch64` NEON / `x86_64` AVX2) со скалярным fallback для быстрого сканирования строк, escape-последовательностей и пробелов; зафиксировать инвариант побайтовой идентичности токенов и диагностик со скалярной реализацией.
 - Перевести узлы AST в `tokenizer-json` (`Parsed`) на плоское индексное хранение вместо разрозненных мелких аллокаций для ускорения `json::parse` и `json::tokenize` на малых и глубоко вложенных документах.

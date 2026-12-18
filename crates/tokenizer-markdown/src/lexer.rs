@@ -10,11 +10,28 @@
 //! (code spans, emphasis, links, raw tags) never cross a line break, which is
 //! also what keeps their scans from backtracking across the document.
 
-use themoretheless_tokenizer_core::Span;
+use themoretheless_tokenizer_core::{Span, scan};
 
 /// Inline nesting explored before a region collapses to text. Unbalanced
 /// brackets on one long line must not deepen the call stack.
 const MAX_INLINE_DEPTH: usize = 16;
+
+const INLINE_TRIGGER: [bool; 256] = {
+    let mut table = [false; 256];
+    table[b' ' as usize] = true;
+    table[b'\t' as usize] = true;
+    table[b'`' as usize] = true;
+    table[b'*' as usize] = true;
+    table[b'_' as usize] = true;
+    table[b'~' as usize] = true;
+    table[b'[' as usize] = true;
+    table[b']' as usize] = true;
+    table[b'(' as usize] = true;
+    table[b')' as usize] = true;
+    table[b'!' as usize] = true;
+    table[b'<' as usize] = true;
+    table
+};
 
 /// Exact lexical categories emitted by the Markdown lexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -188,7 +205,7 @@ pub fn lex(source: &str) -> Lexed<'_> {
         source,
         bytes: source.as_bytes(),
         pos: 0,
-        tokens: Vec::new(),
+        tokens: Vec::with_capacity((source.len() / 5).max(8)),
         depth: 0,
         open_fence: None,
         fence_token: None,
@@ -287,13 +304,16 @@ impl Lexer<'_> {
     }
 
     fn has(&self, start: usize, end: usize, byte: u8) -> bool {
-        self.bytes
-            .get(start..end)
-            .is_some_and(|slice| slice.contains(&byte))
+        let end = end.min(self.bytes.len());
+        start < end && scan::find_byte(&self.bytes[..end], start, byte) < end
     }
 
     /// UTF-8 width of the char starting at `i`; never straddles a boundary.
+    #[inline]
     fn char_len(&self, i: usize) -> usize {
+        if self.at(i) < 0x80 {
+            return 1;
+        }
         self.source
             .get(i..)
             .and_then(|slice| slice.chars().next())
@@ -325,12 +345,8 @@ impl Lexer<'_> {
     /// `(content_end, line_end)` for the line at `start`. The content excludes
     /// its line break, including a `\r\n` pair or a lone `\r`.
     fn line_bounds(&self, start: usize) -> (usize, usize) {
-        let mut i = start;
-        while i < self.bytes.len() && self.bytes[i] != b'\n' && self.bytes[i] != b'\r' {
-            i += 1;
-        }
-        let content_end = i;
-        let mut line_end = i;
+        let content_end = scan::find_line_break(self.bytes, start);
+        let mut line_end = content_end;
         if self.at(line_end) == b'\r' {
             line_end += 1;
             if self.at(line_end) == b'\n' {
@@ -931,7 +947,17 @@ impl Lexer<'_> {
                     (i, run) = self.apply_scan(run, i, to, scan);
                 }
                 _ => {
-                    i += self.char_len(i);
+                    if self.bytes[i] < 0x80 {
+                        i += 1;
+                        while i < to
+                            && self.bytes[i] < 0x80
+                            && !INLINE_TRIGGER[self.bytes[i] as usize]
+                        {
+                            i += 1;
+                        }
+                    } else {
+                        i += self.char_len(i);
+                    }
                 }
             }
         }
@@ -942,19 +968,21 @@ impl Lexer<'_> {
     /// A code span closes on the next backtick run of equal length, on this
     /// line only.
     fn code_span_end(&self, start: usize, to: usize) -> Option<usize> {
-        let open = self.run_end(start, b'`', to);
+        let limit = to.min(self.bytes.len());
+        let slice = &self.bytes[..limit];
+        let open = self.run_end(start, b'`', limit);
         let len = open - start;
         let mut i = open;
-        while i < to {
-            if self.at(i) == b'`' {
-                let end = self.run_end(i, b'`', to);
-                if end - i == len {
-                    return Some(end);
-                }
-                i = end;
-            } else {
-                i += 1;
+        while i < limit {
+            i = scan::find_byte(slice, i, b'`');
+            if i >= limit {
+                break;
             }
+            let end = self.run_end(i, b'`', limit);
+            if end - i == len {
+                return Some(end);
+            }
+            i = end;
         }
         None
     }
@@ -1088,14 +1116,12 @@ impl Lexer<'_> {
     }
 
     fn byte_close(&self, start: usize, to: usize, byte: u8) -> Option<usize> {
-        let mut i = start;
-        while i < to {
-            if self.at(i) == byte {
-                return Some(i);
-            }
-            i += self.char_len(i);
+        let limit = to.min(self.bytes.len());
+        if start >= limit {
+            return None;
         }
-        None
+        let pos = scan::find_byte(&self.bytes[..limit], start, byte);
+        (pos < limit).then_some(pos)
     }
 
     /// Autolink, email autolink, or inline raw tag. `Literal` means the `<` is

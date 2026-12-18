@@ -134,38 +134,34 @@ impl ParseDiagnosticKind {
             Self::TooManyDiagnostics => "too-many-diagnostics",
         }
     }
+    #[must_use]
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::Lexical(kind) => kind.message(),
+            Self::ExpectedKey => "expected a bare or quoted key",
+            Self::InvalidKey => "this token is not a valid TOML key",
+            Self::ExpectedEquals => "expected `=` after the key",
+            Self::ExpectedValue => "expected a TOML value",
+            Self::ExpectedHeaderEnd => "expected `]` to close the header",
+            Self::ExpectedArrayEnd => "expected `]` to close the array",
+            Self::ExpectedInlineTableEnd => "expected `}` to close the inline table",
+            Self::ExpectedCommaOrEnd => "expected a comma or the end of the container",
+            Self::ExpectedLineEnd => "expected a line break after the expression",
+            Self::DuplicateKey => "this key is already defined",
+            Self::CannotExtendValue => "a value cannot be extended by a key",
+            Self::CannotExtendInlineTable => {
+                "an inline table cannot be extended by additional keys"
+            }
+            Self::InvalidUnicodeScalar => "invalid Unicode scalar value in TOML string",
+            Self::NestingLimitExceeded => "TOML nesting limit exceeded",
+            Self::TooManyDiagnostics => "additional diagnostics were omitted",
+        }
+    }
 }
 
 impl fmt::Display for ParseDiagnosticKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Lexical(kind) => kind.fmt(formatter),
-            Self::ExpectedKey => formatter.write_str("expected a bare or quoted key"),
-            Self::InvalidKey => formatter.write_str("this token is not a valid TOML key"),
-            Self::ExpectedEquals => formatter.write_str("expected `=` after the key"),
-            Self::ExpectedValue => formatter.write_str("expected a TOML value"),
-            Self::ExpectedHeaderEnd => formatter.write_str("expected `]` to close the header"),
-            Self::ExpectedArrayEnd => formatter.write_str("expected `]` to close the array"),
-            Self::ExpectedInlineTableEnd => {
-                formatter.write_str("expected `}` to close the inline table")
-            }
-            Self::ExpectedCommaOrEnd => {
-                formatter.write_str("expected a comma or the end of the container")
-            }
-            Self::ExpectedLineEnd => {
-                formatter.write_str("expected a line break after the expression")
-            }
-            Self::DuplicateKey => formatter.write_str("this key is already defined"),
-            Self::CannotExtendValue => formatter.write_str("a value cannot be extended by a key"),
-            Self::CannotExtendInlineTable => {
-                formatter.write_str("an inline table cannot be extended by additional keys")
-            }
-            Self::InvalidUnicodeScalar => {
-                formatter.write_str("invalid Unicode scalar value in TOML string")
-            }
-            Self::NestingLimitExceeded => formatter.write_str("TOML nesting limit exceeded"),
-            Self::TooManyDiagnostics => formatter.write_str("additional diagnostics were omitted"),
-        }
+        formatter.write_str(self.message())
     }
 }
 

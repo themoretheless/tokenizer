@@ -98,6 +98,11 @@ const fn swar_eq_byte(word: u64, byte: u8) -> u64 {
 }
 
 #[inline(always)]
+const fn swar_lt_byte(word: u64, limit: u8) -> u64 {
+    word.wrapping_sub(SWAR_LO * limit as u64) & !word & SWAR_HI
+}
+
+#[inline(always)]
 const fn swar_ascii_range(word: u64, lo: u8, hi: u8) -> u64 {
     let ascii = !word & SWAR_HI;
     let w = word & 0x7F7F_7F7F_7F7F_7F7F;
@@ -131,6 +136,29 @@ pub fn skip_ascii_whitespace(bytes: &[u8], mut i: usize) -> usize {
 #[inline]
 fn skip_ascii_whitespace_scalar(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// Returns the byte offset of the first `needle` byte at or after `i`, or `bytes.len()`.
+#[inline]
+#[must_use]
+pub fn find_byte(bytes: &[u8], mut i: usize, needle: u8) -> usize {
+    while i + 8 <= bytes.len() {
+        let word = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+        let stop = swar_eq_byte(word, needle);
+        if stop != 0 {
+            return i + (stop.trailing_zeros() as usize >> 3);
+        }
+        i += 8;
+    }
+    find_byte_scalar(bytes, i, needle)
+}
+
+#[inline]
+fn find_byte_scalar(bytes: &[u8], mut i: usize, needle: u8) -> usize {
+    while i < bytes.len() && bytes[i] != needle {
         i += 1;
     }
     i
@@ -224,6 +252,86 @@ fn skip_ascii_ident_continue_scalar(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
+/// Advances `i` past contiguous occurrences of `byte`.
+#[inline]
+#[must_use]
+pub fn skip_byte(bytes: &[u8], mut i: usize, byte: u8) -> usize {
+    while i + 8 <= bytes.len() {
+        let word = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+        let stop = swar_eq_byte(word, byte) ^ SWAR_HI;
+        if stop != 0 {
+            return i + (stop.trailing_zeros() as usize >> 3);
+        }
+        i += 8;
+    }
+    skip_byte_scalar(bytes, i, byte)
+}
+
+#[inline]
+fn skip_byte_scalar(bytes: &[u8], mut i: usize, byte: u8) -> usize {
+    while i < bytes.len() && bytes[i] == byte {
+        i += 1;
+    }
+    i
+}
+
+/// Returns a SWAR-accelerated prefix length of `bytes` whose bytes are all
+/// `>= 0x20` and `!= 0x7F` (safe for comment bodies); any trailing `< 8` bytes
+/// remain for the caller's scalar tail.
+#[inline]
+#[must_use]
+pub fn plain_printable_prefix(bytes: &[u8]) -> usize {
+    let mut cursor = 0;
+    while cursor + 8 <= bytes.len() {
+        let word = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
+        let stop = swar_lt_byte(word, 0x20) | swar_eq_byte(word, 0x7F);
+        if stop != 0 {
+            return cursor + (stop.trailing_zeros() >> 3) as usize;
+        }
+        cursor += 8;
+    }
+    cursor
+}
+
+/// Returns a SWAR-accelerated prefix length of `bytes` before any `'"'`,
+/// `'\\'`, C0 control (`< 0x20`), or `0x7F`; any trailing `< 8` bytes remain for
+/// the caller's scalar tail.
+#[inline]
+#[must_use]
+pub fn plain_double_quoted_prefix(bytes: &[u8]) -> usize {
+    let mut cursor = 0;
+    while cursor + 8 <= bytes.len() {
+        let word = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
+        let stop = swar_eq_byte(word, b'"')
+            | swar_eq_byte(word, b'\\')
+            | swar_lt_byte(word, 0x20)
+            | swar_eq_byte(word, 0x7F);
+        if stop != 0 {
+            return cursor + (stop.trailing_zeros() >> 3) as usize;
+        }
+        cursor += 8;
+    }
+    cursor
+}
+
+/// Returns a SWAR-accelerated prefix length of `bytes` before any `'\''`,
+/// C0 control (`< 0x20`), or `0x7F`; any trailing `< 8` bytes remain for the
+/// caller's scalar tail.
+#[inline]
+#[must_use]
+pub fn plain_single_quoted_prefix(bytes: &[u8]) -> usize {
+    let mut cursor = 0;
+    while cursor + 8 <= bytes.len() {
+        let word = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
+        let stop = swar_eq_byte(word, b'\'') | swar_lt_byte(word, 0x20) | swar_eq_byte(word, 0x7F);
+        if stop != 0 {
+            return cursor + (stop.trailing_zeros() >> 3) as usize;
+        }
+        cursor += 8;
+    }
+    cursor
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +414,17 @@ mod tests {
                 }
             }
 
+            for offset in 0..=len {
+                let mut buf = comment.clone();
+                buf.push(b'<');
+                buf.extend_from_slice(b"after");
+                assert_eq!(
+                    find_byte(&buf, offset, b'<'),
+                    find_byte_scalar(&buf, offset, b'<'),
+                    "find_byte mismatch len={len} offset={offset}"
+                );
+            }
+
             for quote in *b"\"'" {
                 for term in [quote, b'\\', b'\n', b'\r'] {
                     let mut buf = vec![b's'; len];
@@ -352,11 +471,76 @@ mod tests {
                 scan_plain_string_scalar(&sbuf, 0, b'"'),
                 "string byte {b:#04x}"
             );
+            let mut bbuf = vec![b'x'; 64];
+            bbuf[33] = b;
+            assert_eq!(
+                find_byte(&bbuf, 0, b),
+                find_byte_scalar(&bbuf, 0, b),
+                "find_byte {b:#04x}"
+            );
         }
 
         // Verify control byte 0x0B (\v) is NOT skipped as ascii whitespace.
         let vtab = b"   \x0B   ";
         assert_eq!(skip_ascii_whitespace(vtab, 0), 3);
         assert_eq!(skip_ascii_whitespace_scalar(vtab, 0), 3);
+
+        // Verify skip_byte, plain_printable_prefix, plain_double_quoted_prefix, and
+        // plain_single_quoted_prefix match scalar references across lengths and bytes.
+        let printable_scalar = |bytes: &[u8]| -> usize {
+            bytes
+                .iter()
+                .position(|&b| b < 0x20 || b == 0x7F)
+                .unwrap_or(bytes.len())
+        };
+        let dq_scalar = |bytes: &[u8]| -> usize {
+            bytes
+                .iter()
+                .position(|&b| b == b'"' || b == b'\\' || b < 0x20 || b == 0x7F)
+                .unwrap_or(bytes.len())
+        };
+        let sq_scalar = |bytes: &[u8]| -> usize {
+            bytes
+                .iter()
+                .position(|&b| b == b'\'' || b < 0x20 || b == 0x7F)
+                .unwrap_or(bytes.len())
+        };
+
+        for len in 0..=128 {
+            let mut sp = vec![b' '; len];
+            sp.push(b'x');
+            for offset in 0..=len {
+                assert_eq!(
+                    skip_byte(&sp, offset, b' '),
+                    skip_byte_scalar(&sp, offset, b' '),
+                    "skip_byte mismatch len={len} offset={offset}"
+                );
+            }
+            for b in 0u8..=255 {
+                let mut buf = vec![b'a'; len];
+                buf.push(b);
+                buf.extend_from_slice(b"tail");
+                let p = plain_printable_prefix(&buf);
+                let sp_idx = printable_scalar(&buf);
+                assert!(p <= sp_idx);
+                if p < buf.len().saturating_sub(7) {
+                    assert_eq!(p, sp_idx, "printable prefix len={len} b={b:#04x}");
+                }
+
+                let dq = plain_double_quoted_prefix(&buf);
+                let sdq_idx = dq_scalar(&buf);
+                assert!(dq <= sdq_idx);
+                if dq < buf.len().saturating_sub(7) {
+                    assert_eq!(dq, sdq_idx, "dq prefix len={len} b={b:#04x}");
+                }
+
+                let sq = plain_single_quoted_prefix(&buf);
+                let ssq_idx = sq_scalar(&buf);
+                assert!(sq <= ssq_idx);
+                if sq < buf.len().saturating_sub(7) {
+                    assert_eq!(sq, ssq_idx, "sq prefix len={len} b={b:#04x}");
+                }
+            }
+        }
     }
 }
