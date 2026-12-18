@@ -18,7 +18,11 @@ pub fn find_close_tag(source: &str, from: usize, name: &str) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut i = from;
     while i + 1 < bytes.len() {
-        if bytes[i] == b'<' && bytes[i + 1] == b'/' {
+        i = crate::scan::find_byte(bytes, i, b'<');
+        if i + 1 >= bytes.len() {
+            break;
+        }
+        if bytes[i + 1] == b'/' {
             let ns = i + 2;
             let mut ne = ns;
             while ne < bytes.len()
@@ -159,12 +163,20 @@ pub fn lex_markup(source: &str, flavor: MarkupFlavor) -> MLexed {
         if bytes[i..].starts_with(b"<!--") {
             let start = i;
             i += 4;
-            while i + 2 < bytes.len() && !bytes[i..].starts_with(b"-->") {
+            let mut closed = false;
+            while i + 2 < bytes.len() {
+                i = crate::scan::find_byte(bytes, i, b'-');
+                if i + 2 >= bytes.len() {
+                    break;
+                }
+                if bytes[i + 1] == b'-' && bytes[i + 2] == b'>' {
+                    i += 3;
+                    closed = true;
+                    break;
+                }
                 i += 1;
             }
-            if i + 2 < bytes.len() {
-                i += 3;
-            } else {
+            if !closed {
                 i = bytes.len();
                 out.diagnostics.push(Diagnostic::new(
                     Span::new(start, i),
@@ -180,9 +192,7 @@ pub fn lex_markup(source: &str, flavor: MarkupFlavor) -> MLexed {
             let start = i;
             i += 1;
             if i < bytes.len() && (bytes[i] == b'!' || bytes[i] == b'?') {
-                while i < bytes.len() && bytes[i] != b'>' {
-                    i += 1;
-                }
+                i = crate::scan::find_byte(bytes, i + 1, b'>');
                 if i < bytes.len() {
                     i += 1;
                 }
@@ -208,10 +218,7 @@ pub fn lex_markup(source: &str, flavor: MarkupFlavor) -> MLexed {
             while i < bytes.len() && bytes[i] != b'>' {
                 if bytes[i] == b'"' || bytes[i] == b'\'' {
                     let q = bytes[i];
-                    i += 1;
-                    while i < bytes.len() && bytes[i] != q {
-                        i += 1;
-                    }
+                    i = crate::scan::find_byte(bytes, i + 1, q);
                     if i < bytes.len() {
                         i += 1;
                     }
@@ -228,10 +235,7 @@ pub fn lex_markup(source: &str, flavor: MarkupFlavor) -> MLexed {
                 match find_close_tag(source, body_start, raw_text_name) {
                     Some(close) => {
                         push_mtoken(&mut out, MarkupTok::Text, body_start, close);
-                        i = close;
-                        while i < bytes.len() && bytes[i] != b'>' {
-                            i += 1;
-                        }
+                        i = crate::scan::find_byte(bytes, close, b'>');
                         if i < bytes.len() {
                             i += 1;
                         }
@@ -247,9 +251,7 @@ pub fn lex_markup(source: &str, flavor: MarkupFlavor) -> MLexed {
         }
 
         let start = i;
-        while i < bytes.len() && bytes[i] != b'<' {
-            i += 1;
-        }
+        i = crate::scan::find_byte(bytes, i + 1, b'<');
         push_mtoken(&mut out, MarkupTok::Text, start, i);
     }
     out

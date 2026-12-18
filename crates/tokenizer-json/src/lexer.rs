@@ -169,11 +169,9 @@ impl LexDiagnosticKind {
             Self::TooManyDiagnostics => "too-many-lex-diagnostics",
         }
     }
-}
-
-impl fmt::Display for LexDiagnosticKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let message = match self {
+    #[must_use]
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
             Self::UnexpectedCharacter => "unexpected character in JSON",
             Self::UnexpectedToken => "unexpected token in JSON",
             Self::InvalidEscape => "invalid JSON string escape",
@@ -200,8 +198,13 @@ impl fmt::Display for LexDiagnosticKind {
             Self::InputLimitExceeded => "the configured JSON input byte limit was exceeded",
             Self::TokenLimitExceeded => "the configured JSON token limit was exceeded",
             Self::TooManyDiagnostics => "additional lexical diagnostics were omitted",
-        };
-        formatter.write_str(message)
+        }
+    }
+}
+
+impl fmt::Display for LexDiagnosticKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message())
     }
 }
 
@@ -430,7 +433,11 @@ pub fn lex_with(source: &str, options: LexerOptions) -> Lexed<'_> {
         source,
         options,
         cursor: 0,
-        tokens: Vec::with_capacity((source.len() / 4).min(options.max_tokens)),
+        tokens: if source.is_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity((source.len() / 3 + 1).min(options.max_tokens))
+        },
         diagnostics: Vec::new(),
         diagnostics_truncated: false,
         truncated: false,
@@ -449,22 +456,32 @@ struct Lexer<'source> {
 }
 
 impl<'source> Lexer<'source> {
-    fn run(mut self) -> Lexed<'source> {
-        while self.cursor < self.source.len() {
-            if self.tokens.len() >= self.options.max_tokens {
+    fn run(self) -> Lexed<'source> {
+        let check_limit = self.source.len() > self.options.max_tokens;
+        match (self.options.json5, check_limit) {
+            (false, false) => self.run_mode::<false, false>(),
+            (false, true) => self.run_mode::<false, true>(),
+            (true, false) => self.run_mode::<true, false>(),
+            (true, true) => self.run_mode::<true, true>(),
+        }
+    }
+
+    fn run_mode<const JSON5: bool, const CHECK_LIMIT: bool>(mut self) -> Lexed<'source> {
+        let bytes = self.source.as_bytes();
+        while self.cursor < bytes.len() {
+            if CHECK_LIMIT && self.tokens.len() >= self.options.max_tokens {
                 let start = self.cursor;
-                self.cursor = self.source.len();
-                self.push(SyntaxKind::Error, start, self.cursor);
+                self.cursor = bytes.len();
                 // The cover token must read as an error: the host facade uses
                 // that flag to recognise an already-capped stream and skips a
                 // second truncation and a duplicate limit diagnostic.
-                self.mark_last_error();
+                self.push_with_flags(SyntaxKind::Error, start, self.cursor, TokenFlags::HAS_ERROR);
                 self.problem(LexDiagnosticKind::TokenLimitExceeded, start, self.cursor);
                 self.truncated = true;
                 break;
             }
             let start = self.cursor;
-            let byte = self.bytes()[start];
+            let byte = bytes[start];
             match byte {
                 b' ' | b'\t' | b'\r' | b'\n' => self.scan_whitespace(start),
                 b'{' => self.single(SyntaxKind::LeftBrace),
@@ -473,16 +490,16 @@ impl<'source> Lexer<'source> {
                 b']' => self.single(SyntaxKind::RightBracket),
                 b',' => self.single(SyntaxKind::Comma),
                 b':' => self.single(SyntaxKind::Colon),
-                b'"' => self.scan_string(start),
-                b'\'' if self.options.json5 => self.scan_string(start),
-                b'/' if self.bytes().get(start + 1) == Some(&b'/') => self.scan_line_comment(start),
-                b'/' if self.bytes().get(start + 1) == Some(&b'*') => {
-                    self.scan_block_comment(start)
+                b'"' => self.scan_string::<JSON5>(start),
+                b'\'' if JSON5 => self.scan_string::<JSON5>(start),
+                b'/' if bytes.get(start + 1) == Some(&b'/') => self.scan_line_comment(start),
+                b'/' if bytes.get(start + 1) == Some(&b'*') => self.scan_block_comment(start),
+                b'-' | b'0'..=b'9' => self.scan_number::<JSON5>(start),
+                b'+' | b'.' if JSON5 => self.scan_json5_number(start),
+                b't' | b'f' | b'n' | b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                    self.scan_word::<JSON5>(start)
                 }
-                b'-' | b'0'..=b'9' => self.scan_number(start),
-                b'+' | b'.' if self.options.json5 => self.scan_json5_number(start),
-                b't' | b'f' | b'n' | b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.scan_word(start),
-                b'$' if self.options.json5 => self.scan_word(start),
+                b'$' if JSON5 => self.scan_word::<JSON5>(start),
                 _ if start == 0 && self.source[start..].starts_with('\u{feff}') => {
                     self.cursor += '\u{feff}'.len_utf8();
                     self.push(SyntaxKind::Bom, start, self.cursor);
@@ -507,27 +524,49 @@ impl<'source> Lexer<'source> {
         }
     }
 
+    #[inline(always)]
     fn bytes(&self) -> &[u8] {
         self.source.as_bytes()
     }
 
+    #[inline(always)]
     fn single(&mut self, kind: SyntaxKind) {
         let start = self.cursor;
         self.cursor += 1;
         self.push(kind, start, self.cursor);
     }
 
+    #[inline]
     fn scan_whitespace(&mut self, start: usize) {
         let bytes = self.source.as_bytes();
         let mut cursor = start + 1;
-        while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t' | b'\r' | b'\n') {
+        if cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t' | b'\r' | b'\n') {
             cursor += 1;
+            while cursor + 8 <= bytes.len() {
+                let window: [u8; 8] = bytes[cursor..cursor + 8].try_into().unwrap();
+                let word = u64::from_le_bytes(window);
+                let ws = swar_byte_eq_exact(word, b' ')
+                    | swar_byte_eq_exact(word, b'\t')
+                    | swar_byte_eq_exact(word, b'\r')
+                    | swar_byte_eq_exact(word, b'\n');
+                let stop = ws ^ SWAR_HIGHS;
+                if stop != 0 {
+                    cursor += (stop.trailing_zeros() >> 3) as usize;
+                    self.cursor = cursor;
+                    self.push(SyntaxKind::Whitespace, start, cursor);
+                    return;
+                }
+                cursor += 8;
+            }
+            while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t' | b'\r' | b'\n') {
+                cursor += 1;
+            }
         }
         self.cursor = cursor;
         self.push(SyntaxKind::Whitespace, start, cursor);
     }
 
-    fn scan_string(&mut self, start: usize) {
+    fn scan_string<const JSON5: bool>(&mut self, start: usize) {
         let source = self.source;
         let bytes = source.as_bytes();
         let quote = bytes[start];
@@ -535,8 +574,8 @@ impl<'source> Lexer<'source> {
         let mut escaped = false;
         self.cursor += 1;
         while self.cursor < bytes.len() {
-            // Ordinary string content is scanned eight bytes at a time; only
-            // the closing quote, a backslash, and C0 controls stop the skip.
+            // Ordinary string content is scanned in wide chunks; only the
+            // closing quote, a backslash, and C0 controls stop the skip.
             self.cursor += plain_string_prefix(&bytes[self.cursor..], quote);
             let Some(&byte) = bytes.get(self.cursor) else {
                 break;
@@ -544,20 +583,21 @@ impl<'source> Lexer<'source> {
             match byte {
                 b'\\' => {
                     escaped = true;
-                    valid &= self.scan_escape();
+                    valid &= self.scan_escape::<JSON5>();
                 }
                 byte if byte == quote => {
                     self.cursor += 1;
-                    self.push(SyntaxKind::String, start, self.cursor);
+                    let mut flags = TokenFlags::default();
                     if escaped {
-                        self.mark_last_flag(TokenFlags::HAS_ESCAPE);
+                        flags.0 |= TokenFlags::HAS_ESCAPE.0;
                     }
                     if quote == b'\'' {
-                        self.mark_last_flag(TokenFlags::SINGLE_QUOTED);
+                        flags.0 |= TokenFlags::SINGLE_QUOTED.0;
                     }
                     if !valid {
-                        self.mark_last_error();
+                        flags.0 |= TokenFlags::HAS_ERROR.0;
                     }
+                    self.push_with_flags(SyntaxKind::String, start, self.cursor, flags);
                     return;
                 }
                 b'\r' | b'\n' => {
@@ -568,11 +608,11 @@ impl<'source> Lexer<'source> {
                         control_end,
                     );
                     self.problem(LexDiagnosticKind::UnterminatedString, start, self.cursor);
-                    self.push(SyntaxKind::String, start, self.cursor);
+                    let mut flags = TokenFlags::HAS_ERROR;
                     if escaped {
-                        self.mark_last_flag(TokenFlags::HAS_ESCAPE);
+                        flags.0 |= TokenFlags::HAS_ESCAPE.0;
                     }
-                    self.mark_last_error();
+                    self.push_with_flags(SyntaxKind::String, start, self.cursor, flags);
                     return;
                 }
                 0x00..=0x1f => {
@@ -596,14 +636,14 @@ impl<'source> Lexer<'source> {
             start,
             self.source.len(),
         );
-        self.push(SyntaxKind::String, start, self.cursor);
+        let mut flags = TokenFlags::HAS_ERROR;
         if escaped {
-            self.mark_last_flag(TokenFlags::HAS_ESCAPE);
+            flags.0 |= TokenFlags::HAS_ESCAPE.0;
         }
-        self.mark_last_error();
+        self.push_with_flags(SyntaxKind::String, start, self.cursor, flags);
     }
 
-    fn scan_escape(&mut self) -> bool {
+    fn scan_escape<const JSON5: bool>(&mut self) -> bool {
         let start = self.cursor;
         self.cursor += 1;
         let Some(&escaped) = self.bytes().get(self.cursor) else {
@@ -615,11 +655,11 @@ impl<'source> Lexer<'source> {
                 self.cursor += 1;
                 true
             }
-            b'\'' | b'v' if self.options.json5 => {
+            b'\'' | b'v' if JSON5 => {
                 self.cursor += 1;
                 true
             }
-            b'0' if self.options.json5 => {
+            b'0' if JSON5 => {
                 self.cursor += 1;
                 // JSON5 allows `\0` only when a decimal digit does not follow;
                 // `\01` would be an octal escape the grammar does not have.
@@ -634,7 +674,7 @@ impl<'source> Lexer<'source> {
                     true
                 }
             }
-            b'x' if self.options.json5 => {
+            b'x' if JSON5 => {
                 self.cursor += 1;
                 let digits_start = self.cursor;
                 let end = digits_start + 2;
@@ -665,7 +705,7 @@ impl<'source> Lexer<'source> {
                 self.problem(LexDiagnosticKind::InvalidEscape, start, self.cursor);
                 false
             }
-            b'u' if self.options.json5 && self.bytes().get(self.cursor + 1) == Some(&b'{') => {
+            b'u' if JSON5 && self.bytes().get(self.cursor + 1) == Some(&b'{') => {
                 self.cursor += 1;
                 self.scan_braced_unicode_escape(start)
             }
@@ -696,7 +736,7 @@ impl<'source> Lexer<'source> {
             }
             b'\r' | b'\n' => {
                 let end = line_break_end(self.bytes(), self.cursor);
-                if self.options.json5 {
+                if JSON5 {
                     self.cursor = end;
                     return true;
                 }
@@ -712,11 +752,7 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_line_comment(&mut self, start: usize) {
-        self.cursor += 2;
-        while self.cursor < self.source.len() && !matches!(self.bytes()[self.cursor], b'\r' | b'\n')
-        {
-            self.cursor = next_boundary(self.source, self.cursor);
-        }
+        self.cursor = find_line_break(self.source.as_bytes(), start + 2);
         self.push(SyntaxKind::LineComment, start, self.cursor);
         if !self.options.allow_comments {
             self.problem(LexDiagnosticKind::CommentsNotAllowed, start, self.cursor);
@@ -724,11 +760,14 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_block_comment(&mut self, start: usize) {
+        let bytes = self.source.as_bytes();
         self.cursor += 2;
-        while self.cursor < self.source.len() {
-            if self.bytes().get(self.cursor) == Some(&b'*')
-                && self.bytes().get(self.cursor + 1) == Some(&b'/')
-            {
+        while self.cursor + 1 < bytes.len() {
+            self.cursor = find_byte(bytes, self.cursor, b'*');
+            if self.cursor + 1 >= bytes.len() {
+                break;
+            }
+            if bytes[self.cursor + 1] == b'/' {
                 self.cursor += 2;
                 self.push(SyntaxKind::BlockComment, start, self.cursor);
                 if !self.options.allow_comments {
@@ -736,8 +775,9 @@ impl<'source> Lexer<'source> {
                 }
                 return;
             }
-            self.cursor = next_boundary(self.source, self.cursor);
+            self.cursor += 1;
         }
+        self.cursor = bytes.len();
         self.push(SyntaxKind::BlockComment, start, self.cursor);
         if !self.options.allow_comments {
             self.problem(LexDiagnosticKind::CommentsNotAllowed, start, self.cursor);
@@ -865,8 +905,8 @@ impl<'source> Lexer<'source> {
         }
     }
 
-    fn scan_number(&mut self, start: usize) {
-        if self.options.json5 {
+    fn scan_number<const JSON5: bool>(&mut self, start: usize) {
+        if JSON5 {
             self.scan_json5_number(start);
             return;
         }
@@ -929,15 +969,16 @@ impl<'source> Lexer<'source> {
         }
         let end = cursor;
         self.cursor = end;
-        self.push(SyntaxKind::Number, start, end);
         if let Some((kind, err_start, err_end)) = issue {
             let err_end = if kind == NumberIssue::MissingInteger {
                 end.max(start + 1)
             } else {
                 err_end
             };
-            self.mark_last_error();
+            self.push_with_flags(SyntaxKind::Number, start, end, TokenFlags::HAS_ERROR);
             self.problem(LexDiagnosticKind::InvalidNumber(kind), err_start, err_end);
+        } else {
+            self.push(SyntaxKind::Number, start, end);
         }
     }
 
@@ -973,15 +1014,49 @@ impl<'source> Lexer<'source> {
         true
     }
 
-    fn scan_word(&mut self, start: usize) {
-        self.cursor = self.word_end(start);
-        let text = &self.source[start..self.cursor];
-        if self.options.json5 {
+    fn scan_word<const JSON5: bool>(&mut self, start: usize) {
+        if !JSON5 {
+            let bytes = self.source.as_bytes();
+            match bytes[start] {
+                b't' if start + 4 <= bytes.len()
+                    && bytes[start..start + 4] == *b"true"
+                    && (start + 4 == bytes.len() || !WORD_BYTE[bytes[start + 4] as usize]) =>
+                {
+                    self.cursor = start + 4;
+                    self.push(SyntaxKind::True, start, self.cursor);
+                    return;
+                }
+                b'f' if start + 5 <= bytes.len()
+                    && bytes[start..start + 5] == *b"false"
+                    && (start + 5 == bytes.len() || !WORD_BYTE[bytes[start + 5] as usize]) =>
+                {
+                    self.cursor = start + 5;
+                    self.push(SyntaxKind::False, start, self.cursor);
+                    return;
+                }
+                b'n' if start + 4 <= bytes.len()
+                    && bytes[start..start + 4] == *b"null"
+                    && (start + 4 == bytes.len() || !WORD_BYTE[bytes[start + 4] as usize]) =>
+                {
+                    self.cursor = start + 4;
+                    self.push(SyntaxKind::Null, start, self.cursor);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.cursor = self.word_end::<JSON5>(start);
+        if JSON5 {
+            let text = &self.source[start..self.cursor];
             match text {
                 "true" | "false" | "null" => {}
                 "Infinity" | "NaN" => {
-                    self.push(SyntaxKind::Number, start, self.cursor);
-                    self.mark_last_flag(TokenFlags::JSON5_NUMBER);
+                    self.push_with_flags(
+                        SyntaxKind::Number,
+                        start,
+                        self.cursor,
+                        TokenFlags::JSON5_NUMBER,
+                    );
                     return;
                 }
                 _ => {
@@ -1006,8 +1081,8 @@ impl<'source> Lexer<'source> {
 
     /// End of a bare word. JSON5 keys may hold `$` and any non-ASCII letter, so
     /// the scan widens to `char` boundaries only in that mode.
-    fn word_end(&self, start: usize) -> usize {
-        if !self.options.json5 {
+    fn word_end<const JSON5: bool>(&self, start: usize) -> usize {
+        if !JSON5 {
             let bytes = self.source.as_bytes();
             let mut cursor = start + 1;
             while cursor < bytes.len() && WORD_BYTE[bytes[cursor] as usize] {
@@ -1039,14 +1114,20 @@ impl<'source> Lexer<'source> {
         self.problem(LexDiagnosticKind::UnexpectedCharacter, start, self.cursor);
     }
 
+    #[inline(always)]
     fn push(&mut self, kind: SyntaxKind, start: usize, end: usize) {
+        self.push_with_flags(kind, start, end, TokenFlags::default());
+    }
+
+    #[inline(always)]
+    fn push_with_flags(&mut self, kind: SyntaxKind, start: usize, end: usize, flags: TokenFlags) {
         debug_assert!(start < end);
         debug_assert!(self.source.is_char_boundary(start));
         debug_assert!(self.source.is_char_boundary(end));
         self.tokens.push(LexToken {
             kind,
             span: Span::new(start, end),
-            flags: TokenFlags::default(),
+            flags,
         });
     }
 
@@ -1126,6 +1207,12 @@ static WORD_BYTE: [bool; 256] = {
 const SWAR_ONES: u64 = 0x0101_0101_0101_0101;
 const SWAR_HIGHS: u64 = 0x8080_8080_8080_8080;
 
+#[inline(always)]
+const fn swar_byte_eq_exact(word: u64, byte: u8) -> u64 {
+    let x = word ^ (SWAR_ONES * (byte as u64));
+    !(((x & 0x7F7F_7F7F_7F7F_7F7F).wrapping_add(0x7F7F_7F7F_7F7F_7F7F)) | x) & SWAR_HIGHS
+}
+
 /// Marks every byte lane of `word` equal to `needle`.
 ///
 /// Subtraction borrows across lanes, so a lane directly after a match can be
@@ -1143,12 +1230,121 @@ const fn swar_byte_lt(word: u64, limit: u8) -> u64 {
     word.wrapping_sub(SWAR_ONES * limit as u64) & !word & SWAR_HIGHS
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn plain_string_prefix_avx2(bytes: &[u8], quote: u8) -> (usize, bool) {
+    use core::arch::x86_64::*;
+    let mut cursor = 0;
+    // SAFETY: `cursor + 32 <= bytes.len()` guarantees 32 readable bytes at `bytes.as_ptr().add(cursor)`,
+    // and callers enter only after verifying AVX2 support at runtime.
+    unsafe {
+        let vquote = _mm256_set1_epi8(quote as i8);
+        let vbackslash = _mm256_set1_epi8(b'\\' as i8);
+        let vctrl_max = _mm256_set1_epi8(0x1f);
+        while cursor + 32 <= bytes.len() {
+            let v = _mm256_loadu_si256(bytes.as_ptr().add(cursor).cast());
+            let m1 = _mm256_cmpeq_epi8(v, vquote);
+            let m2 = _mm256_cmpeq_epi8(v, vbackslash);
+            let m3 = _mm256_cmpeq_epi8(_mm256_min_epu8(v, vctrl_max), v);
+            let combined = _mm256_or_si256(_mm256_or_si256(m1, m2), m3);
+            let mask = _mm256_movemask_epi8(combined) as u32;
+            if mask != 0 {
+                return (cursor + mask.trailing_zeros() as usize, true);
+            }
+            cursor += 32;
+        }
+    }
+    (cursor, false)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn find_backslash_avx2(bytes: &[u8], mut cursor: usize) -> (usize, bool) {
+    use core::arch::x86_64::*;
+    // SAFETY: `cursor + 32 <= bytes.len()` guarantees 32 readable bytes at `bytes.as_ptr().add(cursor)`,
+    // and callers enter only after verifying AVX2 support at runtime.
+    unsafe {
+        let vbackslash = _mm256_set1_epi8(b'\\' as i8);
+        while cursor + 32 <= bytes.len() {
+            let v = _mm256_loadu_si256(bytes.as_ptr().add(cursor).cast());
+            let mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, vbackslash)) as u32;
+            if mask != 0 {
+                return (cursor + mask.trailing_zeros() as usize, true);
+            }
+            cursor += 32;
+        }
+    }
+    (cursor, false)
+}
+
 /// Counts leading bytes in `bytes` that are ordinary string content: neither
 /// `quote`, nor `\`, nor a C0 control byte. Bytes inside multi-byte sequences
 /// are ordinary content too.
 #[inline]
 fn plain_string_prefix(bytes: &[u8], quote: u8) -> usize {
     let mut cursor = 0;
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if bytes.len() >= 16 {
+        use core::arch::aarch64::*;
+        let vquote = unsafe { vdupq_n_u8(quote) };
+        let vbackslash = unsafe { vdupq_n_u8(b'\\') };
+        let vctrl = unsafe { vdupq_n_u8(0x20) };
+        while cursor + 16 <= bytes.len() {
+            // SAFETY: `cursor + 16 <= bytes.len()` ensures 16 readable bytes at `bytes.as_ptr().add(cursor)`.
+            let bits = unsafe {
+                let v = vld1q_u8(bytes.as_ptr().add(cursor));
+                let m1 = vceqq_u8(v, vquote);
+                let m2 = vceqq_u8(v, vbackslash);
+                let m3 = vcltq_u8(v, vctrl);
+                let mask = vorrq_u8(vorrq_u8(m1, m2), m3);
+                let packed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(mask));
+                vget_lane_u64::<0>(vreinterpret_u64_u8(packed))
+            };
+            if bits != 0 {
+                return cursor + (bits.trailing_zeros() >> 2) as usize;
+            }
+            cursor += 16;
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability was just checked via `is_x86_feature_detected!("avx2")`.
+        let (pos, hit) = unsafe { plain_string_prefix_avx2(bytes, quote) };
+        if hit {
+            return pos;
+        }
+        cursor = pos;
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if bytes.len() - cursor >= 16 {
+        use core::arch::x86_64::*;
+        // SAFETY: SSE2 is architecturally guaranteed on `x86_64`, and `cursor + 16 <= bytes.len()`
+        // guarantees 16 readable bytes at `bytes.as_ptr().add(cursor)`.
+        unsafe {
+            let vquote = _mm_set1_epi8(quote as i8);
+            let vbackslash = _mm_set1_epi8(b'\\' as i8);
+            let vctrl_max = _mm_set1_epi8(0x1f);
+            while cursor + 16 <= bytes.len() {
+                let v = _mm_loadu_si128(bytes.as_ptr().add(cursor).cast());
+                let m1 = _mm_cmpeq_epi8(v, vquote);
+                let m2 = _mm_cmpeq_epi8(v, vbackslash);
+                let m3 = _mm_cmpeq_epi8(_mm_min_epu8(v, vctrl_max), v);
+                let mask = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(m1, m2), m3));
+                if mask != 0 {
+                    return cursor + mask.trailing_zeros() as usize;
+                }
+                cursor += 16;
+            }
+        }
+    }
+
     while cursor + 8 <= bytes.len() {
         let window: [u8; 8] = bytes[cursor..cursor + 8]
             .try_into()
@@ -1159,6 +1355,101 @@ fn plain_string_prefix(bytes: &[u8], quote: u8) -> usize {
             return cursor + (stop.trailing_zeros() / 8) as usize;
         }
         cursor += 8;
+    }
+    cursor
+}
+
+/// Returns the byte index of the first `b'\\'` at or after `cursor`, or `bytes.len()`.
+#[inline]
+pub(crate) fn find_backslash(bytes: &[u8], mut cursor: usize) -> usize {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if cursor + 16 <= bytes.len() {
+        use core::arch::aarch64::*;
+        let vbackslash = unsafe { vdupq_n_u8(b'\\') };
+        while cursor + 16 <= bytes.len() {
+            // SAFETY: `cursor + 16 <= bytes.len()` ensures 16 readable bytes at `bytes.as_ptr().add(cursor)`.
+            let bits = unsafe {
+                let v = vld1q_u8(bytes.as_ptr().add(cursor));
+                let mask = vceqq_u8(v, vbackslash);
+                let packed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(mask));
+                vget_lane_u64::<0>(vreinterpret_u64_u8(packed))
+            };
+            if bits != 0 {
+                return cursor + (bits.trailing_zeros() >> 2) as usize;
+            }
+            cursor += 16;
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if bytes.len().saturating_sub(cursor) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability was just checked via `is_x86_feature_detected!("avx2")`.
+        let (pos, hit) = unsafe { find_backslash_avx2(bytes, cursor) };
+        if hit {
+            return pos;
+        }
+        cursor = pos;
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if cursor + 16 <= bytes.len() {
+        use core::arch::x86_64::*;
+        // SAFETY: SSE2 is architecturally guaranteed on `x86_64`, and `cursor + 16 <= bytes.len()`
+        // guarantees 16 readable bytes at `bytes.as_ptr().add(cursor)`.
+        unsafe {
+            let vbackslash = _mm_set1_epi8(b'\\' as i8);
+            while cursor + 16 <= bytes.len() {
+                let v = _mm_loadu_si128(bytes.as_ptr().add(cursor).cast());
+                let mask = _mm_movemask_epi8(_mm_cmpeq_epi8(v, vbackslash));
+                if mask != 0 {
+                    return cursor + mask.trailing_zeros() as usize;
+                }
+                cursor += 16;
+            }
+        }
+    }
+
+    find_byte(bytes, cursor, b'\\')
+}
+
+/// Returns the byte offset of the first `needle` byte at or after `cursor`, or `bytes.len()`.
+#[inline]
+fn find_byte(bytes: &[u8], mut cursor: usize, needle: u8) -> usize {
+    while cursor + 8 <= bytes.len() {
+        let window: [u8; 8] = bytes[cursor..cursor + 8].try_into().unwrap();
+        let word = u64::from_le_bytes(window);
+        let stop = swar_byte_eq_exact(word, needle);
+        if stop != 0 {
+            return cursor + (stop.trailing_zeros() >> 3) as usize;
+        }
+        cursor += 8;
+    }
+
+    while cursor < bytes.len() && bytes[cursor] != needle {
+        cursor += 1;
+    }
+    cursor
+}
+
+/// Returns the byte offset of the first `'\n'` or `'\r'` at or after `cursor`, or `bytes.len()`.
+#[inline]
+fn find_line_break(bytes: &[u8], mut cursor: usize) -> usize {
+    while cursor + 8 <= bytes.len() {
+        let window: [u8; 8] = bytes[cursor..cursor + 8].try_into().unwrap();
+        let word = u64::from_le_bytes(window);
+        let stop = swar_byte_eq_exact(word, b'\n') | swar_byte_eq_exact(word, b'\r');
+        if stop != 0 {
+            return cursor + (stop.trailing_zeros() >> 3) as usize;
+        }
+        cursor += 8;
+    }
+
+    while cursor < bytes.len() && !matches!(bytes[cursor], b'\n' | b'\r') {
+        cursor += 1;
     }
     cursor
 }
@@ -1458,6 +1749,67 @@ mod tests {
     }
 
     #[test]
+    fn simd_plain_string_prefix_and_backslash_match_scalar() {
+        fn scalar_prefix(bytes: &[u8], quote: u8) -> usize {
+            bytes
+                .iter()
+                .position(|&b| b == quote || b == b'\\' || b < 0x20)
+                .unwrap_or(bytes.len())
+        }
+
+        for len in 0..=128 {
+            for quote in *b"\"'" {
+                for term in [quote, b'\\', b'\n', b'\r', 0x00, 0x1f] {
+                    let mut buf = vec![b'x'; len];
+                    buf.push(term);
+                    buf.extend_from_slice(b"tail");
+                    for offset in 0..=len {
+                        let slice = &buf[offset..];
+                        let got = plain_string_prefix(slice, quote);
+                        let expected = scalar_prefix(slice, quote);
+                        assert!(
+                            got <= expected && slice.len() - got < 8 || got == expected,
+                            "prefix mismatch len={len} offset={offset} term={term} got={got} expected={expected}"
+                        );
+                        if expected + 8 <= slice.len() {
+                            assert_eq!(got, expected);
+                        }
+                    }
+                }
+            }
+
+            let mut bs_buf = vec![b'a'; len];
+            bs_buf.push(b'\\');
+            bs_buf.extend_from_slice(b"after");
+            for offset in 0..=bs_buf.len() {
+                let expected = bs_buf[offset..]
+                    .iter()
+                    .position(|&b| b == b'\\')
+                    .map_or(bs_buf.len(), |p| offset + p);
+                assert_eq!(find_backslash(&bs_buf, offset), expected);
+            }
+        }
+
+        for b in 0u8..=255 {
+            let mut buf = vec![b'a'; 64];
+            buf[35] = b;
+            let got = plain_string_prefix(&buf, b'"');
+            let expected = scalar_prefix(&buf, b'"');
+            if expected <= 56 {
+                assert_eq!(got, expected, "byte {b:#04x}");
+            }
+
+            let mut wide = vec![b'a'; 96];
+            wide[35] = b;
+            let got_wide = plain_string_prefix(&wide, b'"');
+            let expected_wide = scalar_prefix(&wide, b'"');
+            if expected_wide <= 88 {
+                assert_eq!(got_wide, expected_wide, "wide byte {b:#04x}");
+            }
+        }
+    }
+
+    #[test]
     fn input_limit_short_circuits_as_one_lossless_error_token() {
         let source = "{\"large\":true}";
         let limited = lex_with(source, LexerOptions::strict().max_input_bytes(4));
@@ -1468,5 +1820,223 @@ mod tests {
             limited.diagnostics()[0].kind,
             LexDiagnosticKind::InputLimitExceeded
         );
+    }
+
+    #[test]
+    fn swar_whitespace_matches_scalar_across_bytes_and_alignments() {
+        fn is_json_ws(b: u8) -> bool {
+            matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+        }
+
+        for len in 1..=36 {
+            for &ws in b" \t\r\n" {
+                let mut prefix = String::with_capacity(len + 4);
+                for i in 0..len {
+                    prefix.push(match i % 4 {
+                        0 => ws as char,
+                        1 => ' ',
+                        2 => '\t',
+                        _ => '\n',
+                    });
+                }
+                for next in (0u8..=127).map(char::from).chain(['é', '€', '😀']) {
+                    let mut source = prefix.clone();
+                    source.push(next);
+                    if !source.ends_with("0") && next.is_ascii_digit() {
+                        source.push('0');
+                    }
+                    let lexed = lex_with(&source, LexerOptions::strict());
+                    assert_lossless(&source, &lexed);
+                    let expected_ws_end = source
+                        .as_bytes()
+                        .iter()
+                        .position(|&b| !is_json_ws(b))
+                        .unwrap_or(source.len());
+                    assert_eq!(lexed.tokens()[0].kind, SyntaxKind::Whitespace);
+                    assert_eq!(
+                        lexed.tokens()[0].span,
+                        Span::new(0, expected_ws_end),
+                        "whitespace len={len} ws={ws:?} next={next:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn simd_and_swar_lex_matches_scalar_reference_tokens_and_diagnostics() {
+        fn scalar_string_end(bytes: &[u8], start: usize, quote: u8) -> (usize, bool, bool) {
+            let mut cursor = start + 1;
+            let mut valid = true;
+            let mut escaped = false;
+            while cursor < bytes.len() {
+                let b = bytes[cursor];
+                if b == b'\\' {
+                    escaped = true;
+                    cursor += 1;
+                    if let Some(&esc) = bytes.get(cursor) {
+                        match esc {
+                            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' | b'\''
+                            | b'v' => {
+                                cursor += 1;
+                            }
+                            b'u' => {
+                                cursor += 1;
+                                if bytes
+                                    .get(cursor..cursor + 4)
+                                    .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+                                {
+                                    cursor += 4;
+                                } else {
+                                    valid = false;
+                                }
+                            }
+                            _ => {
+                                valid = false;
+                                cursor = skip_utf8_character(bytes, cursor);
+                            }
+                        }
+                    } else {
+                        valid = false;
+                    }
+                } else if b == quote {
+                    return (cursor + 1, valid, escaped);
+                } else if b < 0x20 {
+                    valid = false;
+                    cursor += 1;
+                } else {
+                    cursor += 1;
+                }
+            }
+            (bytes.len(), false, escaped)
+        }
+
+        let mut mixed = String::new();
+        for len in 0..=36 {
+            let pad = "a".repeat(len);
+            mixed.push_str(&" ".repeat((len % 19) + 1));
+            mixed.push('"');
+            mixed.push_str(&pad);
+            mixed.push_str("😀\\n\\\"\\q\\u0041");
+            mixed.push('"');
+            mixed.push(',');
+            mixed.push_str("/* ");
+            mixed.push_str(&pad);
+            mixed.push_str(" */");
+            mixed.push('\'');
+            mixed.push_str(&pad);
+            mixed.push_str("€'");
+            mixed.push(',');
+            mixed.push('"');
+            mixed.push_str(&pad);
+            mixed.push('\x07');
+            mixed.push_str("é\"");
+        }
+        // Unterminated trailing string crossing an 8/16-byte boundary.
+        mixed.push_str(&" ".repeat(17));
+        mixed.push('"');
+        mixed.push_str(&"z".repeat(21));
+        mixed.push('😀');
+
+        let bytes = mixed.as_bytes();
+        let lexed = lex_with(&mixed, LexerOptions::json5());
+        assert_lossless(&mixed, &lexed);
+
+        for token in lexed.tokens() {
+            if token.kind == SyntaxKind::String {
+                let quote = bytes[token.span.start];
+                let (exp_end, exp_valid, exp_escaped) =
+                    scalar_string_end(bytes, token.span.start, quote);
+                assert_eq!(
+                    token.span.end, exp_end,
+                    "string span mismatch at {:?}",
+                    token
+                );
+                assert_eq!(
+                    token.has_error(),
+                    !exp_valid,
+                    "string error flag at {:?}",
+                    token
+                );
+                assert_eq!(
+                    token.flags.contains(TokenFlags::HAS_ESCAPE),
+                    exp_escaped,
+                    "escape flag at {:?}",
+                    token
+                );
+            } else if token.kind == SyntaxKind::Whitespace {
+                assert!(
+                    bytes[token.span.range()]
+                        .iter()
+                        .all(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                );
+                if let Some(&after) = bytes.get(token.span.end) {
+                    assert!(!matches!(after, b' ' | b'\t' | b'\r' | b'\n'));
+                }
+            }
+        }
+        assert!(
+            lexed
+                .diagnostics()
+                .iter()
+                .any(|d| d.kind == LexDiagnosticKind::UnescapedControlCharacter)
+        );
+        assert!(
+            lexed
+                .diagnostics()
+                .iter()
+                .any(|d| d.kind == LexDiagnosticKind::InvalidEscape)
+        );
+        assert!(
+            lexed
+                .diagnostics()
+                .iter()
+                .any(|d| d.kind == LexDiagnosticKind::UnterminatedString)
+        );
+    }
+
+    #[test]
+    fn swar_comment_scanning_handles_utf8_boundaries_stars_and_unterminated() {
+        let pad = "x".repeat(35);
+        let cases = [
+            format!("//{pad} Привет 😀\n1"),
+            format!("//{pad}\r\n2"),
+            format!("//{pad} trailing"),
+            format!("/*{pad} * ** 😀 */3"),
+            format!("/* * /* inner {pad} * */4"),
+            format!("/*{pad} ends with *"),
+            format!("/*{pad} unterminated 😀"),
+            "/*/".to_owned(),
+            "/**/".to_owned(),
+        ];
+
+        for source in cases {
+            let strict = lex_with(&source, LexerOptions::strict());
+            assert_lossless(&source, &strict);
+            assert!(
+                strict
+                    .diagnostics()
+                    .iter()
+                    .any(|d| d.kind == LexDiagnosticKind::CommentsNotAllowed),
+                "expected CommentsNotAllowed on {source:?}"
+            );
+
+            let jsonc = lex_with(&source, LexerOptions::jsonc());
+            assert_lossless(&source, &jsonc);
+            let is_unterminated = source.starts_with("/*") && !source[2..].contains("*/");
+            if is_unterminated {
+                assert_eq!(
+                    jsonc
+                        .diagnostics()
+                        .iter()
+                        .map(|d| d.kind)
+                        .collect::<Vec<_>>(),
+                    vec![LexDiagnosticKind::UnterminatedBlockComment],
+                    "{source:?}"
+                );
+            } else {
+                assert!(jsonc.diagnostics().is_empty(), "{source:?}");
+            }
+        }
     }
 }

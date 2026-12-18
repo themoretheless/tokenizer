@@ -85,7 +85,7 @@ impl HostLanguage for JsonHost {
             .iter()
             .map(|diagnostic| HostDiagnostic {
                 code: Cow::Borrowed(diagnostic.kind.code()),
-                message: Cow::Owned(diagnostic.kind.to_string()),
+                message: Cow::Borrowed(diagnostic.kind.message()),
                 span: diagnostic.span.into(),
                 severity: Severity::Error,
             })
@@ -121,7 +121,7 @@ impl HostLanguage for JsonHost {
             .iter()
             .map(|diagnostic| HostDiagnostic {
                 code: Cow::Borrowed(diagnostic.kind.code()),
-                message: Cow::Owned(diagnostic.kind.to_string()),
+                message: Cow::Borrowed(diagnostic.kind.message()),
                 span: diagnostic.span.into(),
                 severity: Severity::Error,
             })
@@ -273,7 +273,7 @@ fn push_diagnostics(parsed: &Parse<'_>, offset: usize, out: &mut Vec<HostDiagnos
     for diagnostic in parsed.diagnostics() {
         out.push(HostDiagnostic {
             code: Cow::Borrowed(diagnostic.kind.code()),
-            message: Cow::Owned(diagnostic.kind.to_string()),
+            message: Cow::Borrowed(diagnostic.kind.message()),
             span: HostSpan::from(shift(diagnostic.span, offset)),
             severity: Severity::Error,
         });
@@ -379,7 +379,7 @@ fn jsonl_diagnostics(document: &crate::Jsonl<'_>) -> Vec<HostDiagnostic> {
     for diagnostic in document.diagnostics() {
         diagnostics.push(HostDiagnostic {
             code: Cow::Borrowed(diagnostic.kind.code()),
-            message: Cow::Owned(diagnostic.kind.to_string()),
+            message: Cow::Borrowed(diagnostic.kind.message()),
             span: HostSpan::from(diagnostic.span),
             severity: Severity::Error,
         });
@@ -438,27 +438,46 @@ fn jsonl_tokenization(
     // The record loop can stop early or skip records once the diagnostic budget
     // is spent, which leaves holes in the stream; the lossless contract wants
     // every byte covered, so each hole becomes one `error` token.
-    let mut covered: Vec<HostToken> = Vec::with_capacity(tokens.len());
     let mut cursor = 0_usize;
     let mut holey = false;
-    for token in tokens.drain(..) {
+    for token in &tokens {
         if token.span.start > cursor {
             holey = true;
+            break;
+        }
+        cursor = cursor.max(token.span.end);
+    }
+    if holey {
+        let mut covered: Vec<HostToken> = Vec::with_capacity(tokens.len() + 1);
+        let mut fill_cursor = 0_usize;
+        for token in tokens.drain(..) {
+            if token.span.start > fill_cursor {
+                covered.push(HostToken {
+                    kind: Cow::Borrowed("error"),
+                    span: HostSpan {
+                        start: fill_cursor,
+                        end: token.span.start,
+                    },
+                    error: true,
+                });
+            }
+            fill_cursor = fill_cursor.max(token.span.end);
+            covered.push(token);
+        }
+        if fill_cursor < source.len() {
             covered.push(HostToken {
                 kind: Cow::Borrowed("error"),
                 span: HostSpan {
-                    start: cursor,
-                    end: token.span.start,
+                    start: fill_cursor,
+                    end: source.len(),
                 },
                 error: true,
             });
         }
-        cursor = cursor.max(token.span.end);
-        covered.push(token);
-    }
-    if cursor < source.len() {
+        tokens = covered;
+    } else if cursor < source.len() {
         holey = true;
-        covered.push(HostToken {
+        tokens.push(HostToken {
             kind: Cow::Borrowed("error"),
             span: HostSpan {
                 start: cursor,
@@ -467,7 +486,6 @@ fn jsonl_tokenization(
             error: true,
         });
     }
-    tokens = covered;
 
     // A lexer limit inside a record covers the rest of that line. Extend
     // that single marker to include all unparsed records in the document.

@@ -195,7 +195,11 @@ pub fn lex(source: &str) -> LexResult {
         src: source,
         bytes: source.as_bytes(),
         pos: 0,
-        tokens: Vec::new(),
+        tokens: if source.is_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(source.len() / 4 + 1)
+        },
         diagnostics: Vec::new(),
         modes: vec![LexMode::Normal],
         last_sig_was_match: false,
@@ -236,10 +240,13 @@ impl<'a> Lexer<'a> {
         true
     }
 
+    #[inline(always)]
     fn push(&mut self, kind: TokenKind, start: usize, end: usize) {
         if end > start {
             if !kind.is_trivia() {
                 self.last_sig_was_match = kind == TokenKind::Ident
+                    && matches!(end - start, 5 | 7)
+                    && self.bytes[start] == b'm'
                     && matches!(&self.src[start..end], "match" | "matches");
             }
             self.tokens.push(Token {
@@ -280,13 +287,7 @@ impl<'a> Lexer<'a> {
                 }
                 b'#' if self.is_hash_comment_start() => {
                     let start = self.pos;
-                    self.pos += 1;
-                    while let Some(c) = self.peek() {
-                        if c == b'\n' || c == b'\r' {
-                            break;
-                        }
-                        self.pos += 1;
-                    }
+                    self.pos = find_line_break(self.bytes, self.pos + 1);
                     self.push(TokenKind::LineComment, start, self.pos);
                 }
                 b'#' => {
@@ -299,13 +300,7 @@ impl<'a> Lexer<'a> {
                     && (self.pos == 0 || self.bytes[self.pos - 1] != b':') =>
                 {
                     let start = self.pos;
-                    self.pos += 2;
-                    while let Some(c) = self.peek() {
-                        if c == b'\n' || c == b'\r' {
-                            break;
-                        }
-                        self.pos += 1;
-                    }
+                    self.pos = find_line_break(self.bytes, self.pos + 2);
                     self.push(TokenKind::LineComment, start, self.pos);
                 }
                 b'/' if self.peek_at(1) == Some(b'*') => {
@@ -546,8 +541,12 @@ impl<'a> Lexer<'a> {
                 closed = true;
                 break;
             }
-            let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
-            self.pos += ch.len_utf8();
+            if self.bytes[self.pos] < 0x80 {
+                self.pos += 1;
+            } else {
+                let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
+                self.pos += ch.len_utf8();
+            }
         }
         self.push(TokenKind::BlockComment, start, self.pos);
         if !closed {
@@ -570,8 +569,12 @@ impl<'a> Lexer<'a> {
             if b == b'\\' {
                 self.pos += 1;
                 if self.pos < self.bytes.len() {
-                    let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
-                    self.pos += ch.len_utf8();
+                    if self.bytes[self.pos] < 0x80 {
+                        self.pos += 1;
+                    } else {
+                        let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
+                        self.pos += ch.len_utf8();
+                    }
                 }
                 continue;
             }
@@ -580,8 +583,12 @@ impl<'a> Lexer<'a> {
                 closed = true;
                 break;
             }
-            let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
-            self.pos += ch.len_utf8();
+            if b < 0x80 {
+                self.pos += 1;
+            } else {
+                let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
+                self.pos += ch.len_utf8();
+            }
         }
         self.push(TokenKind::RegexLit, start, self.pos);
         if !closed {
@@ -606,8 +613,12 @@ impl<'a> Lexer<'a> {
             if b == b'\n' || b == b'\r' {
                 break;
             }
-            let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
-            self.pos += ch.len_utf8();
+            if b < 0x80 {
+                self.pos += 1;
+            } else {
+                let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
+                self.pos += ch.len_utf8();
+            }
         }
         self.push(TokenKind::Bytes, start, self.pos);
         if !closed {
@@ -683,11 +694,20 @@ impl<'a> Lexer<'a> {
     fn lex_ident(&mut self) {
         let start = self.pos;
         while self.pos < self.bytes.len() {
-            let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
-            if is_ident_continue_char(ch) {
-                self.pos += ch.len_utf8();
+            let b = self.bytes[self.pos];
+            if b < 0x80 {
+                if b.is_ascii_alphanumeric() || b == b'_' {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
             } else {
-                break;
+                let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
+                if is_ident_continue_char(ch) {
+                    self.pos += ch.len_utf8();
+                } else {
+                    break;
+                }
             }
         }
         let text = &self.src[start..self.pos];
@@ -864,16 +884,24 @@ impl<'a> Lexer<'a> {
         self.pos += 1 + delim.len();
         let mut closed = false;
         while self.pos < self.bytes.len() {
+            self.pos += plain_raw_string_prefix(&self.bytes[self.pos..], multiline);
+            if self.pos >= self.bytes.len() {
+                break;
+            }
             if self.starts_with(delim) {
                 self.pos += delim.len();
                 closed = true;
                 break;
             }
-            if !multiline && (self.bytes[self.pos] == b'\n' || self.bytes[self.pos] == b'\r') {
+            let b = self.bytes[self.pos];
+            if !multiline && (b == b'\n' || b == b'\r') {
                 break;
             }
-            let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
-            self.pos += ch.len_utf8();
+            if b < 0x80 {
+                self.pos += 1;
+            } else {
+                self.pos = skip_utf8_char(self.bytes, self.pos);
+            }
         }
         let kind = if multiline {
             TokenKind::RawMultilineString
@@ -914,21 +942,34 @@ impl<'a> Lexer<'a> {
 
         let mut scan = self.pos;
         let mut has_interp = false;
+        let mut saw_escape = false;
+        let mut closed = false;
         while scan < self.bytes.len() {
+            scan += plain_string_prefix(&self.bytes[scan..], true);
+            if scan >= self.bytes.len() {
+                break;
+            }
             if multiline && self.bytes[scan..].starts_with(b"\"\"\"") {
+                closed = true;
                 break;
             }
             if !multiline && self.bytes[scan] == b'"' {
+                closed = true;
                 break;
             }
-            if !multiline && (self.bytes[scan] == b'\n' || self.bytes[scan] == b'\r') {
+            let b = self.bytes[scan];
+            if !multiline && (b == b'\n' || b == b'\r') {
                 break;
             }
-            if self.bytes[scan] == b'\\' {
+            if b == b'\\' {
+                saw_escape = true;
                 scan += 1;
                 if scan < self.bytes.len() {
-                    let ch = self.src[scan..].chars().next().unwrap_or('\0');
-                    scan += ch.len_utf8();
+                    if self.bytes[scan] < 0x80 {
+                        scan += 1;
+                    } else {
+                        scan = skip_utf8_char(self.bytes, scan);
+                    }
                 }
                 continue;
             }
@@ -936,12 +977,20 @@ impl<'a> Lexer<'a> {
                 has_interp = true;
                 break;
             }
-            let ch = self.src[scan..].chars().next().unwrap_or('\0');
-            scan += ch.len_utf8();
+            if b < 0x80 {
+                scan += 1;
+            } else {
+                scan = skip_utf8_char(self.bytes, scan);
+            }
         }
 
         if !has_interp {
-            let closed = self.scan_string_segment(multiline);
+            let closed = if saw_escape {
+                self.scan_string_segment(multiline)
+            } else {
+                self.pos = scan;
+                closed
+            };
             if closed {
                 self.pos += delim_len;
             } else {
@@ -967,6 +1016,10 @@ impl<'a> Lexer<'a> {
         let delim: &[u8] = if multiline { b"\"\"\"" } else { b"\"" };
         let part_start = self.pos;
         while self.pos < self.bytes.len() {
+            self.pos += plain_string_prefix(&self.bytes[self.pos..], true);
+            if self.pos >= self.bytes.len() {
+                break;
+            }
             if self.starts_with(delim) {
                 self.push(TokenKind::StringPart, part_start, self.pos);
                 let end_start = self.pos;
@@ -974,7 +1027,8 @@ impl<'a> Lexer<'a> {
                 self.push(TokenKind::StringEnd, end_start, self.pos);
                 return;
             }
-            if !multiline && (self.bytes[self.pos] == b'\n' || self.bytes[self.pos] == b'\r') {
+            let b = self.bytes[self.pos];
+            if !multiline && (b == b'\n' || b == b'\r') {
                 self.push(TokenKind::StringPart, part_start, self.pos);
                 self.diagnostics.push(
                     Diagnostic::error(
@@ -996,12 +1050,15 @@ impl<'a> Lexer<'a> {
                 });
                 return;
             }
-            if self.bytes[self.pos] == b'\\' {
+            if b == b'\\' {
                 self.validate_escape(multiline);
                 continue;
             }
-            let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
-            self.pos += ch.len_utf8();
+            if b < 0x80 {
+                self.pos += 1;
+            } else {
+                self.pos = skip_utf8_char(self.bytes, self.pos);
+            }
         }
 
         self.push(TokenKind::StringPart, part_start, self.pos);
@@ -1017,18 +1074,26 @@ impl<'a> Lexer<'a> {
     fn scan_string_segment(&mut self, multiline: bool) -> bool {
         let delim: &[u8] = if multiline { b"\"\"\"" } else { b"\"" };
         while self.pos < self.bytes.len() {
+            self.pos += plain_string_prefix(&self.bytes[self.pos..], false);
+            if self.pos >= self.bytes.len() {
+                break;
+            }
             if self.starts_with(delim) {
                 return true;
             }
-            if !multiline && (self.bytes[self.pos] == b'\n' || self.bytes[self.pos] == b'\r') {
+            let b = self.bytes[self.pos];
+            if !multiline && (b == b'\n' || b == b'\r') {
                 return false;
             }
-            if self.bytes[self.pos] == b'\\' {
+            if b == b'\\' {
                 self.validate_escape(multiline);
                 continue;
             }
-            let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
-            self.pos += ch.len_utf8();
+            if b < 0x80 {
+                self.pos += 1;
+            } else {
+                self.pos = skip_utf8_char(self.bytes, self.pos);
+            }
         }
         false
     }
@@ -1127,11 +1192,89 @@ impl<'a> Lexer<'a> {
     }
 }
 
+const SWAR_ONES: u64 = 0x0101_0101_0101_0101;
+const SWAR_HIGHS: u64 = 0x8080_8080_8080_8080;
+
+#[inline(always)]
+const fn swar_byte_eq(word: u64, needle: u8) -> u64 {
+    let zeroed = word ^ (SWAR_ONES * needle as u64);
+    zeroed.wrapping_sub(SWAR_ONES) & !zeroed & SWAR_HIGHS
+}
+
+#[inline]
+fn skip_utf8_char(bytes: &[u8], pos: usize) -> usize {
+    let mut next = pos + 1;
+    while next < bytes.len() && (bytes[next] & 0xC0) == 0x80 {
+        next += 1;
+    }
+    next
+}
+
+#[inline]
+fn find_line_break(bytes: &[u8], mut cursor: usize) -> usize {
+    while cursor + 8 <= bytes.len() {
+        let word = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
+        let stop = swar_byte_eq(word, b'\n') | swar_byte_eq(word, b'\r');
+        if stop != 0 {
+            return cursor + (stop.trailing_zeros() >> 3) as usize;
+        }
+        cursor += 8;
+    }
+    while cursor < bytes.len() && bytes[cursor] != b'\n' && bytes[cursor] != b'\r' {
+        cursor += 1;
+    }
+    cursor
+}
+
+#[inline]
+fn plain_string_prefix(bytes: &[u8], stop_interp: bool) -> usize {
+    let mut cursor = 0;
+    while cursor + 8 <= bytes.len() {
+        let word = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
+        let mut stop = swar_byte_eq(word, b'"')
+            | swar_byte_eq(word, b'\\')
+            | swar_byte_eq(word, b'\n')
+            | swar_byte_eq(word, b'\r');
+        if stop_interp {
+            stop |= swar_byte_eq(word, b'$') | swar_byte_eq(word, b'{');
+        }
+        if stop != 0 {
+            return cursor + (stop.trailing_zeros() >> 3) as usize;
+        }
+        cursor += 8;
+    }
+    cursor
+}
+
+#[inline]
+fn plain_raw_string_prefix(bytes: &[u8], multiline: bool) -> usize {
+    let mut cursor = 0;
+    while cursor + 8 <= bytes.len() {
+        let word = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
+        let mut stop = swar_byte_eq(word, b'"');
+        if !multiline {
+            stop |= swar_byte_eq(word, b'\n') | swar_byte_eq(word, b'\r');
+        }
+        if stop != 0 {
+            return cursor + (stop.trailing_zeros() >> 3) as usize;
+        }
+        cursor += 8;
+    }
+    cursor
+}
+
 pub(crate) fn is_ident_start_byte(src: &str, pos: usize) -> bool {
-    src[pos..]
-        .chars()
-        .next()
-        .is_some_and(|c| c == '_' || c.is_alphabetic())
+    let Some(&b) = src.as_bytes().get(pos) else {
+        return false;
+    };
+    if b < 0x80 {
+        b.is_ascii_alphabetic() || b == b'_'
+    } else {
+        src[pos..]
+            .chars()
+            .next()
+            .is_some_and(|c| c == '_' || c.is_alphabetic())
+    }
 }
 
 pub(crate) fn is_ident_continue_char(c: char) -> bool {

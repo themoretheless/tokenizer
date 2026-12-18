@@ -11,6 +11,7 @@
 use std::{error::Error, fmt};
 
 use crate::Span;
+use themoretheless_tokenizer_core::scan;
 
 /// Exact lexical categories emitted by the YAML lexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -143,11 +144,9 @@ impl LexDiagnosticKind {
             Self::TooManyDiagnostics => "too-many-lex-diagnostics",
         }
     }
-}
-
-impl fmt::Display for LexDiagnosticKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let message = match self {
+    #[must_use]
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
             Self::UnexpectedCharacter => "unexpected character in YAML",
             Self::TabInIndentation => "tabs cannot be used for YAML indentation",
             Self::InvalidEscape => "invalid YAML double-quoted escape",
@@ -165,8 +164,13 @@ impl fmt::Display for LexDiagnosticKind {
             Self::InputLimitExceeded => "the configured YAML input byte limit was exceeded",
             Self::TokenLimitExceeded => "the configured YAML token limit was exceeded",
             Self::TooManyDiagnostics => "additional lexical diagnostics were omitted",
-        };
-        formatter.write_str(message)
+        }
+    }
+}
+
+impl fmt::Display for LexDiagnosticKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message())
     }
 }
 
@@ -326,7 +330,11 @@ pub fn lex_with(source: &str, options: LexerOptions) -> Lexed<'_> {
         source,
         options,
         cursor: 0,
-        tokens: Vec::new(),
+        tokens: if source.is_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity((source.len() / 5 + 1).min(options.max_tokens))
+        },
         diagnostics: Vec::new(),
         diagnostics_truncated: false,
         truncated: false,
@@ -351,18 +359,27 @@ struct Lexer<'source> {
 }
 
 impl<'source> Lexer<'source> {
-    fn run(mut self) -> Lexed<'source> {
-        while self.cursor < self.source.len() {
-            if self.tokens.len() >= self.options.max_tokens {
+    fn run(self) -> Lexed<'source> {
+        if self.source.len() > self.options.max_tokens {
+            self.run_mode::<true>()
+        } else {
+            self.run_mode::<false>()
+        }
+    }
+
+    fn run_mode<const CHECK_LIMIT: bool>(mut self) -> Lexed<'source> {
+        let bytes = self.source.as_bytes();
+        while self.cursor < bytes.len() {
+            if CHECK_LIMIT && self.tokens.len() >= self.options.max_tokens {
                 let start = self.cursor;
-                self.cursor = self.source.len();
+                self.cursor = bytes.len();
                 self.push(SyntaxKind::Error, start, self.cursor);
                 self.problem(LexDiagnosticKind::TokenLimitExceeded, start, self.cursor);
                 self.truncated = true;
                 break;
             }
             let start = self.cursor;
-            match self.bytes()[start] {
+            match bytes[start] {
                 b' ' | b'\t' => self.scan_whitespace(start),
                 b'\n' | b'\r' => self.scan_line_break(start),
                 b'#' => self.scan_comment(start),
@@ -391,8 +408,10 @@ impl<'source> Lexer<'source> {
             debug_assert!(self.cursor > start, "the lexer must always make progress");
         }
 
-        self.diagnostics
-            .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        if self.diagnostics.len() > 1 {
+            self.diagnostics
+                .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        }
         Lexed {
             source: self.source,
             tokens: self.tokens,
@@ -401,10 +420,12 @@ impl<'source> Lexer<'source> {
         }
     }
 
+    #[inline(always)]
     fn bytes(&self) -> &[u8] {
         self.source.as_bytes()
     }
 
+    #[inline(always)]
     fn single(&mut self, kind: SyntaxKind) {
         let start = self.cursor;
         self.cursor += 1;
@@ -423,17 +444,23 @@ impl<'source> Lexer<'source> {
     }
 
     fn scan_whitespace(&mut self, start: usize) {
-        let mut saw_tab = false;
-        while let Some(&byte) = self.bytes().get(self.cursor) {
+        let bytes = self.source.as_bytes();
+        let mut cursor = start + 1;
+        let mut saw_tab = bytes[start] == b'\t';
+        if !saw_tab {
+            cursor = scan::skip_byte(bytes, cursor, b' ');
+        }
+        while let Some(&byte) = bytes.get(cursor) {
             match byte {
-                b' ' => self.cursor += 1,
+                b' ' => cursor += 1,
                 b'\t' => {
                     saw_tab = true;
-                    self.cursor += 1;
+                    cursor += 1;
                 }
                 _ => break,
             }
         }
+        self.cursor = cursor;
         if !self.line_has_content && saw_tab {
             self.problem(LexDiagnosticKind::TabInIndentation, start, self.cursor);
         }
@@ -460,9 +487,15 @@ impl<'source> Lexer<'source> {
 
     fn scan_comment(&mut self, start: usize) {
         let mut valid = true;
+        let bytes = self.source.as_bytes();
         self.cursor += 1;
-        while self.cursor < self.source.len() {
-            match self.bytes()[self.cursor] {
+        while self.cursor < bytes.len() {
+            self.cursor += scan::plain_printable_prefix(&bytes[self.cursor..]);
+            if self.cursor >= bytes.len() {
+                break;
+            }
+            let byte = bytes[self.cursor];
+            match byte {
                 b'\r' | b'\n' => break,
                 byte if is_forbidden_control(byte) => {
                     let error_start = self.cursor;
@@ -474,13 +507,20 @@ impl<'source> Lexer<'source> {
                         self.cursor,
                     );
                 }
+                b if b < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
-        self.push(SyntaxKind::Comment, start, self.cursor);
-        if !valid {
-            self.mark_last_error();
-        }
+        self.push_with_flags(
+            SyntaxKind::Comment,
+            start,
+            self.cursor,
+            if valid {
+                TokenFlags::EMPTY
+            } else {
+                TokenFlags::HAS_ERROR
+            },
+        );
     }
 
     fn scan_colon(&mut self, start: usize) {
@@ -556,13 +596,20 @@ impl<'source> Lexer<'source> {
                         self.cursor,
                     );
                 }
+                byte if byte < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
-        self.push(SyntaxKind::Directive, start, self.cursor);
-        if !valid {
-            self.mark_last_error();
-        }
+        self.push_with_flags(
+            SyntaxKind::Directive,
+            start,
+            self.cursor,
+            if valid {
+                TokenFlags::EMPTY
+            } else {
+                TokenFlags::HAS_ERROR
+            },
+        );
     }
 
     fn scan_block_scalar_header(&mut self, start: usize) {
@@ -614,7 +661,11 @@ impl<'source> Lexer<'source> {
             {
                 break;
             }
-            self.cursor = next_boundary(self.source, self.cursor);
+            if byte < 0x80 {
+                self.cursor += 1;
+            } else {
+                self.cursor = next_boundary(self.source, self.cursor);
+            }
         }
         if self.cursor == name_start {
             self.problem(
@@ -623,10 +674,16 @@ impl<'source> Lexer<'source> {
                 self.cursor.max(start + 1),
             );
         }
-        self.push(kind, start, self.cursor);
-        if self.cursor == name_start {
-            self.mark_last_error();
-        }
+        self.push_with_flags(
+            kind,
+            start,
+            self.cursor,
+            if self.cursor == name_start {
+                TokenFlags::HAS_ERROR
+            } else {
+                TokenFlags::EMPTY
+            },
+        );
     }
 
     fn scan_tag(&mut self, start: usize) {
@@ -645,7 +702,11 @@ impl<'source> Lexer<'source> {
             {
                 break;
             }
-            self.cursor = next_boundary(self.source, self.cursor);
+            if byte < 0x80 {
+                self.cursor += 1;
+            } else {
+                self.cursor = next_boundary(self.source, self.cursor);
+            }
         }
         // `!` and `!suffix` are valid; a `!` handle requires a non-empty
         // suffix after it, so `!!` and `!handle!` are malformed.
@@ -654,10 +715,16 @@ impl<'source> Lexer<'source> {
         if !valid {
             self.problem(LexDiagnosticKind::InvalidTag, start, self.cursor);
         }
-        self.push(SyntaxKind::Tag, start, self.cursor);
-        if !valid {
-            self.mark_last_error();
-        }
+        self.push_with_flags(
+            SyntaxKind::Tag,
+            start,
+            self.cursor,
+            if valid {
+                TokenFlags::EMPTY
+            } else {
+                TokenFlags::HAS_ERROR
+            },
+        );
     }
 
     fn scan_verbatim_tag(&mut self, start: usize) {
@@ -672,8 +739,13 @@ impl<'source> Lexer<'source> {
                 }
                 _ if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') || is_forbidden_control(byte) => {
                     valid = false;
-                    self.cursor = next_boundary(self.source, self.cursor);
+                    if byte < 0x80 {
+                        self.cursor += 1;
+                    } else {
+                        self.cursor = next_boundary(self.source, self.cursor);
+                    }
                 }
+                _ if byte < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
@@ -706,9 +778,10 @@ impl<'source> Lexer<'source> {
     /// in the token so folding can trim them losslessly.
     fn scan_plain(&mut self, start: usize) {
         let mut previous_blank = false;
+        let bytes = self.source.as_bytes();
         self.cursor = start;
-        while self.cursor < self.source.len() {
-            let byte = self.bytes()[self.cursor];
+        while self.cursor < bytes.len() {
+            let byte = bytes[self.cursor];
             match byte {
                 b'\r' | b'\n' => break,
                 b'#' if previous_blank => break,
@@ -719,6 +792,10 @@ impl<'source> Lexer<'source> {
                     self.cursor += 1;
                 }
                 byte if is_forbidden_control(byte) => break,
+                byte if byte < 0x80 => {
+                    previous_blank = false;
+                    self.cursor += 1;
+                }
                 _ => {
                     previous_blank = false;
                     self.cursor = next_boundary(self.source, self.cursor);
@@ -741,15 +818,27 @@ impl<'source> Lexer<'source> {
 
     fn scan_double_quoted(&mut self, start: usize) {
         let mut valid = true;
+        let bytes = self.source.as_bytes();
         self.cursor = start + 1;
-        while self.cursor < self.source.len() {
-            match self.bytes()[self.cursor] {
+        while self.cursor < bytes.len() {
+            self.cursor += scan::plain_double_quoted_prefix(&bytes[self.cursor..]);
+            if self.cursor >= bytes.len() {
+                break;
+            }
+            let byte = bytes[self.cursor];
+            match byte {
                 b'"' => {
                     self.cursor += 1;
-                    self.push(SyntaxKind::DoubleQuotedScalar, start, self.cursor);
-                    if !valid {
-                        self.mark_last_error();
-                    }
+                    self.push_with_flags(
+                        SyntaxKind::DoubleQuotedScalar,
+                        start,
+                        self.cursor,
+                        if valid {
+                            TokenFlags::EMPTY
+                        } else {
+                            TokenFlags::HAS_ERROR
+                        },
+                    );
                     return;
                 }
                 b'\\' => valid &= self.scan_double_quoted_escape(),
@@ -764,6 +853,7 @@ impl<'source> Lexer<'source> {
                         self.cursor,
                     );
                 }
+                b if b < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
@@ -772,8 +862,12 @@ impl<'source> Lexer<'source> {
             start,
             self.source.len(),
         );
-        self.push(SyntaxKind::DoubleQuotedScalar, start, self.cursor);
-        self.mark_last_error();
+        self.push_with_flags(
+            SyntaxKind::DoubleQuotedScalar,
+            start,
+            self.cursor,
+            TokenFlags::HAS_ERROR,
+        );
     }
 
     fn scan_double_quoted_escape(&mut self) -> bool {
@@ -828,18 +922,30 @@ impl<'source> Lexer<'source> {
 
     fn scan_single_quoted(&mut self, start: usize) {
         let mut valid = true;
+        let bytes = self.source.as_bytes();
         self.cursor = start + 1;
-        while self.cursor < self.source.len() {
-            match self.bytes()[self.cursor] {
+        while self.cursor < bytes.len() {
+            self.cursor += scan::plain_single_quoted_prefix(&bytes[self.cursor..]);
+            if self.cursor >= bytes.len() {
+                break;
+            }
+            let byte = bytes[self.cursor];
+            match byte {
                 b'\'' => {
-                    if self.bytes().get(self.cursor + 1) == Some(&b'\'') {
+                    if bytes.get(self.cursor + 1) == Some(&b'\'') {
                         self.cursor += 2;
                     } else {
                         self.cursor += 1;
-                        self.push(SyntaxKind::SingleQuotedScalar, start, self.cursor);
-                        if !valid {
-                            self.mark_last_error();
-                        }
+                        self.push_with_flags(
+                            SyntaxKind::SingleQuotedScalar,
+                            start,
+                            self.cursor,
+                            if valid {
+                                TokenFlags::EMPTY
+                            } else {
+                                TokenFlags::HAS_ERROR
+                            },
+                        );
                         return;
                     }
                 }
@@ -854,6 +960,7 @@ impl<'source> Lexer<'source> {
                         self.cursor,
                     );
                 }
+                b if b < 0x80 => self.cursor += 1,
                 _ => self.cursor = next_boundary(self.source, self.cursor),
             }
         }
@@ -862,8 +969,12 @@ impl<'source> Lexer<'source> {
             start,
             self.source.len(),
         );
-        self.push(SyntaxKind::SingleQuotedScalar, start, self.cursor);
-        self.mark_last_error();
+        self.push_with_flags(
+            SyntaxKind::SingleQuotedScalar,
+            start,
+            self.cursor,
+            TokenFlags::HAS_ERROR,
+        );
     }
 
     fn matches_at(&self, offset: usize, prefix: &[u8]) -> bool {
@@ -876,7 +987,13 @@ impl<'source> Lexer<'source> {
             .is_none_or(|byte| is_blank_or_break(*byte))
     }
 
+    #[inline(always)]
     fn push(&mut self, kind: SyntaxKind, start: usize, end: usize) {
+        self.push_with_flags(kind, start, end, TokenFlags::EMPTY);
+    }
+
+    #[inline(always)]
+    fn push_with_flags(&mut self, kind: SyntaxKind, start: usize, end: usize, flags: TokenFlags) {
         debug_assert!(start < end);
         debug_assert!(self.source.is_char_boundary(start));
         debug_assert!(self.source.is_char_boundary(end));
@@ -892,7 +1009,7 @@ impl<'source> Lexer<'source> {
         self.tokens.push(LexToken {
             kind,
             span: Span::new(start, end),
-            flags: TokenFlags::EMPTY,
+            flags,
         });
     }
 
@@ -1381,5 +1498,33 @@ mod tests {
                 SyntaxKind::LineBreak,
             ]
         );
+    }
+
+    #[test]
+    fn swar_scanners_handle_utf8_controls_and_escapes_across_boundaries() {
+        for len in 0..=32 {
+            let pad = "a".repeat(len);
+            let spaces = " ".repeat(len);
+            for ch in ["é", "€", "😀"] {
+                let source = format!(
+                    "{spaces}# {pad}{ch}\r\n{spaces}k: \"{pad}{ch}\\\"{pad}\\q\x07\"\n{spaces}s: '{pad}{ch}''{pad}\x7f'\n{spaces}u: \"{pad}{ch}"
+                );
+                let lexed = assert_lossless(&source);
+                assert!(lexed.tokens().iter().any(|t| t.kind == SyntaxKind::Comment));
+                assert!(
+                    lexed
+                        .tokens()
+                        .iter()
+                        .any(|t| t.kind == SyntaxKind::DoubleQuotedScalar)
+                );
+                assert!(
+                    lexed
+                        .tokens()
+                        .iter()
+                        .any(|t| t.kind == SyntaxKind::SingleQuotedScalar)
+                );
+                assert!(!lexed.diagnostics().is_empty());
+            }
+        }
     }
 }

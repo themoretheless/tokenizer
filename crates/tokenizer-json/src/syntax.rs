@@ -129,7 +129,7 @@ pub struct SyntaxTree<'source> {
 impl<'source> SyntaxTree<'source> {
     #[must_use]
     pub fn from_parse(parse: Parse<'source>) -> Self {
-        let nodes = ArenaBuilder::new(&parse).build();
+        let nodes = TreeBuilder::new(&parse).build();
         Self { parse, nodes }
     }
 
@@ -185,92 +185,122 @@ pub fn syntax_tree_with(source: &str, options: ParseOptions) -> SyntaxTree<'_> {
     SyntaxTree::from_parse(parse_with(source, options))
 }
 
-#[derive(Debug)]
-struct NodeDraft {
-    kind: SyntaxNodeKind,
-    span: Span,
-    parent: Option<NodeId>,
-    children: Vec<NodeId>,
-    tokens: Vec<TokenId>,
-}
-
-struct ArenaBuilder<'parse, 'source> {
+struct TreeBuilder<'parse, 'source> {
     parse: &'parse Parse<'source>,
-    drafts: Vec<NodeDraft>,
+    tokens: &'parse [LexToken],
+    token_cursor: usize,
+    nodes: Vec<SyntaxNode>,
 }
 
-impl<'parse, 'source> ArenaBuilder<'parse, 'source> {
+impl<'parse, 'source> TreeBuilder<'parse, 'source> {
     fn new(parse: &'parse Parse<'source>) -> Self {
+        let tokens = parse.lexed().tokens();
+        let est_nodes = if parse.value().is_some() {
+            tokens.len() / 2 + 1
+        } else {
+            1
+        };
         Self {
             parse,
-            drafts: Vec::new(),
+            tokens,
+            token_cursor: 0,
+            nodes: Vec::with_capacity(est_nodes),
         }
     }
 
     fn build(mut self) -> Vec<SyntaxNode> {
-        let root = self.push(
+        let root_cap = if self.parse.value().is_some() {
+            3
+        } else {
+            self.tokens.len()
+        };
+        let root = self.push_node(
             SyntaxNodeKind::Root,
             Span::new(0, self.parse.source().len()),
             None,
+            root_cap,
         );
         if let Some(value) = self.parse.value() {
             self.build_value(value, root);
         }
-
-        for (index, token) in self.parse.lexed().tokens().iter().enumerate() {
-            let owner = self.token_owner(root, token.span);
-            self.drafts[owner.0].tokens.push(TokenId(index));
+        let remaining = self.tokens.len() - self.token_cursor;
+        if remaining > 0 {
+            let elements = &mut self.nodes[root.0].elements;
+            elements.reserve(remaining);
+            for index in self.token_cursor..self.tokens.len() {
+                elements.push(SyntaxElement::Token(TokenId(index)));
+            }
+            self.token_cursor = self.tokens.len();
         }
-
-        let mut nodes = Vec::with_capacity(self.drafts.len());
-        for (index, draft) in self.drafts.iter().enumerate() {
-            let mut elements = draft
-                .children
-                .iter()
-                .copied()
-                .map(SyntaxElement::Node)
-                .chain(draft.tokens.iter().copied().map(SyntaxElement::Token))
-                .collect::<Vec<_>>();
-            elements.sort_by_key(|element| match *element {
-                SyntaxElement::Node(id) => (self.drafts[id.0].span.start, 0_usize),
-                SyntaxElement::Token(id) => (self.parse.lexed().tokens()[id.0].span.start, 1_usize),
-            });
-            nodes.push(SyntaxNode {
-                id: NodeId(index),
-                kind: draft.kind,
-                span: draft.span,
-                parent: draft.parent,
-                elements,
-            });
-        }
-        nodes
+        self.nodes
     }
 
-    fn push(&mut self, kind: SyntaxNodeKind, span: Span, parent: Option<NodeId>) -> NodeId {
-        let id = NodeId(self.drafts.len());
-        self.drafts.push(NodeDraft {
+    #[inline]
+    fn push_node(
+        &mut self,
+        kind: SyntaxNodeKind,
+        span: Span,
+        parent: Option<NodeId>,
+        element_capacity: usize,
+    ) -> NodeId {
+        let id = NodeId(self.nodes.len());
+        self.nodes.push(SyntaxNode {
+            id,
             kind,
             span,
             parent,
-            children: Vec::new(),
-            tokens: Vec::new(),
+            elements: Vec::with_capacity(element_capacity),
         });
         if let Some(parent) = parent {
-            self.drafts[parent.0].children.push(id);
+            self.nodes[parent.0].elements.push(SyntaxElement::Node(id));
         }
         id
     }
 
-    fn build_value(&mut self, value: &Value<'source>, parent: NodeId) -> NodeId {
-        let kind = match value {
-            Value::Object(_) => SyntaxNodeKind::Object,
-            Value::Array(_) => SyntaxNodeKind::Array,
-            Value::String(_) => SyntaxNodeKind::String,
-            Value::Number(_) => SyntaxNodeKind::Number,
-            Value::Boolean(_) => SyntaxNodeKind::Boolean,
-            Value::Null(_) => SyntaxNodeKind::Null,
+    #[inline]
+    fn flush_tokens_before(&mut self, parent: NodeId, bound: usize) {
+        let start = self.token_cursor;
+        let mut cursor = start;
+        while cursor < self.tokens.len() && self.tokens[cursor].span.start < bound {
+            cursor += 1;
+        }
+        if cursor > start {
+            let elements = &mut self.nodes[parent.0].elements;
+            for index in start..cursor {
+                elements.push(SyntaxElement::Token(TokenId(index)));
+            }
+            self.token_cursor = cursor;
+        }
+    }
+
+    #[inline]
+    fn flush_tokens_within(&mut self, node: NodeId, end: usize) {
+        let start = self.token_cursor;
+        let mut cursor = start;
+        while cursor < self.tokens.len() && self.tokens[cursor].span.end <= end {
+            cursor += 1;
+        }
+        if cursor > start {
+            let elements = &mut self.nodes[node.0].elements;
+            for index in start..cursor {
+                elements.push(SyntaxElement::Token(TokenId(index)));
+            }
+            self.token_cursor = cursor;
+        }
+    }
+
+    fn build_value(&mut self, value: &Value<'source>, parent: NodeId) {
+        let span = value.span();
+        self.flush_tokens_before(parent, span.start);
+        let (kind, cap) = match value {
+            Value::Object(object) => (SyntaxNodeKind::Object, object.len() * 2 + 2),
+            Value::Array(array) => (SyntaxNodeKind::Array, array.len() * 2 + 2),
+            Value::String(_) => (SyntaxNodeKind::String, 1),
+            Value::Number(_) => (SyntaxNodeKind::Number, 1),
+            Value::Boolean(_) => (SyntaxNodeKind::Boolean, 1),
+            Value::Null(_) => (SyntaxNodeKind::Null, 1),
         };
-        let id = self.push(kind, value.span(), Some(parent));
+        let id = self.push_node(kind, span, Some(parent), cap);
         match value {
             Value::Object(object) => {
                 for member in object.members() {
@@ -284,31 +314,19 @@ impl<'parse, 'source> ArenaBuilder<'parse, 'source> {
             }
             Value::String(_) | Value::Number(_) | Value::Boolean(_) | Value::Null(_) => {}
         }
-        id
+        self.flush_tokens_within(id, span.end);
     }
 
     fn build_member(&mut self, member: &Member<'source>, parent: NodeId) {
-        let member_id = self.push(SyntaxNodeKind::Member, member.span(), Some(parent));
-        self.push(
-            SyntaxNodeKind::Property,
-            member.key().span(),
-            Some(member_id),
-        );
+        let span = member.span();
+        self.flush_tokens_before(parent, span.start);
+        let member_id = self.push_node(SyntaxNodeKind::Member, span, Some(parent), 4);
+        let key_span = member.key().span();
+        self.flush_tokens_before(member_id, key_span.start);
+        let prop_id = self.push_node(SyntaxNodeKind::Property, key_span, Some(member_id), 1);
+        self.flush_tokens_within(prop_id, key_span.end);
         self.build_value(member.value(), member_id);
-    }
-
-    fn token_owner(&self, node: NodeId, token_span: Span) -> NodeId {
-        let children = &self.drafts[node.0].children;
-        let index =
-            children.partition_point(|child| self.drafts[child.0].span.start <= token_span.start);
-        if index > 0 {
-            let child = children[index - 1];
-            let child_span = self.drafts[child.0].span;
-            if token_span.end <= child_span.end {
-                return self.token_owner(child, token_span);
-            }
-        }
-        node
+        self.flush_tokens_within(member_id, span.end);
     }
 }
 
@@ -691,5 +709,158 @@ mod tests {
             ),
             Err(EditError::Overlapping { .. })
         ));
+    }
+
+    #[test]
+    fn single_pass_tree_matches_reference_builder_across_recovery_inputs() {
+        fn ref_build(parse: &Parse<'_>) -> Vec<SyntaxNode> {
+            struct Draft {
+                kind: SyntaxNodeKind,
+                span: Span,
+                parent: Option<NodeId>,
+                children: Vec<NodeId>,
+                tokens: Vec<TokenId>,
+            }
+            fn push(
+                drafts: &mut Vec<Draft>,
+                kind: SyntaxNodeKind,
+                span: Span,
+                parent: Option<NodeId>,
+            ) -> NodeId {
+                let id = NodeId(drafts.len());
+                drafts.push(Draft {
+                    kind,
+                    span,
+                    parent,
+                    children: Vec::new(),
+                    tokens: Vec::new(),
+                });
+                if let Some(p) = parent {
+                    drafts[p.0].children.push(id);
+                }
+                id
+            }
+            fn visit_value(drafts: &mut Vec<Draft>, value: &Value<'_>, parent: NodeId) {
+                let kind = match value {
+                    Value::Object(_) => SyntaxNodeKind::Object,
+                    Value::Array(_) => SyntaxNodeKind::Array,
+                    Value::String(_) => SyntaxNodeKind::String,
+                    Value::Number(_) => SyntaxNodeKind::Number,
+                    Value::Boolean(_) => SyntaxNodeKind::Boolean,
+                    Value::Null(_) => SyntaxNodeKind::Null,
+                };
+                let id = push(drafts, kind, value.span(), Some(parent));
+                match value {
+                    Value::Object(o) => {
+                        for m in o.members() {
+                            let mid = push(drafts, SyntaxNodeKind::Member, m.span(), Some(id));
+                            push(drafts, SyntaxNodeKind::Property, m.key().span(), Some(mid));
+                            visit_value(drafts, m.value(), mid);
+                        }
+                    }
+                    Value::Array(a) => {
+                        for e in a.elements() {
+                            visit_value(drafts, e, id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            fn owner(drafts: &[Draft], node: NodeId, span: Span) -> NodeId {
+                let children = &drafts[node.0].children;
+                let idx = children.partition_point(|c| drafts[c.0].span.start <= span.start);
+                if idx > 0 {
+                    let child = children[idx - 1];
+                    if span.end <= drafts[child.0].span.end {
+                        return owner(drafts, child, span);
+                    }
+                }
+                node
+            }
+
+            let mut drafts = Vec::new();
+            let root = push(
+                &mut drafts,
+                SyntaxNodeKind::Root,
+                Span::new(0, parse.source().len()),
+                None,
+            );
+            if let Some(v) = parse.value() {
+                visit_value(&mut drafts, v, root);
+            }
+            for (i, t) in parse.lexed().tokens().iter().enumerate() {
+                let o = owner(&drafts, root, t.span);
+                drafts[o.0].tokens.push(TokenId(i));
+            }
+            drafts
+                .iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    let mut elements = d
+                        .children
+                        .iter()
+                        .copied()
+                        .map(SyntaxElement::Node)
+                        .chain(d.tokens.iter().copied().map(SyntaxElement::Token))
+                        .collect::<Vec<_>>();
+                    elements.sort_by_key(|el| match *el {
+                        SyntaxElement::Node(id) => (drafts[id.0].span.start, 0),
+                        SyntaxElement::Token(id) => (parse.lexed().tokens()[id.0].span.start, 1),
+                    });
+                    SyntaxNode {
+                        id: NodeId(i),
+                        kind: d.kind,
+                        span: d.span,
+                        parent: d.parent,
+                        elements,
+                    }
+                })
+                .collect()
+        }
+
+        let cases = [
+            "",
+            "null",
+            r#"{"a":[1,2],"b":{"c":true}}"#,
+            "/* lead */ {\"x\": /* mid */ 1,} /* tail */",
+            r#"{"a":1,"bad":,wat,"ok":"v"} trailing"#,
+            "{'k':1, bare: [1, 2,]}",
+            &format!("{}null{}", "[".repeat(96), "]".repeat(96)),
+        ];
+        for source in cases {
+            for opts in [
+                ParseOptions::strict(),
+                ParseOptions::jsonc(),
+                ParseOptions::json5(),
+            ] {
+                let parsed = parse_with(source, opts);
+                let expected = ref_build(&parsed);
+                let tree = SyntaxTree::from_parse(parsed);
+                assert_eq!(tree.nodes(), expected.as_slice(), "{source}");
+            }
+        }
+        let chars = [
+            '{', '}', '[', ']', ':', ',', '"', '\'', '/', '*', 'a', '1', ' ', '\n',
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..512 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let len = (state as usize) % 28;
+            let mut source = String::with_capacity(len);
+            for _ in 0..len {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                source.push(chars[(state as usize) % chars.len()]);
+            }
+            for opts in [ParseOptions::strict(), ParseOptions::json5()] {
+                let parsed = parse_with(&source, opts);
+                let expected = ref_build(&parsed);
+                let tree = SyntaxTree::from_parse(parsed);
+                assert_eq!(tree.nodes(), expected.as_slice(), "{source:?}");
+            }
+        }
     }
 }

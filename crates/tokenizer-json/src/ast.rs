@@ -230,21 +230,59 @@ impl<'source> Array<'source> {
     }
 }
 
+#[derive(Clone)]
+enum DecodedString {
+    Unescaped,
+    Invalid,
+    Owned(String),
+}
+
 /// A raw and, when valid, decoded JSON string.
 ///
 /// `raw` includes the surrounding quotes. `value` is `None` for malformed
 /// strings, allowing recovery parses without presenting corrupt text as valid.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct StringValue<'source> {
     raw: &'source str,
-    value: Option<Cow<'source, str>>,
+    value: DecodedString,
     /// Byte offset of `raw` in the source; its end follows from the raw text.
     start: usize,
 }
 
+impl PartialEq for StringValue<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw && self.start == other.start && self.decoded() == other.decoded()
+    }
+}
+
+impl Eq for StringValue<'_> {}
+
 impl<'source> StringValue<'source> {
-    pub(crate) fn new(raw: &'source str, value: Option<Cow<'source, str>>, start: usize) -> Self {
-        Self { raw, value, start }
+    #[inline]
+    pub(crate) const fn new_unescaped(raw: &'source str, start: usize) -> Self {
+        Self {
+            raw,
+            value: DecodedString::Unescaped,
+            start,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn new_invalid(raw: &'source str, start: usize) -> Self {
+        Self {
+            raw,
+            value: DecodedString::Invalid,
+            start,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn new_owned(raw: &'source str, value: String, start: usize) -> Self {
+        Self {
+            raw,
+            value: DecodedString::Owned(value),
+            start,
+        }
     }
 
     #[must_use]
@@ -259,17 +297,25 @@ impl<'source> StringValue<'source> {
 
     #[must_use]
     pub fn decoded(&self) -> Option<&str> {
-        self.value.as_deref()
+        match &self.value {
+            DecodedString::Unescaped => Some(&self.raw[1..self.raw.len() - 1]),
+            DecodedString::Invalid => None,
+            DecodedString::Owned(value) => Some(value),
+        }
     }
 
     #[must_use]
-    pub fn is_valid(&self) -> bool {
-        self.value.is_some()
+    pub const fn is_valid(&self) -> bool {
+        !matches!(self.value, DecodedString::Invalid)
     }
 
     #[must_use]
     pub fn into_decoded(self) -> Option<Cow<'source, str>> {
-        self.value
+        match self.value {
+            DecodedString::Unescaped => Some(Cow::Borrowed(&self.raw[1..self.raw.len() - 1])),
+            DecodedString::Invalid => None,
+            DecodedString::Owned(value) => Some(Cow::Owned(value)),
+        }
     }
 }
 
@@ -277,8 +323,8 @@ impl fmt::Debug for StringValue<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("StringValue")
-            .field("raw", &self.raw)
-            .field("value", &self.value)
+            .field("raw", &self.raw())
+            .field("value", &self.decoded())
             .field("span", &self.span())
             .finish()
     }
@@ -496,11 +542,7 @@ mod tests {
 
     #[test]
     fn objects_preserve_and_expose_duplicate_keys() {
-        let key = |raw| StringValue {
-            raw,
-            value: Some(Cow::Borrowed(&raw[1..raw.len() - 1])),
-            start: 0,
-        };
+        let key = |raw| StringValue::new_unescaped(raw, 0);
         let value = |value| {
             Value::Boolean(Boolean {
                 value,
@@ -522,5 +564,12 @@ mod tests {
         };
         assert_eq!(object.get_all("x").count(), 2);
         assert_eq!(object.get("x").and_then(Value::as_bool), Some(true));
+    }
+
+    #[test]
+    fn compact_ast_node_sizes() {
+        assert!(size_of::<StringValue<'_>>() <= 48);
+        assert!(size_of::<Value<'_>>() <= 48);
+        assert!(size_of::<Member<'_>>() <= 96);
     }
 }

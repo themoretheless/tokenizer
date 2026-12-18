@@ -186,31 +186,29 @@ impl ParseDiagnosticKind {
             Self::TooManyDiagnostics => "too-many-diagnostics",
         }
     }
+    #[must_use]
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::Lexical(kind) => kind.message(),
+            Self::ExpectedValue => "expected a JSON value",
+            Self::ExpectedObjectKey => "expected a quoted object key",
+            Self::ExpectedColon => "expected `:` after the object key",
+            Self::ExpectedCommaOrEnd => "expected a comma or the end of the container",
+            Self::ExpectedArrayEnd => "expected `]` to close the array",
+            Self::ExpectedObjectEnd => "expected `}` to close the object",
+            Self::TrailingCommaNotAllowed => "trailing commas are not allowed in strict JSON",
+            Self::ExtraRootValue => "expected exactly one root JSON value",
+            Self::UnexpectedClosingDelimiter => "unexpected closing delimiter",
+            Self::NestingLimitExceeded => "JSON nesting limit exceeded",
+            Self::InvalidUnicodeSurrogate => "invalid UTF-16 surrogate pair in JSON string",
+            Self::TooManyDiagnostics => "additional diagnostics were omitted",
+        }
+    }
 }
 
 impl fmt::Display for ParseDiagnosticKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Lexical(kind) => kind.fmt(formatter),
-            Self::ExpectedValue => formatter.write_str("expected a JSON value"),
-            Self::ExpectedObjectKey => formatter.write_str("expected a quoted object key"),
-            Self::ExpectedColon => formatter.write_str("expected `:` after the object key"),
-            Self::ExpectedCommaOrEnd => {
-                formatter.write_str("expected a comma or the end of the container")
-            }
-            Self::ExpectedArrayEnd => formatter.write_str("expected `]` to close the array"),
-            Self::ExpectedObjectEnd => formatter.write_str("expected `}` to close the object"),
-            Self::TrailingCommaNotAllowed => {
-                formatter.write_str("trailing commas are not allowed in strict JSON")
-            }
-            Self::ExtraRootValue => formatter.write_str("expected exactly one root JSON value"),
-            Self::UnexpectedClosingDelimiter => formatter.write_str("unexpected closing delimiter"),
-            Self::NestingLimitExceeded => formatter.write_str("JSON nesting limit exceeded"),
-            Self::InvalidUnicodeSurrogate => {
-                formatter.write_str("invalid UTF-16 surrogate pair in JSON string")
-            }
-            Self::TooManyDiagnostics => formatter.write_str("additional diagnostics were omitted"),
-        }
+        formatter.write_str(self.message())
     }
 }
 
@@ -322,6 +320,52 @@ pub(crate) fn parse_spans_with(source: &str, options: ParseOptions) -> Parse<'_>
     run_parse::<SpanValues>(source, options)
 }
 
+pub(crate) fn parse_semantic_tokens_with<S: SemanticParseSink>(
+    source: &str,
+    options: ParseOptions,
+    make_sink: impl FnOnce(&Lexed<'_>) -> S,
+) -> (S, Vec<ParseDiagnostic>) {
+    let lexed = lex_with(source, options.lexer);
+    let sink = make_sink(&lexed);
+    let mut parser = Parser::new(source, &lexed, options, sink);
+    parser.parse_document::<SpanValues>();
+    parser.finalize_diagnostics();
+    (parser.sink, parser.diagnostics)
+}
+
+pub(crate) trait SemanticParseSink {
+    fn record_property(&mut self, token_index: usize, token: LexToken);
+    fn record_invalid_value(&mut self, token_index: usize, span: Span);
+    fn record_trailing_comma(&mut self, span: Span);
+}
+
+struct ParseLists {
+    property_spans: Vec<Span>,
+    property_hint: usize,
+    invalid_value_spans: Vec<Span>,
+    trailing_comma_spans: Vec<Span>,
+}
+
+impl SemanticParseSink for ParseLists {
+    #[inline]
+    fn record_property(&mut self, _token_index: usize, token: LexToken) {
+        if self.property_spans.is_empty() && self.property_hint > 0 {
+            self.property_spans.reserve(self.property_hint);
+        }
+        self.property_spans.push(token.span);
+    }
+
+    #[inline]
+    fn record_invalid_value(&mut self, _token_index: usize, span: Span) {
+        self.invalid_value_spans.push(span);
+    }
+
+    #[inline]
+    fn record_trailing_comma(&mut self, span: Span) {
+        self.trailing_comma_spans.push(span);
+    }
+}
+
 /// Value mode that keeps every recovered AST node.
 struct AstValues;
 
@@ -428,39 +472,23 @@ fn run_parse<'source, M: ValueMode<'source>>(
     options: ParseOptions,
 ) -> Parse<'source> {
     let lexed = lex_with(source, options.lexer);
-    let token_count = lexed.tokens().len();
-    let mut parser = Parser {
-        source,
-        tokens: lexed.tokens(),
-        cursor: 0,
-        options,
-        diagnostics: Vec::new(),
-        diagnostics_truncated: false,
-        truncation_offset: None,
-        property_spans: if token_count >= 32 {
-            Vec::with_capacity(token_count / 8)
+    let lists = ParseLists {
+        property_spans: Vec::new(),
+        property_hint: if lexed.tokens().len() >= 32 {
+            lexed.tokens().len() / 8
         } else {
-            Vec::new()
+            0
         },
         invalid_value_spans: Vec::new(),
         trailing_comma_spans: Vec::new(),
     };
-    for diagnostic in lexed.diagnostics() {
-        if diagnostic.kind == LexDiagnosticKind::TooManyDiagnostics {
-            parser.note_truncation(diagnostic.span.start);
-            continue;
-        }
-        parser.problem(
-            ParseDiagnosticKind::Lexical(diagnostic.kind),
-            diagnostic.span,
-        );
-    }
+    let mut parser = Parser::new(source, &lexed, options, lists);
     let (has_root_value, value) = parser.parse_document::<M>();
     parser.finalize_diagnostics();
     let diagnostics = parser.diagnostics;
-    let property_spans = parser.property_spans;
-    let invalid_value_spans = parser.invalid_value_spans;
-    let trailing_comma_spans = parser.trailing_comma_spans;
+    let property_spans = parser.sink.property_spans;
+    let invalid_value_spans = parser.sink.invalid_value_spans;
+    let trailing_comma_spans = parser.sink.trailing_comma_spans;
     Parse {
         lexed,
         value,
@@ -472,7 +500,7 @@ fn run_parse<'source, M: ValueMode<'source>>(
     }
 }
 
-struct Parser<'source, 'tokens> {
+struct Parser<'source, 'tokens, S> {
     source: &'source str,
     tokens: &'tokens [LexToken],
     cursor: usize,
@@ -480,16 +508,44 @@ struct Parser<'source, 'tokens> {
     diagnostics: Vec<ParseDiagnostic>,
     diagnostics_truncated: bool,
     truncation_offset: Option<usize>,
-    property_spans: Vec<Span>,
-    invalid_value_spans: Vec<Span>,
-    trailing_comma_spans: Vec<Span>,
+    sink: S,
 }
 
-impl<'source> Parser<'source, '_> {
+impl<'source, 'tokens, S: SemanticParseSink> Parser<'source, 'tokens, S> {
+    fn new(
+        source: &'source str,
+        lexed: &'tokens Lexed<'source>,
+        options: ParseOptions,
+        sink: S,
+    ) -> Self {
+        let mut parser = Self {
+            source,
+            tokens: lexed.tokens(),
+            cursor: 0,
+            options,
+            diagnostics: Vec::new(),
+            diagnostics_truncated: false,
+            truncation_offset: None,
+            sink,
+        };
+        parser.skip_trivia();
+        for diagnostic in lexed.diagnostics() {
+            if diagnostic.kind == LexDiagnosticKind::TooManyDiagnostics {
+                parser.note_truncation(diagnostic.span.start);
+                continue;
+            }
+            parser.problem(
+                ParseDiagnosticKind::Lexical(diagnostic.kind),
+                diagnostic.span,
+            );
+        }
+        parser
+    }
+
     fn parse_document<M: ValueMode<'source>>(&mut self) -> (bool, Option<Value<'source>>) {
         let mut saw_token = false;
         let (has_root, value) = loop {
-            let Some(token) = self.current() else {
+            let Some(token) = self.peek() else {
                 if !saw_token {
                     self.problem_at_cursor(ParseDiagnosticKind::ExpectedValue);
                 }
@@ -506,7 +562,7 @@ impl<'source> Parser<'source, '_> {
             }
         };
 
-        while let Some(token) = self.current() {
+        while let Some(token) = self.peek() {
             if matches!(
                 token.kind,
                 SyntaxKind::RightBrace | SyntaxKind::RightBracket
@@ -527,8 +583,9 @@ impl<'source> Parser<'source, '_> {
         (has_root, value)
     }
 
+    #[inline]
     fn parse_value<M: ValueMode<'source>>(&mut self, depth: usize) -> Option<M::Output> {
-        let Some(token) = self.current() else {
+        let Some(token) = self.peek() else {
             self.problem_at_cursor(ParseDiagnosticKind::ExpectedValue);
             return None;
         };
@@ -552,13 +609,14 @@ impl<'source> Parser<'source, '_> {
                 }
             }
             SyntaxKind::String => {
+                let token_index = self.cursor;
                 self.bump();
                 Some(if M::MATERIALIZES {
-                    let string = self.string_value(token);
+                    let string = self.string_value(token, token_index);
                     M::from_value(Value::String(string))
                 } else {
                     if token.has_error() || token.flags.contains(TokenFlags::HAS_ESCAPE) {
-                        self.validate_string_token(token);
+                        self.validate_string_token(token, token_index);
                     }
                     M::from_span(token.span)
                 })
@@ -615,7 +673,7 @@ impl<'source> Parser<'source, '_> {
         let mut after_comma = false;
 
         loop {
-            let Some(token) = self.current() else {
+            let Some(token) = self.peek() else {
                 self.problem_at_cursor(ParseDiagnosticKind::ExpectedArrayEnd);
                 break;
             };
@@ -623,8 +681,8 @@ impl<'source> Parser<'source, '_> {
                 let close = self.bump().expect("current token exists");
                 if after_comma && has_elements {
                     if self.options.allow_trailing_commas {
-                        self.trailing_comma_spans
-                            .push(Span::new(end.saturating_sub(1), end));
+                        self.sink
+                            .record_trailing_comma(Span::new(end.saturating_sub(1), end));
                     } else {
                         self.problem(
                             ParseDiagnosticKind::TrailingCommaNotAllowed,
@@ -652,7 +710,15 @@ impl<'source> Parser<'source, '_> {
                 end = M::span(&value).end;
                 has_elements = true;
                 if M::MATERIALIZES {
-                    elements.push(M::into_value(value).expect("materialised array element"));
+                    let elem = M::into_value(value).expect("materialised array element");
+                    if elements.is_empty()
+                        && self
+                            .peek()
+                            .is_some_and(|next| next.kind == SyntaxKind::RightBracket)
+                    {
+                        elements.reserve_exact(1);
+                    }
+                    elements.push(elem);
                 }
             }
             if self.cursor == before {
@@ -662,7 +728,7 @@ impl<'source> Parser<'source, '_> {
             after_comma = false;
 
             loop {
-                let Some(next) = self.current() else {
+                let Some(next) = self.peek() else {
                     self.problem_at_cursor(ParseDiagnosticKind::ExpectedArrayEnd);
                     return M::array(elements, Span::new(open.span.start, end));
                 };
@@ -705,7 +771,7 @@ impl<'source> Parser<'source, '_> {
         let mut after_comma = false;
 
         loop {
-            let Some(token) = self.current() else {
+            let Some(token) = self.peek() else {
                 self.problem_at_cursor(ParseDiagnosticKind::ExpectedObjectEnd);
                 break;
             };
@@ -713,8 +779,8 @@ impl<'source> Parser<'source, '_> {
                 let close = self.bump().expect("current token exists");
                 if after_comma && has_members {
                     if self.options.allow_trailing_commas {
-                        self.trailing_comma_spans
-                            .push(Span::new(end.saturating_sub(1), end));
+                        self.sink
+                            .record_trailing_comma(Span::new(end.saturating_sub(1), end));
                     } else {
                         self.problem(
                             ParseDiagnosticKind::TrailingCommaNotAllowed,
@@ -747,21 +813,22 @@ impl<'source> Parser<'source, '_> {
                 );
             if token.kind != SyntaxKind::String && !bare_key {
                 self.problem(ParseDiagnosticKind::ExpectedObjectKey, token.span);
-                self.recover_to_member();
-                end = self.previous_end().max(end);
+                if let Some(recovered_end) = self.recover_to_member() {
+                    end = recovered_end.max(end);
+                }
                 after_comma = false;
                 continue;
             }
 
+            let key_index = self.cursor;
             let key_token = self.bump().expect("current token exists");
-            self.property_spans.push(key_token.span);
+            self.sink.record_property(key_index, key_token);
             let key = if M::MATERIALIZES {
                 Some(if key_token.kind == SyntaxKind::String {
-                    self.string_value(key_token)
+                    self.string_value(key_token, key_index)
                 } else {
-                    StringValue::new(
+                    StringValue::new_invalid(
                         &self.source[key_token.span.range()],
-                        None,
                         key_token.span.start,
                     )
                 })
@@ -769,20 +836,21 @@ impl<'source> Parser<'source, '_> {
                 if key_token.kind == SyntaxKind::String
                     && (key_token.has_error() || key_token.flags.contains(TokenFlags::HAS_ESCAPE))
                 {
-                    self.validate_string_token(key_token);
+                    self.validate_string_token(key_token, key_index);
                 }
                 None
             };
             end = key_token.span.end;
-            let has_colon = self.consume(SyntaxKind::Colon).is_some();
-            if !has_colon {
-                self.problem_at_cursor(ParseDiagnosticKind::ExpectedColon);
+            let has_colon = if let Some(colon) = self.consume(SyntaxKind::Colon) {
+                end = colon.span.end.max(end);
+                true
             } else {
-                end = self.previous_end().max(end);
-            }
+                self.problem_at_cursor(ParseDiagnosticKind::ExpectedColon);
+                false
+            };
 
             if !has_colon
-                && self.current().is_some_and(|next| {
+                && self.peek().is_some_and(|next| {
                     next.kind == SyntaxKind::String
                         && self.next_significant_kind() == Some(SyntaxKind::Colon)
                 })
@@ -795,7 +863,7 @@ impl<'source> Parser<'source, '_> {
             // missing-value anchor. Consuming it inside `parse_value` would
             // make the following valid member look like it lacked a comma.
             if self
-                .current()
+                .peek()
                 .is_some_and(|next| next.kind == SyntaxKind::Comma)
             {
                 let comma = self.bump().expect("current token exists");
@@ -817,7 +885,7 @@ impl<'source> Parser<'source, '_> {
             if self.cursor == before {
                 // A closer can terminate the object after a missing value.
                 if !matches!(
-                    self.current().map(|current| current.kind),
+                    self.peek().map(|current| current.kind),
                     Some(SyntaxKind::RightBrace | SyntaxKind::RightBracket)
                 ) {
                     self.bump();
@@ -826,7 +894,7 @@ impl<'source> Parser<'source, '_> {
             after_comma = false;
 
             loop {
-                let Some(next) = self.current() else {
+                let Some(next) = self.peek() else {
                     self.problem_at_cursor(ParseDiagnosticKind::ExpectedObjectEnd);
                     return M::object(members, Span::new(open.span.start, end));
                 };
@@ -861,74 +929,112 @@ impl<'source> Parser<'source, '_> {
         M::object(members, span)
     }
 
-    fn validate_string_token(&mut self, token: LexToken) {
+    fn validate_string_token(&mut self, token: LexToken, token_index: usize) {
         let raw = &self.source[token.span.range()];
-        match validate_string(raw, token.span.start, self.options.lexer.json5_enabled()) {
+        let json5 = self.options.lexer.json5_enabled();
+        let result = if !token.has_error() {
+            debug_assert!(raw.len() >= 2);
+            validate_clean_escaped_surrogates(&raw[1..raw.len() - 1], token.span.start, json5)
+        } else {
+            validate_string(raw, token.span.start, json5)
+        };
+        match result {
             Ok(()) => {}
             Err(DecodeError::Invalid) => {
-                self.invalid_value_spans.push(token.span);
+                self.sink.record_invalid_value(token_index, token.span);
             }
             Err(DecodeError::Surrogate(span)) => {
-                self.invalid_value_spans.push(token.span);
+                self.sink.record_invalid_value(token_index, token.span);
                 self.problem(ParseDiagnosticKind::InvalidUnicodeSurrogate, span);
             }
         }
     }
 
-    fn string_value(&mut self, token: LexToken) -> StringValue<'source> {
+    fn string_value(&mut self, token: LexToken, token_index: usize) -> StringValue<'source> {
         let raw = &self.source[token.span.range()];
         // The lexer already proved that an unflagged string is quoted,
         // terminated, and free of escapes and control bytes: decoding it is
-        // just the inner slice. Escaped and malformed strings are re-checked
-        // by the full decoder, which also reports surrogate problems.
-        let value = if token.has_error() || token.flags.contains(TokenFlags::HAS_ESCAPE) {
-            match decode_string(raw, token.span.start, self.options.lexer.json5_enabled()) {
-                Ok(value) => Some(value),
-                Err(DecodeError::Invalid) => {
-                    self.invalid_value_spans.push(token.span);
-                    None
+        // just the inner slice. Escaped clean strings skip header/control checks;
+        // malformed strings go through the full recovering decoder.
+        if !token.has_error() {
+            if token.flags.contains(TokenFlags::HAS_ESCAPE) {
+                debug_assert!(raw.len() >= 2);
+                match decode_clean_escaped_string(
+                    &raw[1..raw.len() - 1],
+                    token.span.start,
+                    self.options.lexer.json5_enabled(),
+                ) {
+                    Ok(value) => StringValue::new_owned(raw, value, token.span.start),
+                    Err(DecodeError::Invalid) => {
+                        self.sink.record_invalid_value(token_index, token.span);
+                        StringValue::new_invalid(raw, token.span.start)
+                    }
+                    Err(DecodeError::Surrogate(span)) => {
+                        self.sink.record_invalid_value(token_index, token.span);
+                        self.problem(ParseDiagnosticKind::InvalidUnicodeSurrogate, span);
+                        StringValue::new_invalid(raw, token.span.start)
+                    }
                 }
-                Err(DecodeError::Surrogate(span)) => {
-                    self.invalid_value_spans.push(token.span);
-                    self.problem(ParseDiagnosticKind::InvalidUnicodeSurrogate, span);
-                    None
-                }
+            } else {
+                debug_assert!(raw.len() >= 2);
+                debug_assert_eq!(raw.as_bytes()[0], raw.as_bytes()[raw.len() - 1]);
+                StringValue::new_unescaped(raw, token.span.start)
             }
         } else {
-            debug_assert!(raw.len() >= 2);
-            debug_assert_eq!(raw.as_bytes()[0], raw.as_bytes()[raw.len() - 1]);
-            Some(Cow::Borrowed(&raw[1..raw.len() - 1]))
-        };
-        StringValue::new(raw, value, token.span.start)
+            match decode_string(raw, token.span.start, self.options.lexer.json5_enabled()) {
+                Ok(Cow::Borrowed(_)) => StringValue::new_unescaped(raw, token.span.start),
+                Ok(Cow::Owned(value)) => StringValue::new_owned(raw, value, token.span.start),
+                Err(DecodeError::Invalid) => {
+                    self.sink.record_invalid_value(token_index, token.span);
+                    StringValue::new_invalid(raw, token.span.start)
+                }
+                Err(DecodeError::Surrogate(span)) => {
+                    self.sink.record_invalid_value(token_index, token.span);
+                    self.problem(ParseDiagnosticKind::InvalidUnicodeSurrogate, span);
+                    StringValue::new_invalid(raw, token.span.start)
+                }
+            }
+        }
     }
 
-    fn recover_to_member(&mut self) {
+    fn recover_to_member(&mut self) -> Option<usize> {
         let mut nesting = 0_usize;
+        let mut last_end = None;
         loop {
-            let Some(token) = self.current() else {
-                return;
+            let Some(token) = self.peek() else {
+                return last_end;
             };
             match token.kind {
                 SyntaxKind::Comma if nesting == 0 => {
-                    self.bump();
-                    return;
+                    if let Some(bumped) = self.bump() {
+                        last_end = Some(bumped.span.end);
+                    }
+                    return last_end;
                 }
-                SyntaxKind::RightBrace | SyntaxKind::RightBracket if nesting == 0 => return,
+                SyntaxKind::RightBrace | SyntaxKind::RightBracket if nesting == 0 => {
+                    return last_end;
+                }
                 SyntaxKind::String | SyntaxKind::Identifier
                     if nesting == 0 && self.next_significant_kind() == Some(SyntaxKind::Colon) =>
                 {
-                    return;
+                    return last_end;
                 }
                 SyntaxKind::LeftBrace | SyntaxKind::LeftBracket => {
                     nesting += 1;
-                    self.bump();
+                    if let Some(bumped) = self.bump() {
+                        last_end = Some(bumped.span.end);
+                    }
                 }
                 SyntaxKind::RightBrace | SyntaxKind::RightBracket => {
                     nesting = nesting.saturating_sub(1);
-                    self.bump();
+                    if let Some(bumped) = self.bump() {
+                        last_end = Some(bumped.span.end);
+                    }
                 }
                 _ => {
-                    self.bump();
+                    if let Some(bumped) = self.bump() {
+                        last_end = Some(bumped.span.end);
+                    }
                 }
             }
         }
@@ -937,7 +1043,7 @@ impl<'source> Parser<'source, '_> {
     fn skip_container(&mut self) {
         let mut balance = 0_usize;
         loop {
-            let Some(token) = self.current() else {
+            let Some(token) = self.peek() else {
                 return;
             };
             match token.kind {
@@ -954,35 +1060,36 @@ impl<'source> Parser<'source, '_> {
         }
     }
 
-    fn current(&mut self) -> Option<LexToken> {
-        while self
-            .tokens
-            .get(self.cursor)
-            .is_some_and(|token| token.kind.is_trivia())
-        {
+    #[inline(always)]
+    fn skip_trivia(&mut self) {
+        while let Some(token) = self.tokens.get(self.cursor) {
+            if !token.kind.is_trivia() {
+                break;
+            }
             self.cursor += 1;
         }
+    }
+
+    #[inline(always)]
+    fn peek(&self) -> Option<LexToken> {
         self.tokens.get(self.cursor).copied()
     }
 
+    #[inline(always)]
     fn bump(&mut self) -> Option<LexToken> {
-        let token = self.current()?;
+        let token = self.peek()?;
         self.cursor += 1;
+        self.skip_trivia();
         Some(token)
     }
 
+    #[inline(always)]
     fn consume(&mut self, kind: SyntaxKind) -> Option<LexToken> {
-        if self.current().is_some_and(|token| token.kind == kind) {
+        if self.peek().is_some_and(|token| token.kind == kind) {
             self.bump()
         } else {
             None
         }
-    }
-
-    fn previous_end(&self) -> usize {
-        self.tokens
-            .get(self.cursor.saturating_sub(1))
-            .map_or(0, |token| token.span.end)
     }
 
     fn next_significant_kind(&self) -> Option<SyntaxKind> {
@@ -994,7 +1101,7 @@ impl<'source> Parser<'source, '_> {
 
     fn problem_at_cursor(&mut self, kind: ParseDiagnosticKind) {
         let offset = self
-            .current()
+            .peek()
             .map_or(self.source.len(), |token| token.span.start);
         self.problem(kind, Span::new(offset, offset));
     }
@@ -1118,7 +1225,89 @@ fn validate_string(raw: &str, absolute_start: usize, json5: bool) -> Result<(), 
         return Ok(());
     }
     let mut sink = DiscardSink;
-    decode_escapes(inner, absolute_start, json5, &mut sink)
+    decode_escapes_impl::<DiscardSink, true>(inner, absolute_start, json5, &mut sink)
+}
+
+/// Validates UTF-16 surrogate pairs in a clean lexed string (`!token.has_error()`).
+///
+/// The lexer already guaranteed quotes, termination, absence of unescaped C0
+/// controls, and escape syntax, so we jump directly from `\` to `\`.
+fn validate_clean_escaped_surrogates(
+    inner: &str,
+    absolute_start: usize,
+    json5: bool,
+) -> Result<(), DecodeError> {
+    let bytes = inner.as_bytes();
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        cursor = crate::lexer::find_backslash(bytes, cursor);
+        if cursor >= bytes.len() {
+            break;
+        }
+        let escape_start = cursor;
+        cursor += 1;
+        let Some(&escaped) = bytes.get(cursor) else {
+            return Err(DecodeError::Invalid);
+        };
+        cursor += 1;
+        match escaped {
+            b'u' if json5 && bytes.get(cursor) == Some(&b'{') => {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor] != b'}' {
+                    cursor += 1;
+                }
+                if cursor < bytes.len() {
+                    cursor += 1;
+                }
+            }
+            b'u' => {
+                let Some(first) = read_hex_quad(bytes, cursor) else {
+                    return Err(DecodeError::Invalid);
+                };
+                cursor += 4;
+                if (0xd800..=0xdbff).contains(&first) {
+                    if bytes.get(cursor) != Some(&b'\\') || bytes.get(cursor + 1) != Some(&b'u') {
+                        return Err(DecodeError::Surrogate(Span::new(
+                            absolute_start + 1 + escape_start,
+                            absolute_start + 1 + cursor,
+                        )));
+                    }
+                    let Some(second) = read_hex_quad(bytes, cursor + 2) else {
+                        return Err(DecodeError::Surrogate(Span::new(
+                            absolute_start + 1 + escape_start,
+                            absolute_start + 1 + (cursor + 2).min(bytes.len()),
+                        )));
+                    };
+                    if !(0xdc00..=0xdfff).contains(&second) {
+                        return Err(DecodeError::Surrogate(Span::new(
+                            absolute_start + 1 + escape_start,
+                            absolute_start + 1 + (cursor + 6).min(bytes.len()),
+                        )));
+                    }
+                    cursor += 6;
+                } else if (0xdc00..=0xdfff).contains(&first) {
+                    return Err(DecodeError::Surrogate(Span::new(
+                        absolute_start + 1 + escape_start,
+                        absolute_start + 1 + cursor,
+                    )));
+                }
+            }
+            b'x' if json5 => cursor = (cursor + 2).min(bytes.len()),
+            b'\r' if json5 && bytes.get(cursor) == Some(&b'\n') => cursor += 1,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn decode_clean_escaped_string(
+    inner: &str,
+    absolute_start: usize,
+    json5: bool,
+) -> Result<String, DecodeError> {
+    let mut output = String::with_capacity(inner.len());
+    decode_escapes_impl::<String, false>(inner, absolute_start, json5, &mut output)?;
+    Ok(output)
 }
 
 fn decode_string<'source>(
@@ -1135,11 +1324,11 @@ fn decode_string<'source>(
     }
 
     let mut output = String::with_capacity(inner.len());
-    decode_escapes(inner, absolute_start, json5, &mut output)?;
+    decode_escapes_impl::<String, true>(inner, absolute_start, json5, &mut output)?;
     Ok(Cow::Owned(output))
 }
 
-fn decode_escapes<S: StringSink>(
+fn decode_escapes_impl<S: StringSink, const CHECK_CONTROLS: bool>(
     inner: &str,
     absolute_start: usize,
     json5: bool,
@@ -1151,11 +1340,15 @@ fn decode_escapes<S: StringSink>(
         // Copy the run before the next backslash in one go. Both ends are ASCII
         // boundaries, so the slice is valid UTF-8 even with multi-byte content.
         let run_start = cursor;
-        while cursor < bytes.len() && bytes[cursor] != b'\\' {
-            if bytes[cursor] <= 0x1f {
-                return Err(DecodeError::Invalid);
+        if CHECK_CONTROLS {
+            while cursor < bytes.len() && bytes[cursor] != b'\\' {
+                if bytes[cursor] <= 0x1f {
+                    return Err(DecodeError::Invalid);
+                }
+                cursor += 1;
             }
-            cursor += 1;
+        } else {
+            cursor = crate::lexer::find_backslash(bytes, cursor);
         }
         if cursor > run_start {
             output.push_str(&inner[run_start..cursor]);
@@ -1275,22 +1468,38 @@ fn decode_escapes<S: StringSink>(
     Ok(())
 }
 
+const HEX_LUT: [u8; 256] = {
+    let mut table = [0xff_u8; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        table[b] = match b as u8 {
+            b'0'..=b'9' => (b as u8) - b'0',
+            b'a'..=b'f' => (b as u8) - b'a' + 10,
+            b'A'..=b'F' => (b as u8) - b'A' + 10,
+            _ => 0xff,
+        };
+        b += 1;
+    }
+    table
+};
+
+#[inline]
 fn read_hex_quad(bytes: &[u8], start: usize) -> Option<u16> {
     let digits = bytes.get(start..start.checked_add(4)?)?;
-    let mut value = 0_u16;
-    for byte in digits {
-        value = value.checked_mul(16)? + u16::from(hex_value(*byte)?);
+    let d0 = HEX_LUT[digits[0] as usize];
+    let d1 = HEX_LUT[digits[1] as usize];
+    let d2 = HEX_LUT[digits[2] as usize];
+    let d3 = HEX_LUT[digits[3] as usize];
+    if (d0 | d1 | d2 | d3) & 0xf0 != 0 {
+        return None;
     }
-    Some(value)
+    Some((u16::from(d0) << 12) | (u16::from(d1) << 8) | (u16::from(d2) << 4) | u16::from(d3))
 }
 
+#[inline]
 const fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+    let val = HEX_LUT[byte as usize];
+    if val == 0xff { None } else { Some(val) }
 }
 
 #[cfg(test)]
@@ -1563,5 +1772,28 @@ b"}"#,
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn object_recovery_span_excludes_trailing_trivia_and_comments() {
+        use crate::syntax::{SyntaxElement, SyntaxTree};
+
+        let strict = parse_with("{ 123 ,   ", ParseOptions::strict());
+        let strict_obj = strict.value().and_then(Value::as_object).unwrap();
+        assert_eq!(strict_obj.span(), Span::new(0, 7));
+
+        let jsonc_src = "{ 123 , /* tail */";
+        let jsonc = parse_with(jsonc_src, ParseOptions::jsonc());
+        let jsonc_obj = jsonc.value().and_then(Value::as_object).unwrap();
+        assert_eq!(jsonc_obj.span(), Span::new(0, 7));
+
+        let tree = SyntaxTree::from_parse(jsonc);
+        assert!(tree.root().elements().iter().any(|element| {
+            matches!(
+                element,
+                SyntaxElement::Token(token)
+                    if tree.token(*token).unwrap().text(jsonc_src) == Some("/* tail */")
+            )
+        }));
     }
 }
